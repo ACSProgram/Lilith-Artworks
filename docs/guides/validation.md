@@ -270,6 +270,10 @@ LILITH_STRESS_TIERS=extreme cargo test --features headless --test stress_authent
 - 平台分支只出现在 `platform/` 内（与 `windows-ci.yml` 的 grep 同规则，Node 实现）；
 - `npm ci`、生产与完整两条 `npm audit`（官方 registry）、RustSec `cargo audit`
   （缺失时自动 `cargo install --locked cargo-audit`）；
+- Windows ONNX Runtime DLL 复制回退的目录前置条件，并运行默认配置的
+  `cargo test --lib`；CI 和本地预检都会在 Rust 编译前创建
+  `target/debug/examples` 与 `target/debug/deps`，本地复现检查先验证目录缺失时复制会报
+  `ENOENT`，再验证准备步骤能解除失败；
 - `npm run verify:release-metadata`；
 - `npm run legal` 后与运行前文件比对，确认许可证清单与当前依赖一致；
 - 一次 `cargo test --features headless --no-run` 预编译 `gate_guard` 与九组便宜压力测试，
@@ -318,7 +322,9 @@ LILITH_STRESS_TIERS=extreme cargo test --features headless --test stress_authent
   「准备发布」时集中爆发。`stress_large` / `stress_scale` / `stress_bench` 不进 CI。
 - `release.yml`：推送 `v*` tag 时运行，含同样的审计，Rust 侧为 `cargo fmt --check` +
   `cargo test --lib`（不含压力测试——发布前的候选版验收另有一套完整重跑，见本文与
-  `docs/user/stress-test-report.md`）。
+  `docs/user/stress-test-report.md`）。Rust 测试使用 debug profile，NSIS 打包会重新执行
+  release profile；两条路径都在首次构建前准备 `ort-sys` 的 DLL 复制目录。本地 CI 的回退
+ 复现同时检查这两个 profile，防止只验证测试构建而漏掉发行构建。
 - 三处易踩的坑：
   1. `rustsec/audit-check` 的 `ignore` 输入**只按逗号切分**。用 YAML 块标量每行写一个
      advisory ID 会被当成**单个**非法参数传给 `cargo-audit`，报错后 stdout 为空，action

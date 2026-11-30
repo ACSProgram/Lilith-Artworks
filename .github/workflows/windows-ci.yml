@@ -143,6 +143,12 @@ jobs:
             exit 1
           fi
 
+      # ort-sys falls back to copying ONNX Runtime DLLs when Windows symlink
+      # creation is unavailable. Its fallback expects these Cargo output
+      # directories to exist before the first Rust build.
+      - name: Prepare ONNX Runtime DLL copy destinations
+        run: node tools/ci/prepare-ort-copy-fallback.mjs src-tauri/target/debug/build
+
       - name: Run Rust library tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 

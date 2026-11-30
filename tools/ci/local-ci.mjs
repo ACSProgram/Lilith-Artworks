@@ -3,8 +3,8 @@
 //
 // 它只覆盖 Windows CI 中「日常检查不会跑」的门槛：两条 npm 审计、RustSec 审计、
 // 发布元数据、平台分支检查、许可证生成与一致性、headless 测试目标编译，以及
-// gate_guard 和九组便宜压力测试。`npm test`、`cargo test --lib`、`cargo fmt
-// --check`、`npm run build`、`tsc` 属于日常分层验证，不在这里重复。
+// 默认配置的 Rust 库测试、gate_guard 和九组便宜压力测试。前端测试、格式检查、
+// 构建与 tsc 属于日常分层验证，不在这里重复。
 //
 // 纪律（见 docs/guides/validation.md 的「本地 CI 预检」）：
 // - 所有产物写入 <target>/ci/，默认 src-tauri/target/ci，跟随 CARGO_TARGET_DIR；
@@ -237,6 +237,52 @@ function checkPlatformBranches() {
   return "ok\n";
 }
 
+function checkOrtCopyFallback() {
+  const probeDirectory = fs.mkdtempSync(path.join(logDirectory, "ort-copy-fallback-"));
+  const source = path.join(probeDirectory, "DirectML.dll");
+  const profiles = ["debug", "release"];
+
+  try {
+    fs.writeFileSync(source, "ort-sys copy fallback probe");
+    const script = path.join(root, "tools", "ci", "prepare-ort-copy-fallback.mjs");
+    for (const profile of profiles) {
+      const buildDirectory = path.join(probeDirectory, "target", profile, "build");
+      const exampleDestination = path.join(buildDirectory, "examples", "DirectML.dll");
+      const dependencyDestination = path.join(buildDirectory, "deps", "DirectML.dll");
+
+      fs.mkdirSync(buildDirectory, { recursive: true });
+      try {
+        fs.copyFileSync(source, exampleDestination);
+        throw new Error(`Expected the unprepared ${profile} examples destination to fail with ENOENT`);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+
+      const prepared = spawnSync(process.execPath, [script, buildDirectory], {
+        encoding: "utf8",
+      });
+      if (prepared.status !== 0) {
+        throw new Error(prepared.stderr || `Failed to prepare ${profile} ONNX Runtime destinations`);
+      }
+
+      fs.copyFileSync(source, exampleDestination);
+      fs.copyFileSync(source, dependencyDestination);
+
+      const cargoBuildDirectory = path.join(targetDirectory, profile, "build");
+      const preparedTarget = spawnSync(process.execPath, [script, cargoBuildDirectory], {
+        encoding: "utf8",
+      });
+      if (preparedTarget.status !== 0) {
+        throw new Error(preparedTarget.stderr || `Failed to prepare the Cargo ${profile} target`);
+      }
+    }
+
+    return "Debug and release destinations reproduce ENOENT before preparation and accept both fallback copies after preparation.\n";
+  } finally {
+    fs.rmSync(probeDirectory, { recursive: true, force: true });
+  }
+}
+
 function licenseVersionLines(text) {
   return text
     .split(/\r?\n/)
@@ -300,6 +346,7 @@ async function main() {
     return value;
   });
   runCheck("platform-branches", "平台分支只在 platform/ 内", checkPlatformBranches);
+  runCheck("ort-copy-fallback", "ONNX Runtime Windows DLL 回退路径", checkOrtCopyFallback);
 
   const npmInstall = runCommand("npm-ci", "npm ci", NPM, npmArgs(["ci"]));
 
@@ -369,15 +416,19 @@ async function main() {
     }
     const snapshot = path.join(logDirectory, "THIRD_PARTY_LICENSES.before.html");
     fs.copyFileSync(licensePath, snapshot);
-    const legal = await runCommand("legal", "许可证生成", NPM, npmArgs(["run", "legal"]));
-    if (legal.status !== "pass") {
-      await skip("license-diff", "许可证一致性", "许可证生成失败");
-      return;
+    try {
+      const legal = await runCommand("legal", "许可证生成", NPM, npmArgs(["run", "legal"]));
+      if (legal.status !== "pass") {
+        await skip("license-diff", "许可证一致性", "许可证生成失败");
+        return;
+      }
+      // 以运行前的文件为基准，而不是 git HEAD：本地预检常在工作区尚未提交时运行。
+      runCheck("license-diff", "许可证一致性", () =>
+        compareLicenseFreshness(snapshot, licensePath),
+      );
+    } finally {
+      fs.rmSync(snapshot, { force: true });
     }
-    // 以运行前的文件为基准，而不是 git HEAD：本地预检常在工作区尚未提交时运行。
-    runCheck("license-diff", "许可证一致性", () =>
-      compareLicenseFreshness(snapshot, licensePath),
-    );
   })();
 
   const testChain = (async () => {
@@ -388,6 +439,12 @@ async function main() {
       }
       return;
     }
+    await runCommand(
+      "rust-library-tests",
+      "Rust 库测试（默认配置）",
+      "cargo",
+      ["test", "--manifest-path", "src-tauri/Cargo.toml", "--lib"],
+    );
     const binary = await runCommand(
       "headless-bin",
       "headless 二进制",

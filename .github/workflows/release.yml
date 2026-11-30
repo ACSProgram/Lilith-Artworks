@@ -74,7 +74,11 @@ jobs:
         shell: bash
         run: |
           cargo fmt --check --manifest-path src-tauri/Cargo.toml
+          node tools/ci/prepare-ort-copy-fallback.mjs src-tauri/target/debug/build
           cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Prepare ONNX Runtime release DLL copy destinations
+        run: node tools/ci/prepare-ort-copy-fallback.mjs src-tauri/target/release/build
 
       - name: Prepare optional Authenticode signing input
         id: signing
