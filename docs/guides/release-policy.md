@@ -58,7 +58,7 @@ Windows CI 必须通过以下项目：
 4. `cargo fmt --check --manifest-path src-tauri/Cargo.toml`；
 5. `cargo test --manifest-path src-tauri/Cargo.toml --lib`。
 
-CI 使用 Node 24。npm 生产与完整依赖审计固定访问官方 registry；Rust 依赖审计固定使用 `rustsec/audit-check@v2.0.0`，精确忽略一组固定告警，忽略列表在 `.github/workflows/windows-ci.yml` 与 `.github/workflows/release.yml` 中逐字一致（只保留 `RUSTSEC-2023-0071`：PS256 已在前后端禁用并有直接回归测试；其余公告均为 unmaintained/unsound/yanked 提示，不会让审计失败，因此不再忽略、保留在日志里。`c2pa 0.91.10` 已把 zip 9 与 `c2pa_raw_crypto 0.2.x` 带进依赖树，原先的 zip 8 四条（`RUSTSEC-2026-0367/0368/0369/0429`）与 crypto-bigint 0.5 一条（`RUSTSEC-2026-0387`）已随升级移除；旧清单由 `authenticity/legacy.rs` 只读兼容覆盖；理由见该列表旁注与 `docs/planning/todo.md`）；忽略列表之外的漏洞仍使作业失败。
+CI 使用 Node 24。npm 生产与完整依赖审计固定访问官方 registry；Rust 依赖审计固定使用 `rustsec/audit-check@v2.0.0`，精确忽略一组固定告警，忽略列表在 `.github/workflows/windows-ci.yml` 与 `.github/workflows/release.yml` 中逐字一致。`RUSTSEC-2023-0071` 因 PS256 已在前后端禁用且有直接回归测试而忽略。`RUSTSEC-2026-0620` 仅在 Windows CI 的支持构建未启用 AVX-512 后端时忽略，原因是 `c2pa 0.91.10` 仍通过 `ed25519-dalek 2.x` 固定使用受影响的 `curve25519-dalek 4.x`；另一条使用 `curve25519-dalek 5.x` 的依赖已更新到 5.1.0。升级 C2PA 并移除 4.x 依赖后应删除该忽略项。`RUSTSEC-2026-0459` 暂时忽略，因为修复版 `libsqlite3-sys` 需要升级 `rusqlite`，当前 0.41 API 已不兼容仓库查询使用的 `u64` 转换；待迁移这些转换并完成测试后应删除该忽略项。其余 unmaintained/unsound/yanked 提示保留在日志中，忽略列表之外的漏洞仍使作业失败。`c2pa 0.91.10` 已把 zip 9 与 `c2pa_raw_crypto 0.2.x` 带进依赖树，原先的 zip 8 四条（`RUSTSEC-2026-0367/0368/0369/0429`）与 crypto-bigint 0.5 一条（`RUSTSEC-2026-0387`）已随升级移除；旧清单由 `authenticity/legacy.rs` 只读兼容覆盖。
 
 正式候选版还必须通过：
 

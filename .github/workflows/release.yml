@@ -56,7 +56,7 @@ jobs:
           # Keep this comma-separated list identical to the one in
           # windows-ci.yml; audit-check only splits the value on commas. The
           # rationale for the ignored advisories lives next to that list.
-          ignore: RUSTSEC-2023-0071
+          ignore: RUSTSEC-2023-0071,RUSTSEC-2026-0620,RUSTSEC-2026-0459
 
       - name: Generate and verify Windows target licenses
         shell: bash

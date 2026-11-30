@@ -14,6 +14,12 @@ small fix one sentence. The `Added` / `Changed` / `Fixed` headings only group
 entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
+### Fixed
+
+- Update Rust dependencies to patched `cookie` and `url` releases. Keep the
+  C2PA-constrained AVX-512 and bundled SQLite advisories visible as narrow
+  RustSec exceptions until their upstream compatibility constraints are
+  removed.
 
 ### Fixed
 

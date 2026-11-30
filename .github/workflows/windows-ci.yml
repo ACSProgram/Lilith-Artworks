@@ -51,7 +51,17 @@ jobs:
           # fixed 0.9 release. c2pa keeps rsa in its dependency tree for PS256,
           # but PS256 is disabled in both the UI and the backend and this app
           # signs locally, so the vulnerable paths are unreachable. Tracked in
-          # docs/planning/todo.md. This is the only ignored advisory.
+          # docs/planning/todo.md.
+          # RUSTSEC-2026-0620 (curve25519-dalek 4.1.3): the AVX-512 backend
+          # issue is fixed only in 5.1.0, while C2PA 0.91.10 pins
+          # ed25519-dalek 2.x to curve25519-dalek 4.x. The other C2PA path
+          # using curve25519-dalek 5.x was updated to 5.1.0. The affected
+          # AVX-512 backend is not enabled by the supported Windows build.
+          # Revisit after upgrading C2PA to a release using ed25519-dalek 3.x.
+          # RUSTSEC-2026-0459 (libsqlite3-sys 0.35.0): the fix requires
+          # rusqlite 0.41, whose API no longer supports the u64 conversions
+          # used throughout repository queries. Keep the known-good rusqlite
+          # 0.37 until those conversions can be migrated and tested together.
           #
           # Everything else the advisory database reports for this lockfile is
           # an unmaintained/unsound/yanked warning, not a vulnerability;
@@ -61,7 +71,7 @@ jobs:
           # The zip 8.x advisories (RUSTSEC-2026-0367/0368/0369/0429) and
           # crypto-bigint 0.5 (RUSTSEC-2026-0387) were removed with the c2pa
           # 0.91.10 upgrade, which uses zip 9 and c2pa_raw_crypto 0.2.x.
-          ignore: RUSTSEC-2023-0071
+          ignore: RUSTSEC-2023-0071,RUSTSEC-2026-0620,RUSTSEC-2026-0459
 
       - name: Generate source dependency SBOM
         uses: anchore/sbom-action@v0.24.0
