@@ -220,7 +220,13 @@ export interface PinBoardInteractionState {
   canRedo: boolean;
   dirty: boolean;
   saving: boolean;
+  /** 用户锁定了这块画板（锁按钮的语义，随视图会话持久化）。 */
   locked: boolean;
+  /**
+   * 导入写入期间的临时只读：画板暂时不接受编辑，但不是用户锁定的，也不进会话。
+   * 界面据此禁用编辑入口，但锁定按钮保持「锁定」文案与可点状态。
+   */
+  transferLocked: boolean;
   zoomPercent: number;
   /** 当前工具：`select` 走选中/变换，其余工具独占指针（绘制或擦除）。 */
   tool: PinBoardTool;
@@ -246,6 +252,7 @@ export const DEFAULT_PIN_BOARD_INTERACTION: PinBoardInteractionState = {
   dirty: false,
   saving: false,
   locked: true,
+  transferLocked: false,
   zoomPercent: 100,
   tool: "select",
   visibleLayers: normalizeLayerVisibility(null),
@@ -360,7 +367,21 @@ export class PinBoardRenderer {
   private autosaveTimer: number | null = null;
   private savePromise: Promise<boolean> | null = null;
   private finalizePromise: Promise<boolean> | null = null;
-  private locked = false;
+  /** 用户主动锁定画板：锁按钮切换，并随视图会话持久化。 */
+  private lockedByUser = false;
+  /**
+   * 导入写入期间的临时只读。导入命令在原生侧持着写事务，这期间任何本地写（自动保存、
+   * 切走画板时的快照）都会带着导入前的 revision 被拒，因此不让输入产生新改动。
+   * 与用户锁定分开记：它不进视图会话，也不能被锁按钮切换。
+   */
+  private transferLocked = false;
+  /**
+   * 输入是否被拒：用户锁定与传输只读合并成一条判据。指针、滚轮、快捷键与工具入口
+   * 都读这里，因此「现在不能编辑」只有一个来源。
+   */
+  private get locked(): boolean {
+    return this.lockedByUser || this.transferLocked;
+  }
   private dragMode: DragMode | null = null;
   private dragPointerId: number | null = null;
   private pointerX = 0;
@@ -675,7 +696,7 @@ export class PinBoardRenderer {
   unloadBoard(stagePrevious = true): void {
     if (this.destroyed || !this.loaded) return;
     this.detachCurrentBoard(stagePrevious);
-    this.locked = false;
+    this.lockedByUser = false;
     this.canvas.classList.remove("locked");
     this.selectionElement.hidden = true;
     this.marqueeElement.hidden = true;
@@ -870,7 +891,7 @@ export class PinBoardRenderer {
     this.viewport.centerY = DEFAULT_VIEWPORT.centerY;
     this.viewport.height = DEFAULT_VIEWPORT.height;
     this.pendingViewportFit = false;
-    this.locked = false;
+    this.lockedByUser = false;
     this.selectedIds.clear();
     // 图层可见性要先于选中与视图适配恢复：`contentBounds` 与选中过滤都依赖它，
     // 否则「打开画板 → 按隐藏层里的图片适配视图」会把视图缩放到看不见的内容上。
@@ -885,8 +906,8 @@ export class PinBoardRenderer {
       this.viewport.height = this.clampViewportHeight(
         session.worldUnitsPerCssPixel * this.cssHeight,
       );
-      this.locked = session.locked;
-      if (!this.locked) {
+      this.lockedByUser = session.locked;
+      if (!this.lockedByUser) {
         for (const itemId of session.selectedImageIds) {
           const item = this.imageById.get(itemId);
           // 隐藏层里的条目不能被恢复成选中：会话存的是当时的选择，图层开关是之后改的。
@@ -897,7 +918,7 @@ export class PinBoardRenderer {
       }
     } else {
       // 进程内没有该画板的会话：打开时按画板内全部图片的最小包围框定位视图。
-      this.locked = true;
+      this.lockedByUser = true;
       this.pendingViewportFit = true;
     }
     // 取回快照时不能把当前状态记成「已保存」：否则下一次 `save` 会直接短路，
@@ -922,8 +943,9 @@ export class PinBoardRenderer {
       centerX: this.viewport.centerX,
       centerY: this.viewport.centerY,
       worldUnitsPerCssPixel: this.worldUnitsPerCssPixel(),
-      locked: this.locked,
-      selectedImageIds: this.locked ? [] : this.selectedImageIds(),
+      // 会话只记用户锁定：传输期间的临时只读不是画板的属性。
+      locked: this.lockedByUser,
+      selectedImageIds: this.lockedByUser ? [] : this.selectedImageIds(),
       visibleLayers: normalizeLayerVisibility(this.visibleLayers),
     });
   }
@@ -1139,7 +1161,8 @@ export class PinBoardRenderer {
       canRedo: !this.locked && this.historyStack.canRedo,
       dirty: this.dirty,
       saving: this.saving,
-      locked: this.locked,
+      locked: this.lockedByUser,
+      transferLocked: this.transferLocked,
       zoomPercent: Math.round((
         this.defaultWorldUnitsPerCssPixel / this.worldUnitsPerCssPixel()
       ) * 100),
@@ -1879,18 +1902,44 @@ export class PinBoardRenderer {
     if (added.some((image) => image.kind === "stroke")) void this.loadStrokes(this.boardId);
   }
 
+  /** 用户是否锁定了这块画板。传输只读不计入：调用方据此判断「这块画板还能不能开工」。 */
+  get userLocked(): boolean {
+    return this.lockedByUser;
+  }
+
+  /**
+   * 导入写入期间把画板切成临时只读，命令结束后恢复。
+   *
+   * 导入在原生侧是一次长写事务。期间画布若还能编辑，自动保存、或切走画板时的快照
+   * 就会拿着导入前的 revision 去写，被后端判成「画板已被其他窗口修改」——这条与
+   * 「导入结果贴回哪块画板」无关，禁止切换画板也挡不住它。这里只挡输入，不改动
+   * 未保存内容，也不碰视图会话里的用户锁定。
+   *
+   * 不取消挂起的自动保存：命令发出前的保存本来就是导入的前置步骤，让它照常落地。
+   */
+  setTransferLocked(locked: boolean) {
+    if (this.destroyed || this.transferLocked === locked) return;
+    this.transferLocked = locked;
+    // 只读开始时先把进行中的拖动/框选就地结束，避免松手时又改一次模型。
+    if (locked) this.finishActiveInteraction();
+    this.refreshSelectionVisuals();
+  }
+
   toggleLock() {
-    if (!this.locked) {
+    // 传输只读期间锁按钮不可用：那时的只读不是用户的选择，按一下把它清掉，
+    // 导入期间的本地写就又回来了。
+    if (this.transferLocked) return;
+    if (!this.lockedByUser) {
       if (!this.settleTextEdit()) return;
       this.finishInteraction(false);
       this.placingText = false;
       this.selectedIds.clear();
       this.onContextMenu(null);
     }
-    this.locked = !this.locked;
+    this.lockedByUser = !this.lockedByUser;
     // 锁定时绘制工具一并退出：工具栏上的工具按钮此时是禁用的，停留在「笔」上
     // 只会让人以为还能画。
-    if (this.locked) this.tool = "select";
+    if (this.lockedByUser) this.tool = "select";
     this.refreshSelectionVisuals();
     this.emitState();
   }

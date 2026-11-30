@@ -102,6 +102,17 @@ export function recordBoardRevision(boardId: number, revision: string) {
 }
 
 /**
+ * 忘掉某画板的 revision 记录，让下一次装载回到查询结果里的值。
+ *
+ * 用于「revision 在原生侧变了、但命令不把新值交回前端」的操作（移入回收站、从回收站
+ * 恢复）。revision 是哈希，没法比较新旧，账本留着旧值就会一直压过数据库里的新值，
+ * 直到进程重启。
+ */
+export function forgetBoardRevision(boardId: number) {
+  revisions.delete(boardId);
+}
+
+/**
  * 暂存一块画板的待结算快照并启动写回。
  *
  * 同一画板重复暂存时以后者为准（用户来回切换会产生多次），但正在飞行的那次写仍会完成，

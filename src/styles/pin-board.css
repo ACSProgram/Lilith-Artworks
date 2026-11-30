@@ -84,6 +84,10 @@
 .pin-board-tree-row.dragging { opacity: .45; }
 .pin-board-tree-row.drop-before { box-shadow: inset 0 2px var(--accent); }
 .pin-board-tree-row.drop-after { box-shadow: inset 0 -2px var(--accent); }
+/* 整画布导出期间画板行不可切换：其余行变淡且不再响应悬停，当前画板保持原样。 */
+.pin-board-tree-row:disabled { cursor: default; opacity: .55; }
+.pin-board-tree-row:disabled.active { opacity: 1; }
+.pin-board-tree-row:disabled:not(.active):hover { color: var(--pb-text-soft); background: transparent; }
 .pin-board-tree-empty,
 .pin-board-trash-empty { padding: 8px 12px; color: var(--pb-text-faint); font-size: 11px; }
 
@@ -105,6 +109,8 @@
   background: var(--surface);
 }
 .pin-board-workspace.fullscreen { position: fixed; z-index: 2000; inset: 0; width: 100vw; height: 100vh; background: var(--surface); }
+/* 全屏画布覆盖窗口顶部时，避免应用标题栏的拖动区域把原生窗口拖离最大化状态。 */
+:root:has(.pin-board-workspace.fullscreen) [data-tauri-drag-region] { app-region: no-drag; }
 /* 全屏只收起工具栏；传输进度留着——它是导出期间唯一的取消入口。 */
 .pin-board-workspace.fullscreen .pin-board-toolbar { display: none; }
 

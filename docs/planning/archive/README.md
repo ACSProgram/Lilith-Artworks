@@ -62,6 +62,7 @@
 | [2026-11-03-0.3-release-blocker-fix.md](plans/2026-11-03-0.3-release-blocker-fix.md) | 正式版前单批修复：垃圾扫描补 `scan_candidates`，zstd 升级清 RUSTSEC 公告。 |
 | [2026-11-03-architecture-review-remediation.md](plans/2026-11-03-architecture-review-remediation.md) | 架构审查整改 B1–B5：菜单统一、摘要收敛、仓储拆分与渲染器拆分。 |
 | [2026-11-04-0.3-vm-acceptance-fixes.md](plans/2026-11-04-0.3-vm-acceptance-fixes.md) | beta.1 虚拟机验收 8 条问题的定位、决策与两批修复。 |
+| [2026-11-29-pin-board-follow-up.md](plans/2026-11-29-pin-board-follow-up.md) | 素材板传输切换与全屏窗口拖动修复，以及导入内存副本优化；记录已完成验证和未执行的文件直写、GUI 验收项。 |
 
 ## reviews
 

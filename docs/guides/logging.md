@@ -87,6 +87,23 @@
 - 关注异常时：`grep -E '\[(slow|forensic|owner|watchdog|gpu|error|runtime|boundary)\]'`。
 - 新增日志时，若属于周期性或异常探针，必须复用已有标签；事件类记录不加标签。
 
+## 系统内存耗尽时的崩溃判读
+
+系统虚拟内存耗尽时，执行图片导入这类需要大量内存分配的操作可能让 Rust 分配器失败并终止进程。
+这类退出按系统资源耗尽的运行行为记录，不计为软件缺陷；它可能发生在任何大量申请内存的操作里，
+素材板导入只是一个例子。
+
+判读方法：把退出时刻与 Windows `Application Error`（事件 1000）、
+`Resource-Exhaustion-Detector`（事件 2004）对齐，再用与崩溃 EXE 同批的 PDB 符号化 WER
+事件 1001 记录的故障偏移。偏移落在 `std::alloc::rust_oom` 的 `process::abort()` 路径（异常码
+`0xc0000409`、异常数据 `7`）、且同一时间窗内有资源耗尽事件时，按系统内存耗尽行为记录；两者
+不吻合时继续调查当次退出原因。WER 只保留 `Report.wer` 而没有转储时，只能确认「进程在堆分配
+失败后终止」，失败分配的大小、调用者与所处阶段都无法还原。
+
+一次完整的判读记录见
+[素材板导入切换与全屏拖动修复](../planning/archive/plans/2026-11-29-pin-board-follow-up.md)
+的「问题三」。
+
 ## 验证
 
 - 前端：`npx tsc --noEmit`、`npm test`。

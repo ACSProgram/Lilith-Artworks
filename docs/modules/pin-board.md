@@ -44,7 +44,9 @@
 
 整仓灾备按仓库目录递归复制全部普通文件，`artworks/<artwork-id>/boards/**/*.dds` 因此已在副本与 `manifest.json` 逐文件 SHA-256 清单之内，恢复后的仓库可直接打开并读取画板；文字与笔迹条目没有实体文件，随数据库一起进入备份。设置页的"仓库完整性"扫描已覆盖位图 DDS 的双向检查：逐条 `pin_board_bitmaps` 记录校验 DDS 存在、路径归属（`<item-id>.dds`）、DDS/DX10/BC7 头、声明尺寸与记录一致、数据长度与 BC7 解码，并统计无记录的孤儿 DDS；文字与笔迹条目没有 DDS，不进入这项检查。`pin_board_bitmaps` 无摘要列，故不比对 SHA-256。孤儿 DDS 同时进入 `cleanup::scan_unreferenced` 的报告与确认清理流程。只报告不自动修复。
 
-前端渲染器通过 revision 做保存冲突保护，纹理由 Rust 校验并按所需尺寸读取。前端分为控制器与纯渲染器两层：`usePinBoardController.ts` 持有画板列表与选择、保存状态、错误状态并注册 `preparePinBoardRuntimeChange` 使用的生命周期参与者，传输类样板（busy/进度/取消、导入导出、文字与笔迹队列）在 `usePinBoardTransfers.ts`；`PinBoardModule.tsx` 只做页面编排与快捷键，视图拆到 `PinBoardToolbar.tsx`、`PinBoardSidebar.tsx`、`PinBoardCanvasStage.tsx`、`PinBoardDialogs.tsx`、`PinBoardContextMenu.tsx`。`PinBoardRenderer` 仍持有画板装载、指针与文字编辑互斥状态、绘制与保存结算；无状态的快照/脏标记/保存载荷在 `boardSnapshot.ts`，撤销栈在 `historyStack.ts`，笔迹几何与屏幕缓冲在 `strokeLayer.ts`，纹理淘汰顺序在 `textureEviction.ts`，GPU 与导出的底层分别在 `rendererGpu.ts`、`rendererExport.ts`，绘制预览在 `strokePreview.ts`。导入/导出的进度经 `CommandContext` 广播 `AppEvent.operationProgress`（`domain = pinBoard`），不再使用 `Channel`；`Channel` 只保留给需要传输大块载荷的通道。添加文字是一次瞬时命令、没有原生进度事件，因此不占传输进度条；成功后不写状态栏，失败原因同时写状态栏并回传给编辑框。控制器统一使用共享 `useRequestEpoch` 做画板/作品切换的读取代次；不允许进代次的画板列表写回（新建、重命名、回收站、排序）在回填前比对作品 id，因此旧作品或旧画板的异步结果不会覆盖当前画板。设置契约 `PinBoardModuleSettings` 与其它边界类型一起放在 `types.ts`，控制器不再反向导入组件模块。
+前端渲染器通过 revision 做保存冲突保护，纹理由 Rust 校验并按所需尺寸读取。前端分为控制器与纯渲染器两层：`usePinBoardController.ts` 持有画板列表与选择、保存状态、错误状态并注册 `preparePinBoardRuntimeChange` 使用的生命周期参与者，传输类样板（busy/进度/取消、导入导出、文字与笔迹队列）在 `usePinBoardTransfers.ts`；`PinBoardModule.tsx` 只做页面编排与快捷键，视图拆到 `PinBoardToolbar.tsx`、`PinBoardSidebar.tsx`、`PinBoardCanvasStage.tsx`、`PinBoardDialogs.tsx`、`PinBoardContextMenu.tsx`。`PinBoardRenderer` 仍持有画板装载、指针与文字编辑互斥状态、绘制与保存结算；无状态的快照/脏标记/保存载荷在 `boardSnapshot.ts`，撤销栈在 `historyStack.ts`，笔迹几何与屏幕缓冲在 `strokeLayer.ts`，纹理淘汰顺序在 `textureEviction.ts`，GPU 与导出的底层分别在 `rendererGpu.ts`、`rendererExport.ts`，绘制预览在 `strokePreview.ts`。导入/导出的进度经 `CommandContext` 广播 `AppEvent.operationProgress`（`domain = pinBoard`），不再使用 `Channel`；`Channel` 只保留给需要传输大块载荷的通道。添加文字是一次瞬时命令、没有原生进度事件，因此不占传输进度条；成功后不写状态栏，失败原因同时写状态栏并回传给编辑框。控制器统一使用共享 `useRequestEpoch` 做画板/作品切换的读取代次；不允许进代次的画板列表写回（新建、重命名、回收站、排序）在回填前比对作品 id，因此旧作品或旧画板的异步结果不会覆盖当前画板。传输（导入/导出图片、整画布导出）进行中允许切换画板：写命令的结果按**内容基线**判定归属，不用读取代次。`replaceAfterImageMutation(targetBoardId, …)` 先确认渲染器仍停在目标画板，再保存未落地的改动，然后以**保存之后**的 revision 作为基线：命令返回后只有渲染器仍停在同一块画板、基线也没被推进时才 `applyMutationResult`；用户中途切走了画板，结果仍留在发起它的那块上，状态栏说明去向。目标画板由调用方显式传入（粘贴与导入都传发起时的 `selected`），不从渲染器现取——读剪贴板、选文件期间用户切了画板时，现取会拿新画板的 revision 去写旧画板，后端只会回「画板已被其他窗口修改」。基线必须在保存之后取——原生保存每次都在事务末尾 `bump_revision`，渲染器的 `save()` 成功后也会把 `boardRevision` 更新成新值，先记再存的话，只要有任何未保存编辑，保存一成功基线就被自己作废，命令根本发不出去。必须连 revision 一起比，因为 `applyMutationResult` 是无去重的插入，切走再切回时 `boardId` 会重新相等，重放会把条目加两遍。写命令一律**不推进读取代次**：代次是「只让最后一次读生效」的守卫，写命令借它会误伤——用户在命令发出前点了另一块画板、那次装载还在飞，代次一推进就被判成过期、静默丢弃，画板不会换。新建文字走同一条判据（目标画板取渲染器此刻装载的那块，保存前后与命令返回后各比对一次），不再用代次。设置契约 `PinBoardModuleSettings` 与其它边界类型一起放在 `types.ts`，控制器不再反向导入组件模块。
+
+**导入写入期间画板临时只读**：`import_pin_board_images` 与 `import_pin_board_clipboard_image` 在原生侧用一次长写事务完成解码、BC7 编码与落库，几十秒到几分钟都持着 SQLite 写锁。这期间画布若还能编辑，自动保存、或切走画板时 `stagePendingBoard` 导出的快照就会拿着导入前的 revision 去写，导入提交后一律被判成「画板已被其他窗口修改」——这条与「结果贴回哪块画板」无关，禁止切换画板也挡不住它。因此 `usePinBoardTransfers` 在整段导入期间调用 `renderer.setTransferLocked(true)`，结束后恢复。渲染器把只读拆成两个来源：`lockedByUser`（锁按钮切换、随视图会话持久化）与 `transferLocked`（导入期间临时），内部输入判据 `locked` 取两者并集，指针、滚轮、快捷键与工具入口因此一处不漏；对外 `interactionState.locked` 仍只表示用户锁定（锁按钮文案、锁定指示条与 `persistSession` 只认它），传输只读另报 `interactionState.transferLocked`，界面据此禁用编辑入口并禁用锁按钮。只读不改动未保存内容，也不取消挂起的自动保存——命令发出前的那次保存本来就是导入的前置步骤。只读挡的是画布输入，两条绕过画布的写入口另外处理：粘贴（Ctrl+V 与右键菜单都走 `pasteItems`）在传输期间直接拒绝并在状态栏说明；排队中的笔迹提交则在导入开始前等它落地，否则这笔笔迹会拿着导入前的 revision 撞上去。只读标志**早于**这次等待打开——等待期间画布若还能编辑，用户新画的一笔会排到队列尾巴之后，这次等待收不到它，它却会和导入的长写事务撞上同一个 revision。只读期间不再有写入口能改动画板，因此 `save()` 与 `stagePendingBoard` 的空转（前者按签名判断、后者要求 `dirty`）是约束的结果而不是假设。切换画板仍然允许：新画板沿用同一渲染器，在导入结束前同样只读，期间没有未保存改动，切换因此不产生任何写。移入回收站会推进画板 revision，因此在传输期间与排序一样让路。
 
 模块入口位于 Artwork 工作区的一个标签页，**保持挂载**：切换工作区视图只暂停全局键盘交互与在途纹理任务，不释放 GPU 资源；重新激活后从当前视口继续补载。该标签页沿用 Client 的 keep-alive 语义，非活跃时只切换可见性（`visibility`）而不是用 `display:none`，使画布始终保有布局尺寸，渲染器首次创建即可按最小包围框完成视图适配（否则会在零尺寸画布上初始化并写入退化会话，重进时图片过小且跳过适配）。
 
@@ -53,7 +55,7 @@
 **切换不等仓库写入：旧画板的改动交给后台结算队列**。此前 `loadBoard` 要先以旧 `boardId` 完成 `save_pin_board` + `finalize_pin_board` 才装载新画板，切换因此被仓库写锁绑架：维护扫描、恢复、精简这类长任务持锁几十秒到几分钟时（实测一次仓库完整性扫描持锁 111 秒），交互写排队 10 秒后按 `repository_busy` 失败，界面停在新作品、画布停在旧画板。现在 `loadBoard` 只做同步的状态交接，写回交给 `pendingSettle.ts` 的串行 worker，因此切换本身不取写锁，后台任务再长也不影响切换。两条硬约定：
 
 - **没有未保存改动就不产生快照**。`dirty` 为假时切换完全不碰仓库——切一次作品不该在数据层变成一次写操作。软删除条目的回收（`finalize_pin_board`）也不再挂在切换上，而是由队列在对应保存成功后按 `2 s / 8 s` 补做，全部失败只写日志（数据已落库，残留由下一次保存、退出结算或设置页清理扫描收走）。
-- **同一画板只有一个写者**。渲染器再次装载该画板时用 `takeBoardSettle` 取回快照内容（`dirty` 保持为真、`savedStateKey` 清空），队列随即不再负责它；若取回时队列正在写同一份内容，那次写仍会完成，但不会覆盖后续编辑。`revision` 由共享账本 `resolveBoardRevision` / `recordBoardRevision` 统一给出——渲染器装载与保存都从账本取值，避免切换期间队列已推进 revision、渲染器还拿着旧值去撞「画板已被其他窗口修改」。切换时若该画板还有一次保存在飞行，队列会先等它落地（`stageBoardSettle` 的 `after`）再写，避免同样的 revision 冲突。
+- **同一画板只有一个写者**。渲染器再次装载该画板时用 `takeBoardSettle` 取回快照内容（`dirty` 保持为真、`savedStateKey` 清空），队列随即不再负责它；若取回时队列正在写同一份内容，那次写仍会完成，但不会覆盖后续编辑。`revision` 由共享账本 `resolveBoardRevision` / `recordBoardRevision` 统一给出——渲染器装载与保存都从账本取值，避免切换期间队列已推进 revision、渲染器还拿着旧值去撞「画板已被其他窗口修改」。账本只由写成功推进，而且**每次写成功都必须推进**：revision 是 SHA-256，账本没有新旧比较，漏记一次就会一直压住数据库里的新值（详见「笔迹」一节的落库说明）。切换时若该画板还有一次保存在飞行，队列会先等它落地（`stageBoardSettle` 的 `after`）再写，避免同样的 revision 冲突。
 
 队列的可见性：失败分两类。可重试的（`retryable` 为真，含 `repository_busy` 与 IO 抖动）按 `0.5 s → 15 s` 指数退避**无限重试且不弹错误**，正常情况用户只会看到一条短暂的「正在后台保存 N 块画板的改动」（延迟 800 ms 才出现，避免瞬时完成时闪一下）；不可重试的（revision 冲突、仓库只读）停止自动重试、保留快照，并在素材板页头下方常驻一条「N 块画板的改动还没写进仓库：原因」+「重试」。快照只在内存里：进程被强杀会丢掉还没写回的改动，这是为「切换永不被写锁阻塞」刻意接受的取舍；退出与切仓库经 `flushPendingSettle` 在 5 秒预算内尽量写完。
 
@@ -200,11 +202,15 @@ SQLite:
 `onStrokeCommit` 交给控制器：串行队列 → `save_pin_board` 落地未保存的变换 → `create_pin_board_stroke`
 → `applyMutationResult` → 重读整板几何 → 预览才撤掉。中间不立刻清预览，否则每个往返都会闪一下空白；
 提交失败或画板切走时也会清掉，不会在画布上留一条不存在的笔迹。串行化是必需的：创建命令带 revision
-校验，两笔并发落库会拿着同一个 revision。**创建命令返回的 revision 必须同时写进共享账本**
-（`applyMutationResult` 里的 `recordBoardRevision`）：保存时 `resolveBoardRevision` 以账本为准，只更新
-渲染器自己的 `revision` 会让账本停在上一笔保存的值，之后每次保存都拿旧值撞「画板已被其他窗口修改」，
-而提交前的保存失败又会让后续每一笔都直接丢弃。装载画板时同样把取到的 revision 记进账本，避免账本里的
-旧值压过刚读到的仓库事实。拖拽距离不足 3 个 CSS 像素按误点处理（不产生条目），自由笔
+校验，两笔并发落库会拿着同一个 revision。**写命令返回的 revision 必须在命令返回处就写进共享账本**
+（`usePinBoardTransfers` 里的 `recordBoardRevision`，早于「结果还要不要贴回画布」的判断）：保存时
+`resolveBoardRevision` 以账本为准，只更新渲染器自己的 `revision` 会让账本停在上一笔保存的值，之后每次
+保存都拿旧值撞「画板已被其他窗口修改」，而提交前的保存失败又会让后续每一笔都直接丢弃。放在命令返回处
+而不是 `applyMutationResult` 里，是因为后者只在结果贴回当前画布时才会被调用——用户中途切走了画板、
+结果留在原画板时同样已经落库，账本漏记一次就再也追不回来（revision 是哈希，账本没有新旧比较，见下），
+那块画板此后每次保存都会被判冲突，直到进程重启。装载画板时同样把取到的 revision 记进账本，避免账本里的
+旧值压过刚读到的仓库事实。**账本只能由「写成功」推进**：移入回收站与从回收站恢复都会换 revision 却不把
+新值交回前端，两处都调用 `forgetBoardRevision` 丢掉旧值，让下次装载回到查询结果。拖拽距离不足 3 个 CSS 像素按误点处理（不产生条目），自由笔
 单点同样按取消处理——单点画不出线段，留下来只会是一个看不见的条目。`pointercancel`（系统收回指针）
 按取消处理而不是落库。
 
@@ -481,7 +487,7 @@ SQLite:
 - 笔迹条目（`kind = stroke`）已能画、能读、能选中：几何契约由 `stroke.rs` / `strokeGeometry.ts` 两侧持有，`create_pin_board_stroke` 与 `read_pin_board_strokes` 已可用，渲染走 `strokeRender.ts` 的 SDF 管线（见「渲染」），绘制交互与工具条见「绘制」，选中、移动、旋转、缩放、翻转、删除与撤销复用图片的条目路径；笔迹固定在标注层，右键菜单的「图层」项在选中含笔迹时置灰（原生端保存时也强制写 3），不会产生「改完重开又回去」的状态。四个图层的可见性开关见「图层可见性」。压感、采样光滑、逐段裁剪与开发期自检入口已落地（见「绘制」与「快速验证」）；发布前的
   `manual` 档压力测试按 `docs/guides/release-policy.md` 由维护者在正式发布前运行；
 - 打开画板按未删除图片的最小包围框自动适配视图；“重置视图”回到该包围框；
-- 全屏为窗口状态：模块在挂载时与原生全屏标志对齐，Escape 与全屏快捷键只在模块活跃时生效；
+- 全屏为窗口状态：模块在挂载时与原生全屏标志对齐，Escape 与全屏快捷键只在模块活跃时生效；全屏画布覆盖窗口顶部期间标题栏的拖动区域一并失效（`pin-board.css` 按 `:has(.pin-board-workspace.fullscreen)` 把 `app-region` 改回 `no-drag`），否则在画布顶部拖动会把窗口拖出全屏；
 - 锁定与全屏快捷键默认为 `Ctrl+R` 与 `F11`，可在设置弹窗“素材板”页自定义（沿用 Client 的快捷键录入控件）；F5 / `Ctrl+R` 整页刷新由应用层的 `preventWebViewReload` 只取消默认行为来屏蔽，不停止事件传播，因此 `Ctrl+R` 仍能命中锁定快捷键，避免 WebView 刷新丢失画布状态（与 Client 的实现一致）；设置 v1 中仍是旧默认值的 `CommandOrControl+Shift+K` 在读取时迁移为 `CommandOrControl+R`（见 `docs/architecture/overview.md`）；
 - 画板列表为空或未选中画板时，画布区域显示“当前未选择素材板”等占位提示，不显示加载动画；
 - 纹理未就绪的占位：画布上可见、但**缩略图与高清纹理都尚未就绪**的图片，会在其显示范围上铺一块中性灰方框（DOM 层 `.pin-board-placeholder-layer`，由 `renderer.updatePlaceholderOverlay` 按世界→屏幕变换定位），中心是旋转的强调色弧线图标；方框随平移/缩放/旋转同步，图标反向抵消图片角度保持竖直，并随方框缩放（任一边小于 18px 时只留底色）。纹理到位后由下一次 `draw()` 自动移除；节点按 `itemId` 复用，画板释放与 `destroy()` 时清理。加载失败的图片（`failedTextureDimensions` 有记录）改显**红色调**方框与静态 `!` 徽标，不再无限转圈。占位层 `pointer-events: none`，不影响拖拽、框选与拖入导入；缺失 DDS 的图片（`available: false`）不在可见集内，因此不显示占位（仍由工具栏「N 张缺失」提示）；

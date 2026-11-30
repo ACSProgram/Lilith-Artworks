@@ -1,6 +1,20 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PinBoardSidebar, type PinBoardSidebarProps } from "./PinBoardSidebar";
+import type { PinBoardSummary } from "./types";
+
+const board: PinBoardSummary = {
+  boardId: 1,
+  artworkId: "artwork-1",
+  artworkTitle: "Artwork",
+  name: "Board",
+  sortOrder: 0,
+  deleted: false,
+  deletedAt: null,
+  itemCount: 0,
+  createdMs: 0,
+  updatedMs: 0,
+};
 
 function props(patch: Partial<PinBoardSidebarProps> = {}): PinBoardSidebarProps {
   return {
@@ -39,5 +53,12 @@ describe("PinBoardSidebar", () => {
 
     expect((screen.getByRole("button", { name: "新建画板" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("尚无画板，点击右上角“新建画板”")).toBeTruthy();
+  });
+
+  it("keeps board rows clickable while a transfer is running", () => {
+    // 传输期间仍可切换：结果按发起时的 boardId 判定归属，不靠禁用画板行来兜底。
+    render(<PinBoardSidebar {...props({ boards: [board], selected: 1, transferBusy: true })} />);
+
+    expect((screen.getByRole("button", { name: "Board" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

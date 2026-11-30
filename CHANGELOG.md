@@ -15,6 +15,28 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Fixed
+
+- An image import that finishes after the user switched boards keeps its result
+  on the board that started it instead of dropping it. The result is matched
+  against the board id and revision the command was issued with, so switching
+  during a transfer stays possible; the status line says where the images went.
+  A switch that was already loading when the import began now completes too
+  instead of being silently discarded. The revision ledger advances as soon as a
+  write lands, even when the result is not painted back, so returning to the
+  original board and editing no longer fails with "modified by another window";
+  the same holds for a board restored from the trash.
+- The board is read-only while an image import is writing. The import holds a
+  write transaction for its whole run, so an autosave or the snapshot taken when
+  switching boards used to carry the pre-import revision and be rejected as
+  "modified by another window". Pointer, wheel and shortcut input is now blocked
+  before the import waits for queued strokes, and pasting or moving the board to
+  the trash is refused for the duration; the lock button and the locked
+  indicator still reflect only the user's own lock.
+- Dragging the top edge no longer takes the window out of fullscreen while the
+  pin-board canvas covers it: the title bar's drag region is disabled for as
+  long as the fullscreen canvas is up.
+
 ### Added
 
 - Certification reads manifests written by c2pa 0.90 and earlier again. Those

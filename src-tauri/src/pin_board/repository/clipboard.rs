@@ -97,7 +97,7 @@ pub(super) fn resolve_clipboard_sources(
                 let source =
                     source_dds_path(connection, root, item.source_board_id, item.source_item_id)?;
                 let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "源 DDS 图片")?;
-                let (dds_bytes, width, height) = dds::prepare_dds_import(&bytes)?;
+                let (dds_bytes, width, height) = dds::prepare_dds_import(bytes)?;
                 if dds::checked_pixel_count(width, height)
                     .map_or(true, |pixels| pixels > dds::MAX_DDS_SOURCE_PIXELS)
                 {

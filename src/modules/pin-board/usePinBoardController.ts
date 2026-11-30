@@ -6,6 +6,7 @@ import { pinBoardApi } from "./api";
 import { reorderBoardIds, type BoardDropPosition } from "./boardOrder";
 import { canvasExportMaxDimension, type CanvasExportPlan } from "./exportPolicy";
 import { registerPinBoardLifecycleParticipant } from "./lifecycle";
+import { forgetBoardRevision } from "./pendingSettle";
 import {
   DEFAULT_PIN_BOARD_INTERACTION,
   type PinBoardRenderer,
@@ -173,8 +174,6 @@ export function usePinBoardController({
     selectedBoardRef,
     arrangementGapRatio: settings.arrangementGapRatio,
     canvasExportLimit,
-    beginLoad,
-    isLoadCurrent,
     setStatus,
     setInteraction,
   });
@@ -340,8 +339,17 @@ export function usePinBoardController({
   }, [refreshBoards]);
 
   const trashBoard = useCallback(async (board: PinBoardSummary) => {
+    // 移入回收站会推进画板 revision：导入正在写这块画板时，原生那笔长事务会被判成
+    // 「画板已被其他窗口修改」，提示还指向错误的原因。与排序一样在传输期间让路。
+    if (transfers.isTransferBusy()) {
+      setStatus("画板正在导入或导出，稍后再操作");
+      return;
+    }
     try {
       await pinBoardApi.trashPinBoard(board.boardId);
+      // 移入回收站会换 revision，但命令不把新值交回前端：账本里的旧值必须丢掉，否则
+      // 恢复后打开这块画板会拿着旧 revision 去写，被判「画板已被其他窗口修改」。
+      forgetBoardRevision(board.boardId);
       const next = await refreshBoards();
       // 切换作品后旧画板的回收站流程不再作用于新作品的画布。
       if (artworkIdRef.current !== artworkId) return;
@@ -366,11 +374,14 @@ export function usePinBoardController({
     } catch (error) {
       setStatus(errorMessage(error));
     }
-  }, [artworkId, refreshBoards, selected]);
+  }, [artworkId, refreshBoards, selected, transfers.isTransferBusy]);
 
   const restoreBoard = useCallback(async (boardId: number) => {
     try {
       await pinBoardApi.restorePinBoard(boardId);
+      // 恢复同样会换 revision（并重排 sort_order）：账本里的旧值作废，下次装载以查询
+      // 结果为准。
+      forgetBoardRevision(boardId);
       await refreshBoards();
     } catch (error) {
       setStatus(errorMessage(error));
@@ -456,7 +467,12 @@ export function usePinBoardController({
    */
   const pasteItems = useCallback(() => {
     if (clipboardRef.current.length === 0 || selected === null) return;
-    void transfers.replaceAfterImageMutation((current, revision) => {
+    // 导入/导出正占着原生写事务：这时发粘贴只会撞 revision 冲突，直接说明。
+    if (transfers.isTransferBusy()) {
+      setStatus("画板正在导入或导出，稍后再粘贴");
+      return;
+    }
+    void transfers.replaceAfterImageMutation(selected, (current, revision) => {
       const [centerX, centerY] = current.placementPoint;
       return pinBoardApi.pastePinBoardItems(
         selected,
@@ -466,7 +482,7 @@ export function usePinBoardController({
         revision,
       );
     }, (count) => `已粘贴 ${count} 个条目`);
-  }, [selected, transfers.replaceAfterImageMutation]);
+  }, [selected, transfers.isTransferBusy, transfers.replaceAfterImageMutation]);
 
   const setTool = useCallback((tool: PinBoardTool) => {
     const current = rendererRef.current;

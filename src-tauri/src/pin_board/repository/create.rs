@@ -412,7 +412,7 @@ pub(crate) fn import_images(
         let item_id = setup.item_ids[index];
         let (dds_bytes, width, height) = if extension == "dds" {
             let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "导入 DDS 图片")?;
-            dds::prepare_dds_import(&bytes)?
+            dds::prepare_dds_import(bytes)?
         } else {
             dds::decode_raster_path(&source)?
         };

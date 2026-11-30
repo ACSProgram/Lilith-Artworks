@@ -24,6 +24,7 @@ import {
   pickPinBoardImagePaths,
 } from "./api";
 import type { CanvasExportPlan } from "./exportPolicy";
+import { recordBoardRevision } from "./pendingSettle";
 import {
   DEFAULT_PIN_BOARD_INTERACTION,
   type PinBoardRenderer,
@@ -70,8 +71,6 @@ export interface PinBoardTransfersOptions {
   arrangementGapRatio: number;
   /** 整画布导出的建议上限（取素材板设置的纹理缓存等级）。 */
   canvasExportLimit: number;
-  beginLoad: () => number;
-  isLoadCurrent: (sequence: number) => boolean;
   setStatus: (message: string | null) => void;
   setInteraction: Dispatch<SetStateAction<PinBoardInteractionState>>;
 }
@@ -81,6 +80,7 @@ export interface PinBoardTransfers {
   /** 是否有传输在跑：画板排序之类的入口要据此让路。 */
   isTransferBusy: () => boolean;
   replaceAfterImageMutation: (
+    targetBoardId: number,
     action: (renderer: PinBoardRenderer, revision: string) => Promise<PinBoardMutationResult>,
     success: (count: number) => string,
   ) => Promise<PinBoardMutationResult | null>;
@@ -108,8 +108,6 @@ export function usePinBoardTransfers({
   selectedBoardRef,
   arrangementGapRatio,
   canvasExportLimit,
-  beginLoad,
-  isLoadCurrent,
   setStatus,
   setInteraction,
 }: PinBoardTransfersOptions): PinBoardTransfers {
@@ -157,41 +155,95 @@ export function usePinBoardTransfers({
 
   const isTransferBusy = useCallback(() => transferBusyRef.current, []);
 
+  /**
+   * 「先保存再改」的写命令样板：保存未落地的改动，执行命令，再把结果接进渲染器。
+   *
+   * 结果是否仍然适用按内容基线判定，不用读取代次：代次回答的是「这是不是最新一次读」，
+   * 切画板会让它失效，可命令其实已经成功落库。这里比对 boardId 与 revision——渲染器
+   * 还停在同一块画板、基线也没被推进时才接结果；否则只把去向写进状态栏，不动当前画布
+   * （`applyMutationResult` 是无去重的插入，重放会把条目加两遍）。
+   *
+   * 结果被跳过不等于写入没发生：命令成功后第一件事是推进 revision 账本，再决定要不要
+   * 把结果贴回画布。漏记这一步的代价见下面的 `recordBoardRevision` 注释。
+   *
+   * 目标画板由调用方显式传入，不能从渲染器现取：命令写的是调用方发起时那块画板，而
+   * 基线（boardId 与 revision）必须与它来自同一块。若读取剪贴板、选文件期间用户切了
+   * 画板，现取就会拿新画板的 revision 去写旧画板，后端只会回「画板已被其他窗口修改」。
+   *
+   * 基线必须在**保存之后**取：原生保存每次都会推进 revision（`bump_revision`），
+   * 渲染器的 `save()` 成功后也会把 `boardRevision` 更新成新值。先记再存的话，只要有
+   * 任何未保存编辑，保存一成功基线就被自己作废，命令根本发不出去。
+   *
+   * 这里也不推进读取代次：代次是「只让最后一次读生效」的守卫，写命令借它会误伤——用户
+   * 在命令发出前点了另一块画板，那次切换还在飞，代次一推进就被判成过期、静默丢弃。切换
+   * 本身没有害处：它落地后 `currentBoardId` 变了，下面的比对会把结果留在原画板。
+   */
   const replaceAfterImageMutation = useCallback(async (
+    targetBoardId: number,
     action: (renderer: PinBoardRenderer, revision: string) => Promise<PinBoardMutationResult>,
     success: (count: number) => string,
   ): Promise<PinBoardMutationResult | null> => {
     const current = rendererRef.current;
     if (!current
-      || current.interactionState.locked
+      || current.userLocked
       || current.interactionState.textEditing) return null;
+    // 命令发出前画板已经换了一块：目标与基线会分叉，直接不发。
+    if (current.currentBoardId !== targetBoardId) {
+      setStatus("画板已切换，本次操作未执行");
+      return null;
+    }
     // 粘贴/导入会改变画板内容：先退出文字放置模式，避免下一次点击意外落成新文字。
     current.cancelTextPlacement();
-    const sequence = beginLoad();
-    if (!await current.save() || !isLoadCurrent(sequence)) return null;
+    if (!await current.save()) return null;
+    // 保存期间切走了画板：命令已经无从下手，也不再碰画布。这里必须说话——静默返回
+    // 会让用户以为操作生效了。
+    if (current.currentBoardId !== targetBoardId) {
+      setStatus("画板已切换，本次操作未执行");
+      return null;
+    }
+    const revision = current.boardRevision;
     try {
-      const result = await action(current, current.boardRevision);
-      if (!isLoadCurrent(sequence)) return null;
+      const result = await action(current, revision);
+      // 命令已经落库，revision 账本必须无条件推进——无论结果还要不要贴回画布。账本是
+      // 「该画板最新 revision」的唯一来源，装载时优先取它（`resolveBoardRevision`），
+      // 而且 revision 是哈希、无法比较新旧，漏记一次就再也追不回来：下次打开这块画板
+      // 会拿着旧 revision 去写，被判「画板已被其他窗口修改」，直到进程重启。
+      recordBoardRevision(targetBoardId, result.view.revision);
+      if (current.currentBoardId !== targetBoardId) {
+        setStatus(`${success(result.itemIds.length)}（画板已切换，结果保存在原画板）`);
+        return result;
+      }
+      // 命令期间基线又被推进：画板重新装载过，视图里已经含这次的结果，不能再插一遍。
+      if (current.boardRevision !== revision) return result;
       current.applyMutationResult(result.view, result.itemIds);
       setInteraction(current.interactionState);
       setStatus(success(result.itemIds.length));
       return result;
     } catch (error) {
-      if (isLoadCurrent(sequence)) setStatus(errorMessage(error));
+      // 失败与「用户此刻在看哪块画板」无关：命令真的没写进去，必须让人看见。
+      setStatus(errorMessage(error));
       return null;
     }
-  }, [beginLoad, isLoadCurrent, rendererRef, setInteraction, setStatus]);
+  }, [rendererRef, setInteraction, setStatus]);
 
   const importImages = useCallback(async () => {
     const current = rendererRef.current;
-    if (!current || current.interactionState.locked || selected === null || transferBusyRef.current) return;
+    if (!current || current.userLocked || selected === null || transferBusyRef.current) return;
     transferBusyRef.current = true;
     transferOperationId.current = null;
     try {
+      // 只读必须早于等待笔迹队列：等待期间画布若还能编辑，用户新画的一笔会排到队列
+      // 尾巴之后——这次等待收不到它，它却会和导入的长写事务撞上同一个 revision。
+      // 导入在原生侧是一次长写事务，期间画板只读，自动保存与切走时的快照因此都不会
+      // 拿着导入前的 revision 去写。
+      current.setTransferLocked(true);
+      // 排队中的笔迹先落库：导入一旦开始，它们就只能撞 revision 冲突。只读已经打开，
+      // 不会再有新笔迹排到它们后面。
+      await strokeQueueRef.current;
       const bytes = await clipboardImageBytes();
       if (bytes) {
         setTransferProgress({ label: "正在处理剪贴板图片", current: 0, total: 3 });
-        await replaceAfterImageMutation((renderer, revision) => {
+        await replaceAfterImageMutation(selected, (renderer, revision) => {
           const [centerX, centerY] = renderer.placementPoint;
           return pinBoardApi.importPinBoardClipboardImage(
             selected,
@@ -225,7 +277,7 @@ export function usePinBoardTransfers({
         total: paths.length,
         cancellable: true,
       });
-      await replaceAfterImageMutation((renderer, revision) => {
+      await replaceAfterImageMutation(selected, (renderer, revision) => {
         const [centerX, centerY] = renderer.placementPoint;
         return pinBoardApi.importPinBoardImages(
           selected,
@@ -241,6 +293,7 @@ export function usePinBoardTransfers({
     } catch (error) {
       setStatus(errorMessage(error));
     } finally {
+      current.setTransferLocked(false);
       setTransferProgress(null);
       transferBusyRef.current = false;
     }
@@ -253,7 +306,7 @@ export function usePinBoardTransfers({
   ) => {
     const current = rendererRef.current;
     if (!current || selected === null || transferBusyRef.current) return;
-    if (current.interactionState.locked || current.interactionState.exporting) {
+    if (current.userLocked || current.interactionState.exporting) {
       setStatus("画板已锁定，无法导入图片");
       return;
     }
@@ -275,10 +328,16 @@ export function usePinBoardTransfers({
     current.setPlacementFromClient(clientX, clientY);
     let [centerX, centerY] = current.placementPoint;
     try {
+      // 逐张落库同样是一次次长写事务：整段导入期间画板保持只读，最后一张落地后恢复。
+      // 只读早于等待笔迹队列，理由同 `importImages`。
+      current.setTransferLocked(true);
+      // 排队中的笔迹先落库：导入一旦开始，它们就只能撞 revision 冲突。
+      await strokeQueueRef.current;
       let imported = 0;
       for (const file of images) {
-        // 拖入的图片是前端逐张落库的，取消就是不再发起下一张（已落库的保留）。
-        if (transferCancelRef.current) break;
+        // 取消在条目边界生效：取消就是不再发起下一张（已落库的保留）。画板被切走时同样
+        // 停下——下一张会拿着新画板的 revision 去写旧画板，只会撞 revision 冲突。
+        if (transferCancelRef.current || current.currentBoardId !== selected) break;
         const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
         if (bytes.length === 0) continue;
         setTransferProgress({
@@ -288,6 +347,7 @@ export function usePinBoardTransfers({
           cancellable: true,
         });
         const result = await replaceAfterImageMutation(
+          selected,
           (_renderer, revision) => pinBoardApi.importPinBoardClipboardImage(
             selected,
             bytes,
@@ -314,10 +374,15 @@ export function usePinBoardTransfers({
         }
       }
       if (transferCancelRef.current) setStatus(`已取消导入，本次导入 ${imported} 张图片`);
-      else if (imported > 0) setStatus(`已导入 ${imported} 张图片`);
+      else if (imported > 0) {
+        setStatus(current.currentBoardId === selected
+          ? `已导入 ${imported} 张图片`
+          : `已导入 ${imported} 张图片（画板已切换，剩余图片未导入）`);
+      }
     } catch (error) {
       setStatus(errorMessage(error));
     } finally {
+      current.setTransferLocked(false);
       setTransferProgress(null);
       transferBusyRef.current = false;
     }
@@ -335,18 +400,20 @@ export function usePinBoardTransfers({
   ): Promise<string | null> => {
     const current = rendererRef.current;
     if (!current
-      || current.interactionState.locked
+      || current.userLocked
       || selected === null
       || transferBusyRef.current) return "当前画板无法添加文字";
     if (!current.interactionState.textEditing?.isNew) return "当前没有正在新建的文字";
+    // 目标画板取渲染器此刻装载的那块：文字编辑会话属于它，`selected` 只是它的镜像。
+    const boardId = current.currentBoardId;
     transferBusyRef.current = true;
-    const sequence = beginLoad();
     try {
       // 新文字不经过保存载荷：先落地未保存的改动，再由创建命令一次写库。
       if (!await current.save()) return "画板保存失败，文字尚未添加";
-      if (!isLoadCurrent(sequence)) return "画板已切换，文字尚未添加";
+      // 保存期间切走了画板：目标与基线会分叉，命令不能发。
+      if (current.currentBoardId !== boardId) return "画板已切换，文字尚未添加";
       const result = await pinBoardApi.createPinBoardText(
-        selected,
+        boardId,
         request.text,
         request.fontSize,
         request.color,
@@ -357,7 +424,11 @@ export function usePinBoardTransfers({
         request.centerY,
         current.boardRevision,
       );
-      if (!isLoadCurrent(sequence)) return "画板已切换，文字尚未添加";
+      // 命令已经落库，只是用户在看别的画板：编辑会话随装载一起没了，不再动画布。
+      // 但账本必须推进——否则切回这块画板时装载会取到旧 revision，之后每次保存都被判
+      // 「画板已被其他窗口修改」。
+      recordBoardRevision(boardId, result.view.revision);
+      if (current.currentBoardId !== boardId) return "画板已切换，文字已添加在原画板";
       current.applyMutationResult(result.view, result.itemIds);
       current.completeNewTextEdit();
       setInteraction(current.interactionState);
@@ -369,7 +440,7 @@ export function usePinBoardTransfers({
     } finally {
       transferBusyRef.current = false;
     }
-  }, [beginLoad, isLoadCurrent, rendererRef, selected, setInteraction, setStatus]);
+  }, [rendererRef, selected, setInteraction, setStatus]);
 
   /**
    * 提交一笔刚画完的笔迹。
@@ -388,7 +459,7 @@ export function usePinBoardTransfers({
       const current = rendererRef.current;
       if (!current
         || current.currentBoardId !== boardId
-        || current.interactionState.locked
+        || current.userLocked
         || current.interactionState.textEditing) {
         current?.clearPendingStrokePreview();
         return;
@@ -413,6 +484,8 @@ export function usePinBoardTransfers({
           request.centerY,
           current.boardRevision,
         );
+        // 同导入：笔迹已经落库，账本要推进，哪怕结果不贴回当前画布。
+        recordBoardRevision(boardId, result.view.revision);
         if (current.currentBoardId !== boardId) return;
         current.applyMutationResult(result.view, result.itemIds);
         setInteraction(current.interactionState);
@@ -429,7 +502,7 @@ export function usePinBoardTransfers({
   const exportImages = useCallback(async () => {
     const current = rendererRef.current;
     if (!current
-      || current.interactionState.locked
+      || current.userLocked
       || current.interactionState.textEditing
       || selected === null
       || transferBusyRef.current) return;
@@ -497,7 +570,7 @@ export function usePinBoardTransfers({
     const current = rendererRef.current;
     if (!current
       || transferBusyRef.current
-      || current.interactionState.locked
+      || current.userLocked
       || current.interactionState.textEditing) return;
     const plan = current.canvasExportPlan(request.scale, request.margin, canvasExportLimit);
     if (!plan) {

@@ -409,7 +409,9 @@ export function PinBoardCanvasStage({
 }: PinBoardCanvasStageProps) {
   /** 拖入文件悬停在画布上时显示投放提示。 */
   const [dropActive, setDropActive] = useState(false);
-  const editingBlocked = interaction.locked || interaction.exporting;
+  const editingBlocked = interaction.locked
+    || interaction.exporting
+    || interaction.transferLocked;
 
   useEffect(() => {
     if (!active) setDropActive(false);
@@ -420,7 +422,10 @@ export function PinBoardCanvasStage({
     // 必须取消默认行为，否则浏览器会把它当成导航并拒绝这次放置。
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-    if (renderer && !renderer.interactionState.locked && !renderer.interactionState.exporting) {
+    if (renderer
+      && !renderer.interactionState.locked
+      && !renderer.interactionState.exporting
+      && !renderer.interactionState.transferLocked) {
       setDropActive(true);
     }
   }, [renderer]);

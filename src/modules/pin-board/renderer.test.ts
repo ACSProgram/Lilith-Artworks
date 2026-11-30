@@ -59,6 +59,9 @@ function seededStrokeLayer(geometries: PinBoardStrokeGeometry[]): StrokeLayer {
 
 function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
   const renderer = Object.create(PinBoardRenderer.prototype) as PinBoardRenderer;
+  // `locked` 是原型上的只读 getter（用户锁定与传输只读的合并判据），替身不能直接赋值，
+  // 用例里传的 `locked` 落到它背后的字段上。
+  const { locked, ...rest } = options;
   Object.assign(renderer, {
     textures: new Map(),
     previewTextures: new Map(),
@@ -94,8 +97,11 @@ function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
     textureBudgetBytes: LOW_TEXTURE_BUDGETS.residentBytes,
     previewTextureBudgetBytes: LOW_TEXTURE_BUDGETS.previewBytes,
     historyStack: new HistoryStack(),
-    ...options,
+    ...rest,
   });
+  if (locked !== undefined) {
+    (renderer as unknown as { lockedByUser: boolean }).lockedByUser = locked as boolean;
+  }
   return renderer;
 }
 
@@ -1413,6 +1419,36 @@ describe("pin-board drawing interaction", () => {
     expect((renderer as unknown as { tool: string }).tool).toBe("select");
   });
 
+  it("makes the board read-only while a transfer writes, without locking it", () => {
+    const renderer = drawingRenderer();
+
+    renderer.setTransferLocked(true);
+
+    expect(renderer.interactionState.transferLocked).toBe(true);
+    // 锁按钮的语义不变：这是传输只读，不是用户锁定。
+    expect(renderer.interactionState.locked).toBe(false);
+    renderer.setTool("pen");
+    expect((renderer as unknown as { tool: string }).tool).toBe("select");
+    // 只读期间不接受切换锁定：那时的只读不是用户的选择。
+    renderer.toggleLock();
+    expect(renderer.interactionState.locked).toBe(false);
+
+    renderer.setTransferLocked(false);
+    expect(renderer.interactionState.transferLocked).toBe(false);
+    renderer.setTool("pen");
+    expect((renderer as unknown as { tool: string }).tool).toBe("pen");
+  });
+
+  it("keeps the transfer lock out of the persisted view session", () => {
+    const onSessionChange = vi.fn();
+    const renderer = drawingRenderer({ onSessionChange, boardId: 7 });
+
+    renderer.setTransferLocked(true);
+    (renderer as unknown as { persistSession(): void }).persistSession();
+
+    expect(onSessionChange).toHaveBeenCalledWith(7, expect.objectContaining({ locked: false }));
+  });
+
   it("drops selection and marquee state when a drawing tool is picked", () => {
     const selectedIds = new Set([3]);
     const marqueeBaseIds = new Set([3]);
@@ -1736,7 +1772,7 @@ describe("pin-board eraser, clipboard payload and layer counts", () => {
       { kind: "stroke", sourceBoardId: 1, sourceItemId: 3 },
     ]);
 
-    renderer.locked = true;
+    (renderer as unknown as { lockedByUser: boolean }).lockedByUser = true;
     expect(renderer.copySelection()).toEqual([]);
   });
 

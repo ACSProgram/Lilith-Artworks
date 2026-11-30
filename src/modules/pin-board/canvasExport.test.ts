@@ -20,6 +20,9 @@ afterEach(() => {
 
 function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
   const renderer = Object.create(PinBoardRenderer.prototype) as PinBoardRenderer;
+  // `locked` 是原型上的只读 getter（用户锁定与传输只读的合并判据），替身不能直接赋值，
+  // 用例里传的 `locked` 落到它背后的字段上。
+  const { locked, ...rest } = options;
   Object.assign(renderer, {
     images: [],
     textures: new Map(),
@@ -29,7 +32,7 @@ function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
     visibleLayers: normalizeLayerVisibility(null),
     selectedIds: new Set(),
     historyStack: new HistoryStack(),
-    locked: false,
+    lockedByUser: false,
     saving: false,
     dirty: false,
     tool: "select",
@@ -43,8 +46,11 @@ function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
     exportStrokeVertexBuffer: null,
     exportStrokeIndexBuffer: null,
     exportStrokeIndexCount: 0,
-    ...options,
+    ...rest,
   });
+  if (locked !== undefined) {
+    (renderer as unknown as { lockedByUser: boolean }).lockedByUser = locked as boolean;
+  }
   return renderer;
 }
 

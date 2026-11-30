@@ -181,7 +181,7 @@ pub(crate) fn decode_raster_path(path: &Path) -> Result<(Vec<u8>, u32, u32), Str
         .map_err(|error| format!("无法识别导入图片：{error}"))?
         .decode()
         .map_err(|error| format!("无法解码导入图片：{error}"))?
-        .to_rgba8();
+        .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
     Ok((encode_bc7_dds(&image)?, width, height))
 }
@@ -203,7 +203,7 @@ pub(crate) fn decode_raster_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), S
         .map_err(|error| format!("无法识别剪贴板图片：{error}"))?
         .decode()
         .map_err(|error| format!("无法解码剪贴板图片：{error}"))?
-        .to_rgba8();
+        .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
     Ok((encode_bc7_dds(&image)?, width, height))
 }
@@ -392,19 +392,20 @@ pub(crate) fn validate_bc7_decodable(bytes: &[u8], width: u32, height: u32) -> R
     Ok(())
 }
 
-pub(crate) fn prepare_dds_import(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-    let (width, height) = dds_dimensions(bytes)?;
-    validate_dds_payload(bytes, width, height)?;
+pub(crate) fn prepare_dds_import(mut bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
+    let (width, height) = dds_dimensions(&bytes)?;
+    validate_dds_payload(&bytes, width, height)?;
     let (target_width, target_height) =
         bounded_dimensions(width, height, MAX_TEXTURE_DIMENSION, MAX_IMAGE_PIXELS);
     if (target_width, target_height) == (width, height) {
         let end = dds_payload_end(width, height)?;
-        return Ok((bytes[..end].to_vec(), width, height));
+        bytes.truncate(end);
+        return Ok((bytes, width, height));
     }
 
     // Decode through the bounded BC7 preview path so a legacy 16K texture
     // never creates a full-size RGBA allocation just to be imported again.
-    let preview = downscale_bc7(bytes, width, height, MAX_TEXTURE_DIMENSION)?;
+    let preview = downscale_bc7(&bytes, width, height, MAX_TEXTURE_DIMENSION)?;
     let image = rgba_payload_image(&preview)?;
     let (image, width, height) = normalise_rgba_image(image)?;
     Ok((encode_bc7_dds(&image)?, width, height))
@@ -488,6 +489,18 @@ mod tests {
         assert_eq!(preview.len(), 12 + 4 * 4 * 4);
     }
 
+    /// 不需要缩放时导入直接截到有效长度：尾部多余字节不进入仓库，内容与原图逐字节一致。
+    #[test]
+    fn trims_trailing_bytes_when_a_dds_needs_no_downscale() {
+        let valid = valid_bc7_dds(64, 0xA11CE);
+        let mut padded = valid.clone();
+        padded.extend_from_slice(&[0xAB; 32]);
+
+        let (dds, width, height) = prepare_dds_import(padded).unwrap();
+        assert_eq!((width, height), (64, 64));
+        assert_eq!(dds, valid);
+    }
+
     /// 构造一个合法的 BC7 DDS：`edge × edge`、确定性内容。
     fn valid_bc7_dds(edge: u32, seed: u32) -> Vec<u8> {
         let image = image::RgbaImage::from_fn(edge, edge, |x, y| {
@@ -554,7 +567,7 @@ mod tests {
             // BC7 解码路径只消费声明长度内的块，必须只拒绝、不 panic。
             let _ = validate_bc7_decodable(&bytes, width, height);
 
-            if let Ok((dds, out_width, out_height)) = prepare_dds_import(&bytes) {
+            if let Ok((dds, out_width, out_height)) = prepare_dds_import(bytes) {
                 assert!(
                     out_width.max(out_height) <= MAX_TEXTURE_DIMENSION,
                     "seed={seed}：导入产物尺寸超过纹理上限"
