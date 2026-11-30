@@ -85,7 +85,7 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 内容未变化的快速检查不打开工作文件，沿用 head 已有缩略图；完整检查确认内容未变化时也不改写。检查点与 fork 作用于同一节点或复用原节点的预览，不重新抽取；存量节点不回填。历史图与列表查询继续使用显式列名，不把 BLOB 带出；详情区选中节点时通过只读命令 `get_history_node_thumbnail` 单独拉取 data URL。读取只服务当前 `thumbnail_version` 的载荷，未知版本按「无预览」处理，避免把不认识的编码当作 WebP 发给前端。
 
-**格式是否支持缩略图**由节点所属分支当前工作文件的扩展名判断（`preview::supports_preview`：`.clip`、`.psd`/`.psb`、`.sai2`、`.procreate`、tga 与 png/jpg/webp/tiff/bmp/gif 支持，其余格式与没有工作文件的分支一律不支持）。节点自身只保存 ChunkFile 容器，读不出原始格式，因此这条判断只能跟着分支的工作文件走——分支事后改指到另一种格式的文件时，老节点也按新扩展名回答。`get_history_node_thumbnail` 因此返回 `{ dataUrl, supported }`：`dataUrl` 是已存缩略图（没有时为 null），`supported` 只表示该格式有没有抽取器。两者相互独立：已有缩略图的节点即使分支改指到不支持的格式，也照常显示图片。
+**格式是否支持缩略图**由节点所属分支当前工作文件的扩展名判断（`preview::supports_preview`：`.clip`、`.psd`/`.psb`、`.sai2`、`.procreate`、tga 与 png/jpg/webp/tiff/bmp/gif 支持，其余格式与没有工作文件的分支一律不支持）。kra/krz、ora、cbz、ooxml、odf、blend、svg、exr/hdr/qoi/ff/pnm 暂不接入，也不登记 `supports_preview`；不引入 Windows Shell 缩略图接口。节点自身只保存 ChunkFile 容器，读不出原始格式，因此这条判断只能跟着分支的工作文件走——分支事后改指到另一种格式的文件时，老节点也按新扩展名回答。`get_history_node_thumbnail` 因此返回 `{ dataUrl, supported }`：`dataUrl` 是已存缩略图（没有时为 null），`supported` 只表示该格式有没有抽取器。两者相互独立：已有缩略图的节点即使分支改指到不支持的格式，也照常显示图片。
 
 **「支持 ≠ 一定有」**：`.sai2` 的旧变体、`intg`/`thum` 都读不出来的画布、没有 `QuickLook/Thumbnail.png` 的 `.procreate` 都会在「支持」的前提下抽不出预览，此时按上面的三档显示占位与刷新入口，而不是隐藏预览区。
 

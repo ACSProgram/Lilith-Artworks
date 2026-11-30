@@ -105,7 +105,7 @@ Rust 的 Tauri 命令是薄适配器：解析 DTO、检查文件选择器授权�
 **上下文模块**：`appRuntimeContext.ts`、`noticeContext.ts`、`runtimeProgressContext.ts` 各自只放
 context 与消费 hook，Provider 组件留在单独文件。context 与 Provider 同文件时，开发模式保存文件会
 热更新该模块、生成一个新的 context 对象，仍持有旧 `useContext` 的消费者读到 `null` 后抛错，整棵
-React 树随之卸载（2026-10-21 素材板渲染器被卸载即由此触发）。新增 context 时按同样方式拆分。
+React 树随之卸载（素材板渲染器曾因此被卸载）。新增 context 时按同样方式拆分。
 
 ## 应用生命周期
 

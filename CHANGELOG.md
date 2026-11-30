@@ -14,86 +14,59 @@ small fix one sentence. The `Added` / `Changed` / `Fixed` headings only group
 entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
-### Fixed
+
+## 0.3.0-rc.1 - 2026-11-30
+
+### Added
+
+- Certification reads manifests written by c2pa 0.90 and earlier again instead
+  of rejecting intact files. The result is always `LegacyUnverified` with a
+  `lilith.legacy_format` status: the signature is not verified, publishing
+  refuses it, and the full-library scan accepts it only after the repository
+  copy's SHA-256 and declared fields match.
+
+### Changed
 
 - Update Rust dependencies to patched `cookie` and `url` releases. Keep the
   C2PA-constrained AVX-512 and bundled SQLite advisories visible as narrow
   RustSec exceptions until their upstream compatibility constraints are
   removed.
-
-### Fixed
-
-- An image import that finishes after the user switched boards keeps its result
-  on the board that started it instead of dropping it. The result is matched
-  against the board id and revision the command was issued with, so switching
-  during a transfer stays possible; the status line says where the images went.
-  A switch that was already loading when the import began now completes too
-  instead of being silently discarded. The revision ledger advances as soon as a
-  write lands, even when the result is not painted back, so returning to the
-  original board and editing no longer fails with "modified by another window";
-  the same holds for a board restored from the trash.
-- The board is read-only while an image import is writing. The import holds a
-  write transaction for its whole run, so an autosave or the snapshot taken when
-  switching boards used to carry the pre-import revision and be rejected as
-  "modified by another window". Pointer, wheel and shortcut input is now blocked
-  before the import waits for queued strokes, and pasting or moving the board to
-  the trash is refused for the duration; the lock button and the locked
-  indicator still reflect only the user's own lock.
-- Dragging the top edge no longer takes the window out of fullscreen while the
-  pin-board canvas covers it: the title bar's drag region is disabled for as
-  long as the fullscreen canvas is up.
-
-### Added
-
-- Certification reads manifests written by c2pa 0.90 and earlier again. Those
-  builds stored the soft binding value as a CBOR text string while the
-  specification defines a byte string, so later c2pa releases reject the whole
-  manifest as `claim.malformed` even though the file is intact.
-  `authenticity/legacy.rs` parses just enough of the JPEG JUMBF store to recover
-  the record ID, TrustMark ID, title and claim fields; it does not verify the
-  signature, decode the image or read the signature box, and every length and
-  nesting level is bounded. The result is always reported as
-  `LegacyUnverified` with a `lilith.legacy_format` status: publishing still
-  refuses it, and the full-library scan accepts it only after the repository
-  copy's SHA-256 and declared fields match. A frozen 0.90 fixture keeps this
-  path covered while the current fixture follows the upgraded dependency.
-
-### Changed
-
-- `c2pa` moves from 0.90.11 to 0.91.10 and `zip` from 8.x to 9.x. Newly signed
-  manifests store the soft binding value as the CBOR byte string the
-  specification requires; the block region no longer carries the deprecated
-  `role` field, which 0.91 cannot deserialize back from CBOR and which made the
-  whole assertion fail as `claim.malformed`. The dependency audit drops the four
-  zip 8 advisories (`RUSTSEC-2026-0367/0368/0369/0429`) and the crypto-bigint
-  0.5 advisory (`RUSTSEC-2026-0387`). Only the already-disabled PS256 `rsa`
-  advisory stays ignored; the remaining unmaintained/unsound/yanked warnings are
-  no longer suppressed and stay visible in the audit output.
-- Reading and signing now share a context that verifies signature integrity and
-  claim content but not CA trust, preserving the previous behaviour for
-  user-supplied certificates; the allowed EKU list is supplied explicitly
-  because `Store::from_context` clears the built-in one. Manifests signed by
-  previous releases (c2pa 0.90 and earlier) stay readable through
-  `authenticity/legacy.rs` and are reported as `LegacyUnverified`.
-- The planning archive is split into `handoff/`, `plans/`, `reviews/` and
-  `records/`, and every archived document is renamed so the date comes first
-  (`YYYY-MM-DD-<topic>.md`, or `YYYY-MM-DD-to-YYYY-MM-DD-<topic>.md` for a
-  multi-day log). The document kind is carried by the directory instead of the
-  filename, so `handoff-log-` and `-plan` prefixes are gone.
-  `docs/planning/archive/README.md` is now a grouped table with one row per
-  document instead of a prose timeline, and the archive rules in `AGENTS.md`,
-  `CONTRIBUTING.md` and `docs/architecture/ai-reading-guide.md` describe the new
-  layout. References in the docs and in the older `CHANGELOG.md` sections were
-  updated to the new paths.
-- The repository-storage route in `AGENTS.md` points at the
-  `src-tauri/src/storage_overview/` module directory instead of a single file
-  that no longer exists.
+- Windows CI and the local CI preflight now prepare the ONNX Runtime DLL
+  copy directories before Rust tests, preventing clean-build failures when
+  Windows falls back from symlinks to copying.
+- The README is reshaped into a GitHub landing page with an app icon, status
+  badges and four short feature sections.
+- Upgrade `c2pa` from 0.90.11 to 0.91.10 and `zip` from 8.x to 9.x. Newly signed
+  manifests follow the required CBOR byte-string form and drop the deprecated
+  block `role` field, so 0.91 can read them back instead of failing with
+  `claim.malformed`. The audit drops `RUSTSEC-2026-0367/0368/0369/0429` and
+  `RUSTSEC-2026-0387`; only the already-disabled PS256 `rsa` advisory stays
+  ignored.
+- Reading and signing keep the same trust model after the upgrade: signature
+  integrity and claim content are checked, CA trust is not, so user-supplied
+  certificates behave as before.
+- Planning archives now use `handoff/`, `plans/`, `reviews/` and `records/` with
+  date-first filenames; the index and cross-document references were updated.
 - The identification empty state now says TrustMark is more reliable on a
   selected region and that whole-image decoding may miss small watermarks,
   matching the module documentation.
 
 ### Fixed
 
+- An image import that finishes after the user switches boards keeps its result
+  on the board that started it, and the status line says where the images went.
+  Switching, including a switch already loading when the import began, now
+  completes instead of being discarded; returning to the original board or a
+  board restored from the trash no longer fails to save with "modified by
+  another window".
+- The board is read-only while an image import writes: pointer, wheel and
+  shortcut input is blocked, and pasting or moving the board to the trash is
+  refused until it ends. Autosaves and board switches no longer fail with
+  "modified by another window"; the lock button and indicator still show only
+  the user's own lock.
+- Dragging the top edge no longer takes the window out of fullscreen while the
+  pin-board canvas covers it: the title bar's drag region is disabled for as
+  long as the fullscreen canvas is up.
 - Crash residue in each artwork's `temp/` directory is swept automatically when
   a repository is first opened or switched to. Only `.tmp*` regular files older
   than the 30-minute grace period are removed; the garbage scan still reports

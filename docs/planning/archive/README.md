@@ -82,3 +82,4 @@
 | [2026-10-18-0.3-baseline.md](records/2026-10-18-0.3-baseline.md) | 0.3 阶段 0 的一次性基线采集，现为 0.2 与 beta.1 的同机对照报告。 |
 | [2026-10-18-to-10-21-stress-test-rounds.md](records/2026-10-18-to-10-21-stress-test-rounds.md) | 从用户报告清出的历史轮次：alpha1 未通过项追因与三次复跑摘要。 |
 | [2026-11-04-0.3.0-beta.1-vm-acceptance.md](records/2026-11-04-0.3.0-beta.1-vm-acceptance.md) | 隔离虚拟机验收：安装启动、作品树、历史恢复、备份、发布认证与破坏性用例。 |
+| [2026-11-30-standing-decisions.md](records/2026-11-30-standing-decisions.md) | 从 `todo.md` 表层清出的维护者决策去向索引，细节归发行政策、模块文档与 0.4 草案。 |
