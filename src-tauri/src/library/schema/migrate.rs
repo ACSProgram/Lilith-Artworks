@@ -1120,7 +1120,10 @@ pub(crate) mod migration_tests {
             .any(|item| item == "quick_hit_count"));
     }
 
-    /// 旧程序（支持到 v6）必须拒绝打开 v7 仓库，且不改动版本与表结构。
+    /// 旧程序必须拒绝打开比自己更新的仓库，且不改动版本与表结构。
+    ///
+    /// v7 已成为当前格式（开始界面负责升级），因此这里把版本推到一个尚未定义的
+    /// 更高版本，验证旧迁移链仍然拒绝它。
     #[test]
     fn rejects_repositories_from_newer_versions() {
         let directory = tempfile::tempdir().unwrap();
@@ -1130,7 +1133,7 @@ pub(crate) mod migration_tests {
             let connection = crate::storage::open_repository(&root).unwrap();
             connection
                 .execute(
-                    "UPDATE repository_meta SET value = '7' WHERE key = 'schema_version'",
+                    "UPDATE repository_meta SET value = '99' WHERE key = 'schema_version'",
                     [],
                 )
                 .unwrap();
@@ -1146,7 +1149,7 @@ pub(crate) mod migration_tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, "7");
+        assert_eq!(version, "99");
         assert!(table_exists(&connection, "pin_board_items"));
     }
 }

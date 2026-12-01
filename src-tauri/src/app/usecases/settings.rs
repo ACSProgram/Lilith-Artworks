@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::app::{
     command_runtime::{CommandContext, CommandError},
@@ -8,20 +8,11 @@ use crate::app::{
         CURRENT_SETTINGS_VERSION,
     },
 };
-use crate::library::{self, RepositoryPathState};
-
-/// 保存仓库路径前的只读探测。只报告五种目录状态，不创建目录、不初始化数据库。
-pub(crate) fn inspect_repository_path(path: &str) -> Result<RepositoryPathState, CommandError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(CommandError::invalid_input("作品仓库路径为空"));
-    }
-    library::inspect_path(Path::new(trimmed)).map_err(CommandError::from)
-}
 
 /// 设置保存与仓库切换的唯一业务入口。设置页、托盘暂停开关与窗口几何捕获都写同一
 /// 份 `SettingsService` 快照；这里只负责命令语义（校验、切仓库、刷新调度器），
 /// revision/CAS 由 service 负责。
+/// 开始界面单独提供只读探测（`usecases::startup::probe_path`），不经过这里。
 pub(crate) fn save(
     context: &CommandContext,
     settings: AppSettings,

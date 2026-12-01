@@ -130,9 +130,9 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 ## 仓库版本迁移
 
-- 当前 `SCHEMA_VERSION = 6`，新建仓库直接以 v6 落库。打开旧仓库时沿 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级。
-- **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量版本检查同样要求精确匹配当前版本。
-- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；批 3 已实现拆库迁移底座（只读探测、v1–v5 在线备份工作副本、v6 → v7 逐作品搬运与投影初建），历史表随作品搬入作品库并按源数据初建 `branch_index`。句柄在过渡期仍打开根库，当前仍为 v6 单库。升级协议与批次见
+- GUI 新建仓库直接建 v7（`library::initialize_v7`）；`SCHEMA_VERSION = 6` 现在是无头入口与迁移夹具使用的旧版单库格式，`initialize` 仍以 v6 落库，`v1 → v2 → v3 → v4 → v5 → v6` 迁移链保持冻结，只在升级暂存区把 v1–v5 迁到 v6 再拆库。
+- **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量格式/版本检查接受 v6 与 v7，其它版本按不匹配处理并清除校验缓存。
+- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；批 3 已实现拆库迁移底座（只读探测、v1–v5 在线备份工作副本、v6 → v7 逐作品搬运与投影初建），历史表随作品搬入作品库并按源数据初建 `branch_index`；批 4 的升级执行器与批 5 的开始界面已把运行期切到 v7——句柄在 v7 根库上打开作品库，v6 及更早经开始界面显式升级后进入。升级协议与批次见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `v4 → v5` 是 0.3 的第一次表重建：画板改为 `pin_board_items` + `pin_board_bitmaps` / `pin_board_texts` 多态结构，旧 `pin_board_images` 与 `image_id` 历史原位迁移；`history_nodes` 追加 `thumbnail`、`thumbnail_version`、`verified_ms`、`verify_error`；删除 `branches` 上 0.2 遗留的 `verified_history_id` / `verified_ms` / `verify_error`；建立 snapshot/delta/认证路径索引与 `repository_backup_runs`。
 - `v5 → v6` 是第二次，一次完成两组互不相关的改动：素材板加入笔迹条目（重建 `pin_board_items` 放开 `kind IN (0,1,2)`、重建 `pin_board_history` 放开 `layer BETWEEN 0 AND 3`，新建 `pin_board_strokes`，见 `docs/modules/pin-board.md`）；`branches` 追加 `last_check_elapsed_ms` / `last_check_mode`（`quick` / `full` / `fallback`）/ `quick_hit_count` 三列，旧行不必回填（两列取 NULL、计数取默认 0）。四张画板表必须一起重建：它们的外键指向 `pin_board_items`，只重建父表会留下指向已删除表的悬空引用。素材板结构口径见 `docs/modules/pin-board.md` 的「存储布局」。

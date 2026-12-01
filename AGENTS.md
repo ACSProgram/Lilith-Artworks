@@ -7,7 +7,8 @@
 - 历史图、分支、精简、检查点、恢复或自动备份：先读 `docs/modules/history-and-backup.md` 的“上下文入口”，再进入 `src/modules/history/` 或 `src-tauri/src/history/`、`src-tauri/src/backup/`。
 - Artwork 树、搜索、拖放或回收站：先读 `docs/modules/library.md`，再进入 `src/modules/library/` 或 `src-tauri/src/library/`。
 - 仓库格式、v7 双库布局、表归属、作品库句柄或根库投影 outbox：先读 `docs/modules/library.md` 的「仓库打开与初始化」与「v7 跨作品功能」，再进入 `src-tauri/src/library/schema/`、`src-tauri/src/projection.rs` 或 `src-tauri/src/storage.rs`。
-- 旧仓库升级、拆库迁移或迁移夹具：先读 `docs/modules/library.md` 的「仓库打开与初始化」，再进入 `src-tauri/src/library/schema/` 的 `probe.rs`、`source.rs`、`split.rs`。
+- 旧仓库升级、拆库迁移、升级执行器或迁移夹具：先读 `docs/modules/library.md` 的「仓库打开与初始化」，再进入 `src-tauri/src/library/upgrade/`（暂存、状态、提交与回退）、`src-tauri/src/library/schema/` 的 `probe.rs`、`source.rs`、`split.rs`，以及 `src-tauri/src/repository_lock.rs` 的维护租约。
+- 开始界面、启动路由、新建/更换仓库或升级失败决策：先读 `docs/modules/library.md` 的「开始界面与启动路由」，再进入 `src/app/startup/`、`src-tauri/src/app/startup.rs`、`src-tauri/src/app/usecases/startup.rs` 与 `src-tauri/src/library/repository/discovery.rs`。
 - 素材板、画板画布、图片导入导出或画板回收站：先读 `docs/modules/pin-board.md`，再进入 `src/modules/pin-board/` 或 `src-tauri/src/pin_board/`。
 - 发布、成品、C2PA、TrustMark 或识别：先读 `docs/modules/authenticity.md`，再进入 `src/modules/authenticity/` 或 `src-tauri/src/authenticity/`。
 - 设置、窗口、托盘和应用生命周期：读 `docs/architecture/overview.md` 的“应用生命周期”，再进入 `src/app/` 或 `src-tauri/src/app/`、`src-tauri/src/lib.rs`。

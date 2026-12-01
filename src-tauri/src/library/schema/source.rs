@@ -6,12 +6,7 @@
 //!
 //! 迁移只发生在工作副本上；原根库与它的 WAL 状态都不动，回退只需要保留旧根库。
 
-#![allow(dead_code)] // 批 4 的升级执行器接线前，只有测试调用源库准备入口。
-
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use rusqlite::Connection;
 
@@ -64,6 +59,8 @@ pub(crate) fn prepare_v6_source(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use rusqlite::params;
 
     use super::*;

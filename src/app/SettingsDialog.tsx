@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { FolderPlus, LoaderCircle, Settings, Trash2, X } from "lucide-react";
+import { LoaderCircle, Settings, Trash2, X } from "lucide-react";
 import { appApi } from "./api";
 import { useAppRuntime } from "./appRuntimeContext";
 import { useNotice } from "./noticeContext";
@@ -15,7 +15,7 @@ import { RepositorySettingsPage } from "./settings/RepositorySettingsPage";
 import { SpaceSettingsPage } from "./settings/SpaceSettingsPage";
 
 /** 设置弹窗外壳：导航、头部、底部操作区与跨页确认弹窗。各页只接收显式属性。 */
-export function SettingsDialog() {
+export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () => void }) {
   const { settings, maintenance } = useAppRuntime();
   const { notify } = useNotice();
   const refreshStorageOverview = maintenance.refreshStorageOverview;
@@ -113,7 +113,7 @@ export function SettingsDialog() {
                   repository={repository}
                   update={update}
                   settingsBusy={settingsBusy}
-                  chooseRepository={settings.chooseRepository}
+                  onChangeRepository={onChangeRepository}
                   scrubRepository={maintenance.scrubRepository}
                   cancelSettingsOperation={maintenance.cancelSettingsOperation}
                   visibleSettingsRuntime={visibleSettingsRuntime}
@@ -174,25 +174,6 @@ export function SettingsDialog() {
           </footer>
         </section>
       </div>
-
-      {settings.repositoryCreatePrompt && (
-        <ConfirmDialog
-          view={{
-            icon: <FolderPlus size={20} />,
-            eyebrow: "仓库位置",
-            title: "新建作品仓库",
-            subject: settings.repositoryCreatePrompt.path,
-            description: settings.repositoryCreatePrompt.state === "missing"
-              ? "目录不存在，保存后会在该路径新建一个作品仓库。"
-              : "目录为空，保存后会把该目录用作新的作品仓库。",
-            detail: "只会创建 Lilith Artworks 数据库与 artworks、temp 目录；如果路径输错，这里会留下一个空仓库。",
-            action: "新建并保存",
-          }}
-          busy={busy}
-          onCancel={settings.cancelRepositoryCreate}
-          onConfirm={() => void settings.confirmRepositoryCreate()}
-        />
-      )}
 
       {scanConfirmOpen && scanCandidates && scanCandidates.length > 0 && (
         <ConfirmDialog

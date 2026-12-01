@@ -9,7 +9,7 @@ interface RepositorySettingsPageProps {
   repository: RepositoryStatus;
   update: SettingsUpdate;
   settingsBusy: boolean;
-  chooseRepository: () => Promise<void>;
+  onChangeRepository: () => void;
   scrubRepository: () => Promise<void>;
   cancelSettingsOperation: () => Promise<void>;
   visibleSettingsRuntime: BackupRuntimeStatus | null;
@@ -21,7 +21,7 @@ export function RepositorySettingsPage({
   repository,
   update,
   settingsBusy,
-  chooseRepository,
+  onChangeRepository,
   scrubRepository,
   cancelSettingsOperation,
   visibleSettingsRuntime,
@@ -33,9 +33,10 @@ export function RepositorySettingsPage({
       <div className="settings-path-field">
         <label htmlFor="repository-path">仓库位置</label>
         <div className="path-control">
-          <input id="repository-path" aria-label="作品仓库路径" value={draft.repositoryPath} onChange={(event) => update({ repositoryPath: event.target.value })} placeholder="选择空目录" />
-          <button className="secondary-button" type="button" onClick={() => void chooseRepository()}><FolderOpen aria-hidden="true" size={15} />浏览</button>
+          <input id="repository-path" aria-label="作品仓库路径" value={draft.repositoryPath} readOnly placeholder="尚未配置" />
+          <button className="secondary-button" type="button" onClick={onChangeRepository}><FolderOpen aria-hidden="true" size={15} />更换仓库…</button>
         </div>
+        <small className="settings-field-hint">新建仓库与旧版本升级都在开始界面完成，设置页只负责展示当前位置。</small>
       </div>
       <div className="settings-preference-list settings-repository-actions">
         <div className="settings-preference-row">

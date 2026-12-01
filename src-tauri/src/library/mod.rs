@@ -3,6 +3,7 @@ mod repository;
 mod schema;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod upgrade;
 
 use tauri::State;
 
@@ -22,12 +23,21 @@ pub(crate) use repository::create_artwork;
 /// GUI 与 headless 共享的 use-case 入口。命令适配器只保留 Tauri 类型与错误映射。
 pub(crate) use repository::{
     check_existing, create_artwork_and_list, create_group, database_path, empty_trash, initialize,
-    inspect_path, list_trash, list_tree, move_nodes, open_existing, permanently_delete_trash,
-    rename_node, restore_trash, search, trash_nodes,
+    initialize_v7, inspect_path, list_trash, list_tree, move_nodes, open_existing,
+    permanently_delete_trash, rename_node, restore_trash, search, trash_nodes,
 };
 #[cfg(test)]
 pub(crate) use schema::take_integrity_check_count;
 pub(crate) use schema::validate_v7_repository;
+
+/// 旧版单库格式的版本号（v6），供无头入口的预检判断「仓库是否旧于当前版本」。
+///
+/// 更旧的仓库必须显式升级，不再静默迁移；v7 由运行期按 v7 打开。升级目标见
+/// `storage::SPLIT_SCHEMA_VERSION`。
+#[cfg_attr(not(feature = "headless"), allow(dead_code))] // 只有无头预检与测试调用。
+pub(crate) fn current_schema_version() -> i64 {
+    schema::SCHEMA_VERSION
+}
 
 /// v7 根库中可用的作品 ID（排除迁移失败的作品）。
 ///

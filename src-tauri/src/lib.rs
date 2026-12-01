@@ -233,6 +233,19 @@ async fn confirm_app_shutdown(app: tauri::AppHandle) -> Result<(), String> {
     }
     log::info!("Lilith Artworks shutting down (webview confirmed)");
     state.request_exit();
+    // 升级后的首次打开自检已经通过：这次正常退出是删除旧根库备份的时机。
+    // 自检失败、没跑过或强杀退出时保留 `.upgrade/`，下次启动继续报告。
+    if state.startup_self_check_passed() {
+        if let Ok(Some(root)) = state.repository_path() {
+            match library::upgrade::cleanup_committed(&root) {
+                Ok(removed) if removed > 0 => {
+                    log::info!("清理升级完成暂存：{removed} 个目录（旧根库备份）")
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("正常退出时清理旧根库备份失败：{error}"),
+            }
+        }
+    }
     let backup = app.state::<backup::BackupState>().inner().clone();
     let stop_watchdog = start_shutdown_wait_watchdog(backup.clone());
     let wait_started = std::time::Instant::now();

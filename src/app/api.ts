@@ -11,12 +11,14 @@ import type {
   BackupDisableNoticeTarget,
   RepositoryBackupReport,
   RepositoryBackupRun,
-  RepositoryPathState,
   RepositoryScrubReport,
   RepositoryStatus,
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
   SettingsSnapshot,
+  StartupSelfCheck,
+  StartupState,
+  UpgradeReport,
 } from "./types";
 
 export const appApi = {
@@ -24,9 +26,36 @@ export const appApi = {
   getSettings: () => invokeCommand<SettingsSnapshot>("get_app_settings"),
   saveSettings: (settings: AppSettings, allowCreate: boolean) =>
     invokeCommand<SettingsSnapshot>("save_app_settings", { settings, allowCreate }),
-  inspectRepositoryPath: (path: string) =>
-    invokeCommand<RepositoryPathState>("inspect_repository_path", { path }),
   getRepositoryStatus: () => invokeCommand<RepositoryStatus>("get_repository_status"),
+  getStartupState: () => invokeCommand<StartupState>("get_startup_state"),
+  probeStartupPath: (path: string) =>
+    invokeCommand<StartupState>("probe_startup_path", { path }),
+  createStartupRepository: (path: string) =>
+    invokeCommand<StartupState>("create_startup_repository", { path }),
+  adoptStartupRepository: (path: string) =>
+    invokeCommand<StartupState>("adopt_startup_repository", { path }),
+  runStartupUpgrade: (
+    path: string,
+    action: "build" | "rollback" | "continue",
+    deleteOldVersion: boolean,
+    takeOverExpiredLease: boolean,
+  ) =>
+    invokeCommand<UpgradeReport>("run_startup_upgrade", {
+      path,
+      action,
+      deleteOldVersion,
+      takeOverExpiredLease,
+    }),
+  runStartupSelfCheck: () =>
+    invokeCommand<StartupSelfCheck>("run_startup_self_check"),
+  clearStaleStartupMaintenance: (path: string) =>
+    invokeCommand<StartupState>("clear_stale_startup_maintenance", { path }),
+  createStartupBackup: (path: string, destinationParent: string) =>
+    invokeCommand<RepositoryBackupReport>("create_startup_backup", {
+      path,
+      destinationParent,
+    }),
+  quitApplication: () => invokeCommand<void>("quit_application"),
   openLogDirectory: () => invokeCommand<void>("open_log_directory"),
   getDiagnosticsStatus: () => invokeCommand<DiagnosticsStatus>("get_diagnostics_status"),
   setDiagnosticsEnabled: (enabled: boolean) =>

@@ -37,7 +37,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
@@ -53,8 +53,17 @@ pub(crate) const BUSY_MESSAGE: &str = "仓库正在被另一个进程写入；�
 pub(crate) const WRITE_WAIT_TIMEOUT_MESSAGE: &str = "仓库正在写入，请稍后重试";
 /// 内容级只读命令在写者持锁时的拒绝文案。
 pub(crate) const CONTENT_READ_BUSY_MESSAGE: &str = "仓库正在被写入，请稍后重试";
+/// 升级维护租约有效时的拒绝文案。
+pub(crate) const MAINTENANCE_BUSY_MESSAGE: &str = "仓库正在进行升级，请等待升级结束后重试";
+/// 维护租约心跳过期时的提示：上一次升级可能已中断，需要用户确认后接管。
+pub(crate) const MAINTENANCE_STALE_MESSAGE: &str =
+    "检测到已中断的升级（维护租约已过期）；确认没有其它程序在升级后可接管";
 /// 心跳间隔。仅用于诊断元数据；锁的存活不依赖它。
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+/// 维护租约心跳间隔：升级执行器持有期间按这个频率刷新。
+const MAINTENANCE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+/// 超过这个时长没有心跳即视为上一次升级已中断。
+pub(crate) const MAINTENANCE_STALE_AFTER_MS: i64 = 30_000;
 /// 进程内排队的最短轮询间隔：等待者每隔这么久复查一次取消位与截止时间，不必完全
 /// 依赖通知时序，也让「持锁线程被挂起」时仍能在上限内退出。
 const GATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -106,12 +115,47 @@ impl RepositoryOwner {
     }
 }
 
+/// 升级维护租约。写在 owner 锁库的 `maintenance` 表里，与「谁正在写」是两件事：
+/// 它拒绝其它进程**打开**仓库，而不只是拒绝写。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MaintenanceRecord {
+    pub(crate) pid: u32,
+    pub(crate) role: String,
+    /// 本次升级的批次标识；同时写进新根库 `repository_meta.upgrade_batch_id`。
+    pub(crate) batch_id: String,
+    pub(crate) started_ms: i64,
+    pub(crate) heartbeat_ms: i64,
+}
+
+impl MaintenanceRecord {
+    fn describe(&self) -> String {
+        format!(
+            "pid={}, role={}, batch_id={}, started_ms={}, heartbeat_ms={}",
+            self.pid, self.role, self.batch_id, self.started_ms, self.heartbeat_ms
+        )
+    }
+}
+
+/// 当前维护租约状态。`expired` 表示记录还在，但心跳已超过有效期。
+#[derive(Debug, Clone)]
+pub(crate) struct MaintenanceStatus {
+    pub(crate) record: MaintenanceRecord,
+    pub(crate) expired: bool,
+}
+
 #[derive(Debug)]
 pub(crate) enum OwnerLockError {
     /// 另一个进程正持锁；附带可读到的 owner 元数据（通常存在）。
     /// 元数据只用于测试断言与诊断，生产错误映射只需要稳定的用户文案。
     #[allow(dead_code)] // 生产代码只解构 `_`；owner 元数据由测试读取。
     Busy(Option<RepositoryOwner>),
+    /// 另一个进程持有有效的升级维护租约。
+    #[allow(dead_code)] // 记录只用于诊断与测试断言。
+    MaintenanceBusy(MaintenanceRecord),
+    /// 维护租约仍在，但心跳已过期；需要用户确认后才能接管。
+    #[allow(dead_code)] // 记录只用于诊断与测试断言。
+    MaintenanceStale(MaintenanceRecord),
     /// 本进程的另一个写者正持有写入闸门（`WaitPolicy::Try`）。
     InProcessBusy,
     /// 进程内排队到截止时刻仍未取得闸门。
@@ -125,6 +169,8 @@ impl OwnerLockError {
     pub(crate) fn user_message(&self) -> String {
         match self {
             Self::Busy(_) => BUSY_MESSAGE.to_owned(),
+            Self::MaintenanceBusy(_) => MAINTENANCE_BUSY_MESSAGE.to_owned(),
+            Self::MaintenanceStale(_) => MAINTENANCE_STALE_MESSAGE.to_owned(),
             Self::InProcessBusy | Self::TimedOut => WRITE_WAIT_TIMEOUT_MESSAGE.to_owned(),
             Self::Cancelled => "操作已取消".to_owned(),
             Self::Io(message) => message.clone(),
@@ -575,6 +621,14 @@ impl RepositoryOwnerLock {
         if !root.is_dir() {
             return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
         }
+        // 维护租约在升级期间拒绝一切新写者；升级执行器自己不经过 owner lock。
+        match maintenance_status(root).map_err(OwnerLockError::Io)? {
+            Some(status) if !status.expired => {
+                return Err(OwnerLockError::MaintenanceBusy(status.record));
+            }
+            Some(status) => return Err(OwnerLockError::MaintenanceStale(status.record)),
+            None => {}
+        }
         let connection = open_lock_database(root).map_err(OwnerLockError::Io)?;
         match connection.execute_batch("BEGIN IMMEDIATE;") {
             Ok(()) => {}
@@ -683,6 +737,300 @@ impl Drop for RepositoryOwnerLock {
         // 先拿到闸门、再被自己进程的 SQLite 锁拒绝。
         drop(self.gate.take());
     }
+}
+
+/// 升级维护租约的持有证明。`Drop` 时停止心跳并清除记录；进程崩溃时记录留下，
+/// 由心跳过期判定为中断。
+#[must_use = "维护租约必须持有到升级提交或回退结束；立即丢弃等于没有互斥"]
+pub(crate) struct MaintenanceLease {
+    root: PathBuf,
+    batch_id: String,
+    heartbeat_stop: Option<mpsc::Sender<()>>,
+    heartbeat_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl MaintenanceLease {
+    /// 取得升级维护租约。
+    ///
+    /// - 已有有效租约：`MaintenanceBusy`；
+    /// - 已有租约但心跳过期：只有 `take_over_expired` 为真时才覆盖，否则
+    ///   `MaintenanceStale`，要求调用方先取得用户确认；
+    /// - 同时有写者持有 owner lock：按 `Busy` 返回，升级不能与写操作并发。
+    pub(crate) fn acquire(
+        root: &Path,
+        role: &str,
+        batch_id: &str,
+        take_over_expired: bool,
+    ) -> Result<Self, OwnerLockError> {
+        if !root.is_dir() {
+            return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
+        }
+        let connection = open_lock_database(root).map_err(OwnerLockError::Io)?;
+        match connection.execute_batch("BEGIN IMMEDIATE;") {
+            Ok(()) => {}
+            Err(rusqlite::Error::SqliteFailure(inner, _))
+                if inner.code == rusqlite::ErrorCode::DatabaseBusy =>
+            {
+                let owner = read_owner(root);
+                if let Some(owner) = &owner {
+                    log::warn!(
+                        "[maintenance] repository write lock busy while acquiring maintenance lease: {}",
+                        owner.describe()
+                    );
+                }
+                return Err(OwnerLockError::Busy(owner));
+            }
+            Err(error) => {
+                return Err(OwnerLockError::Io(format!("无法取得升级维护租约：{error}")));
+            }
+        }
+
+        let existing = read_maintenance_connection(&connection).map_err(OwnerLockError::Io)?;
+        let now = now_ms();
+        if let Some(record) = existing {
+            let expired = now.saturating_sub(record.heartbeat_ms) > MAINTENANCE_STALE_AFTER_MS;
+            if !expired {
+                let _ = connection.execute_batch("ROLLBACK;");
+                return Err(OwnerLockError::MaintenanceBusy(record));
+            }
+            if !take_over_expired {
+                let _ = connection.execute_batch("ROLLBACK;");
+                return Err(OwnerLockError::MaintenanceStale(record));
+            }
+            log::warn!(
+                "[maintenance] taking over an expired maintenance lease: {}",
+                record.describe()
+            );
+        }
+
+        let record = MaintenanceRecord {
+            pid: process::id(),
+            role: role.to_owned(),
+            batch_id: batch_id.to_owned(),
+            started_ms: now,
+            heartbeat_ms: now,
+        };
+        let written = (|| -> Result<(), String> {
+            connection
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS maintenance (
+                       id INTEGER PRIMARY KEY CHECK (id = 1),
+                       pid INTEGER NOT NULL,
+                       role TEXT NOT NULL,
+                       batch_id TEXT NOT NULL,
+                       started_ms INTEGER NOT NULL,
+                       heartbeat_ms INTEGER NOT NULL
+                     );",
+                )
+                .map_err(|error| format!("无法创建维护租约表：{error}"))?;
+            connection
+                .execute(
+                    "INSERT INTO maintenance (id, pid, role, batch_id, started_ms, heartbeat_ms)
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(id) DO UPDATE SET
+                       pid = excluded.pid,
+                       role = excluded.role,
+                       batch_id = excluded.batch_id,
+                       started_ms = excluded.started_ms,
+                       heartbeat_ms = excluded.heartbeat_ms",
+                    rusqlite::params![
+                        record.pid,
+                        record.role,
+                        record.batch_id,
+                        record.started_ms,
+                        record.heartbeat_ms
+                    ],
+                )
+                .map_err(|error| format!("无法写入维护租约：{error}"))?;
+            connection
+                .execute_batch("COMMIT;")
+                .map_err(|error| format!("无法提交维护租约：{error}"))
+        })();
+        drop(connection);
+        if let Err(error) = written {
+            return Err(OwnerLockError::Io(error));
+        }
+        log::info!(
+            "[maintenance] acquired: pid={}, role={}, batch_id={}",
+            record.pid,
+            record.role,
+            record.batch_id
+        );
+
+        let heartbeat_root = root.to_path_buf();
+        let heartbeat_batch = batch_id.to_owned();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let heartbeat_thread = thread::spawn(move || loop {
+            match stop_rx.recv_timeout(MAINTENANCE_HEARTBEAT_INTERVAL) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(error) =
+                        refresh_maintenance_heartbeat(&heartbeat_root, &heartbeat_batch)
+                    {
+                        log::warn!("[maintenance] failed to refresh heartbeat: {error}");
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            root: root.to_path_buf(),
+            batch_id: batch_id.to_owned(),
+            heartbeat_stop: Some(stop_tx),
+            heartbeat_thread: Some(heartbeat_thread),
+        })
+    }
+}
+
+impl std::fmt::Debug for MaintenanceLease {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MaintenanceLease")
+            .field("root", &self.root)
+            .field("batch_id", &self.batch_id)
+            .finish()
+    }
+}
+
+impl Drop for MaintenanceLease {
+    fn drop(&mut self) {
+        if let Some(stop) = self.heartbeat_stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.heartbeat_thread.take() {
+            let _ = handle.join();
+        }
+        if let Err(error) = clear_maintenance(&self.root, &self.batch_id) {
+            log::warn!("[maintenance] failed to clear lease: {error}");
+        }
+    }
+}
+
+fn refresh_maintenance_heartbeat(root: &Path, batch_id: &str) -> Result<(), String> {
+    let connection = open_lock_database(root)?;
+    let updated = connection
+        .execute(
+            "UPDATE maintenance SET heartbeat_ms = ?1 WHERE id = 1 AND batch_id = ?2",
+            rusqlite::params![now_ms(), batch_id],
+        )
+        .map_err(|error| format!("无法刷新维护租约心跳：{error}"))?;
+    if updated == 0 {
+        return Err("维护租约记录已不存在".to_owned());
+    }
+    Ok(())
+}
+
+fn clear_maintenance(root: &Path, batch_id: &str) -> Result<(), String> {
+    let path = root.join(LOCK_FILE_NAME);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = open_lock_database(root)?;
+    connection
+        .execute(
+            "DELETE FROM maintenance WHERE id = 1 AND batch_id = ?1",
+            [batch_id],
+        )
+        .map_err(|error| format!("无法清除维护租约：{error}"))?;
+    Ok(())
+}
+
+/// 读取当前维护租约；锁库或表尚不存在时返回 `None`。
+pub(crate) fn maintenance_status(root: &Path) -> Result<Option<MaintenanceStatus>, String> {
+    let Some(record) = read_maintenance(root)? else {
+        return Ok(None);
+    };
+    let expired = now_ms().saturating_sub(record.heartbeat_ms) > MAINTENANCE_STALE_AFTER_MS;
+    Ok(Some(MaintenanceStatus { record, expired }))
+}
+
+/// 清除心跳已过期的维护租约。有效租约不会被清除；调用方必须先取得用户确认。
+///
+/// 用于「上次升级被强杀、根库已经是 v7」的场景：此时升级执行器没有可重建的
+/// 集合，只能由开始界面显式清除中断标记后继续打开仓库。
+pub(crate) fn clear_expired_maintenance(root: &Path) -> Result<(), String> {
+    let Some(status) = maintenance_status(root)? else {
+        return Ok(());
+    };
+    if !status.expired {
+        return Err(MAINTENANCE_BUSY_MESSAGE.to_owned());
+    }
+    let connection = open_lock_database(root)?;
+    connection
+        .execute("DELETE FROM maintenance WHERE id = 1", [])
+        .map_err(|error| format!("无法清除过期的维护租约：{error}"))?;
+    log::warn!(
+        "[maintenance] cleared expired lease: {}",
+        status.record.describe()
+    );
+    Ok(())
+}
+
+/// 打开仓库前的维护租约检查：升级期间或上次升级中断时拒绝。
+pub(crate) fn ensure_no_maintenance(root: &Path) -> Result<(), String> {
+    match maintenance_status(root)? {
+        None => Ok(()),
+        Some(status) if status.expired => {
+            log::warn!(
+                "[maintenance] refusing repository open: {}",
+                status.record.describe()
+            );
+            Err(MAINTENANCE_STALE_MESSAGE.to_owned())
+        }
+        Some(status) => {
+            log::warn!(
+                "[maintenance] refusing repository open while upgrading: {}",
+                status.record.describe()
+            );
+            Err(MAINTENANCE_BUSY_MESSAGE.to_owned())
+        }
+    }
+}
+
+fn read_maintenance(root: &Path) -> Result<Option<MaintenanceRecord>, String> {
+    let path = root.join(LOCK_FILE_NAME);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("无法读取维护租约：{error}"))?;
+    connection
+        .busy_timeout(Duration::from_millis(1_000))
+        .map_err(|error| format!("无法配置维护租约读取：{error}"))?;
+    read_maintenance_connection(&connection)
+}
+
+fn read_maintenance_connection(
+    connection: &Connection,
+) -> Result<Option<MaintenanceRecord>, String> {
+    let has_table: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                            WHERE type = 'table' AND name = 'maintenance')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("无法检查维护租约表：{error}"))?;
+    if !has_table {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            "SELECT pid, role, batch_id, started_ms, heartbeat_ms
+               FROM maintenance WHERE id = 1",
+            [],
+            |row| {
+                Ok(MaintenanceRecord {
+                    pid: row.get(0)?,
+                    role: row.get(1)?,
+                    batch_id: row.get(2)?,
+                    started_ms: row.get(3)?,
+                    heartbeat_ms: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("无法读取维护租约：{error}"))
 }
 
 fn owner_lock_gate_error(error: GateError) -> OwnerLockError {
@@ -1271,6 +1619,71 @@ mod tests {
         wake_write_gate_waiters();
         assert!(!waiter.join().unwrap(), "退出流程不得被 5 秒兜底拖住");
         drop(holder);
+    }
+
+    fn write_stale_maintenance(root: &Path, batch_id: &str) {
+        let connection = open_lock_database(root).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS maintenance (
+                   id INTEGER PRIMARY KEY CHECK (id = 1),
+                   pid INTEGER NOT NULL,
+                   role TEXT NOT NULL,
+                   batch_id TEXT NOT NULL,
+                   started_ms INTEGER NOT NULL,
+                   heartbeat_ms INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO maintenance (id, pid, role, batch_id, started_ms, heartbeat_ms)
+                 VALUES (1, 1, 'upgrade', ?1, 0, 0)
+                 ON CONFLICT(id) DO UPDATE SET batch_id = excluded.batch_id,
+                   started_ms = 0, heartbeat_ms = 0",
+                [batch_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_maintenance_lease_blocks_opens_and_owner_locks_until_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+
+        let lease = MaintenanceLease::acquire(root, "upgrade", "batch-1", false).unwrap();
+        let error = RepositoryOwnerLock::acquire(root, "gui", "write").unwrap_err();
+        assert!(matches!(error, OwnerLockError::MaintenanceBusy(_)));
+        let second = MaintenanceLease::acquire(root, "upgrade", "batch-2", false).unwrap_err();
+        assert!(matches!(second, OwnerLockError::MaintenanceBusy(_)));
+        let open = ensure_no_maintenance(root).unwrap_err();
+        assert!(open.contains("升级"), "{open}");
+
+        drop(lease);
+        ensure_no_maintenance(root).unwrap();
+        let _ = RepositoryOwnerLock::acquire(root, "gui", "write").expect("租约释放后应可写");
+    }
+
+    #[test]
+    fn an_expired_maintenance_lease_requires_an_explicit_takeover() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_stale_maintenance(root, "crashed-batch");
+
+        let error = ensure_no_maintenance(root).unwrap_err();
+        assert!(error.contains("中断"), "{error}");
+        let error = MaintenanceLease::acquire(root, "upgrade", "new-batch", false).unwrap_err();
+        assert!(matches!(error, OwnerLockError::MaintenanceStale(_)));
+
+        let lease = MaintenanceLease::acquire(root, "upgrade", "new-batch", true).unwrap();
+        let active = maintenance_status(root)
+            .unwrap()
+            .expect("接管后应留下新租约");
+        assert_eq!(active.record.batch_id, "new-batch");
+        assert!(!active.expired);
+        assert!(ensure_no_maintenance(root).is_err());
+        drop(lease);
+        assert!(maintenance_status(root).unwrap().is_none());
     }
 
     #[test]

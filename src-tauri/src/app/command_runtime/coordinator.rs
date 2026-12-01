@@ -709,6 +709,9 @@ impl OperationCoordinator {
 fn owner_lock_error(error: OwnerLockError) -> CommandError {
     match &error {
         OwnerLockError::Busy(_) => CommandError::busy(error.user_message()),
+        OwnerLockError::MaintenanceBusy(_) | OwnerLockError::MaintenanceStale(_) => {
+            CommandError::busy(error.user_message())
+        }
         OwnerLockError::InProcessBusy | OwnerLockError::TimedOut => {
             CommandError::busy(WRITE_WAIT_TIMEOUT_MESSAGE)
         }

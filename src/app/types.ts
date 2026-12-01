@@ -61,13 +61,94 @@ export interface RepositoryStatus {
   error: string | null;
 }
 
-/** 保存新仓库路径前的只读探测结果；`repository` 也包含可迁移的旧文件名数据库。 */
-export type RepositoryPathState =
+/** 开始界面路由状态；与后端 `StartupStatus` 一一对应。 */
+export type StartupStatus =
+  | "noAddress"
   | "missing"
-  | "not_directory"
-  | "empty_directory"
-  | "repository"
-  | "non_repository_directory";
+  | "notDirectory"
+  | "emptyDirectory"
+  | "nonRepositoryDirectory"
+  | "unreadable"
+  | "oldVersion"
+  | "ready"
+  | "tooNew"
+  | "repositoryBusy"
+  | "maintenanceBusy"
+  | "maintenanceStale"
+  | "pendingUpgrade";
+
+export type UpgradePhase =
+  | "building"
+  | "awaitingDecision"
+  | "readyToCommit"
+  | "commitStarted"
+  | "committed";
+
+export type UpgradeAuthorization = "auto" | "user";
+
+export type UpgradeStatus =
+  | "status"
+  | "committed"
+  | "committedWithFailures"
+  | "decisionRequired"
+  | "rolledBack"
+  | "nothingToRollBack"
+  | "alreadyUpgraded";
+
+export interface UpgradeFailure {
+  artworkId: string;
+  reason: string;
+}
+
+export interface PendingUpgrade {
+  batchId: string;
+  phase: UpgradePhase;
+  sourceVersion: number;
+  migrated: string[];
+  failed: UpgradeFailure[];
+  authorization: UpgradeAuthorization | null;
+  stagingPath: string;
+  committed: boolean;
+}
+
+export interface UpgradeReport {
+  status: UpgradeStatus;
+  batchId?: string | null;
+  sourceVersion: number;
+  targetVersion: number;
+  migrated: string[];
+  failed: UpgradeFailure[];
+  authorization?: UpgradeAuthorization | null;
+  oldRootKept: boolean;
+  selfCheck?: string | null;
+  pending?: PendingUpgrade | null;
+  notes: string[];
+}
+
+export interface StartupMaintenanceInfo {
+  pid: number;
+  role: string;
+  batchId: string;
+  startedMs: number;
+  expired: boolean;
+}
+
+export interface StartupState {
+  status: StartupStatus;
+  path: string;
+  version?: number | null;
+  targetVersion: number;
+  error?: string | null;
+  maintenance?: StartupMaintenanceInfo | null;
+  upgrade?: UpgradeReport | null;
+  oldRootKept: boolean;
+}
+
+export interface StartupSelfCheck {
+  passed: boolean;
+  error?: string | null;
+  oldRootKept: boolean;
+}
 
 /** 仓库完整性检查与整仓备份报告共有的计数。 */
 export interface RepositoryIntegrityCounts {

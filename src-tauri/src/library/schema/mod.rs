@@ -29,7 +29,14 @@ pub(in crate::library) use v7::{
 };
 
 pub(super) use migrate::migrate;
-pub(crate) use split::validate_v7_repository;
+/// 升级夹具用：把已建好的 v6 库降回指定旧版本，复用冻结迁移链的测试形状。
+#[cfg(test)]
+pub(crate) use migrate::migration_tests::downgrade_to_version;
+pub(crate) use probe::probe;
+pub(crate) use source::prepare_v6_source;
+pub(crate) use split::{
+    split_v6_repository_with_progress, validate_v7_repository, validate_v7_root, SplitReport,
+};
 #[cfg(test)]
 pub(crate) use validate::take_integrity_check_count;
 pub(super) use validate::{validate, validate_current, validate_repository_semantics};
@@ -458,6 +465,7 @@ fn repository_version(connection: &Connection) -> Result<i64, String> {
 fn newer_version_error(version: i64) -> String {
     format!(
         "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}，当前版本支持到 \
-         v{SCHEMA_VERSION}），已拒绝打开以避免损坏仓库"
+         v{}），已拒绝打开以避免损坏仓库",
+        crate::storage::SPLIT_SCHEMA_VERSION
     )
 }

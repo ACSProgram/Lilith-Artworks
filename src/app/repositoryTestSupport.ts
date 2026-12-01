@@ -2,6 +2,7 @@ import type {
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
   SettingsSnapshot,
+  StartupState,
 } from "./types";
 import type { LibraryTree } from "../modules/library/types";
 
@@ -46,6 +47,15 @@ export const settings = (repositoryPath: string): SettingsSnapshot => ({
   warning: null,
   automaticBackupFileCount: 1,
   idleIntegrityPendingCount: 0,
+});
+
+/** 已配置且是当前版本的启动探测结果；旧根库不在，跳过自检直接进入主界面。 */
+export const startupReady = (repositoryPath: string): StartupState => ({
+  status: "ready",
+  path: repositoryPath,
+  version: 7,
+  targetVersion: 7,
+  oldRootKept: false,
 });
 
 export const tree = (title: string, sourcePath: string, backupDisableNoticeCount = 0): LibraryTree => ({

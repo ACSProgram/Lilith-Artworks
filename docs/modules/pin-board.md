@@ -97,11 +97,12 @@ SQLite:
                     transform_json(points/uv)
 ```
 
-- **0.4 计划（进行中）**：素材板表将随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
-  `pin_board_texts` 增加粗体/斜体/下划线列；当前仍为单库 v6，字体栏只有字号、颜色与对齐。
+- **0.4 计划（进行中）**：素材板表已随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
+  `pin_board_texts` 增加粗体/斜体/下划线列；这三个列的字体栏控件尚未接入，字体栏目前只有字号、
+  颜色与对齐。
   批 2 已让全部作品级素材板命令与仓储入口显式携带作品 ID，并把回收站从跨作品列表改为
   **按当前作品**列出与清空；批 3 的拆库迁移已搬运素材板全部表，旧文字的三个样式列按 v7
-  默认值 0（常规体）写入。句柄在过渡期仍打开根库。v7 与迁移细节见
+  默认值 0（常规体）写入；批 5 起运行期按 v7 打开，句柄指向作品库。v7 与迁移细节见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `revision` 每次画板内容写库（`save_pin_board`/`finalize_pin_board`）后单调更新，用于保存冲突检测；`reorder_pin_boards` 只调整 `sort_order`，`rename_pin_board` 只更新 `name` 与 `updated_ms`，都不改 `revision`，因此重排或改名不会让已打开画板的下一次保存被误判为冲突；
 - 笔迹是第三种条目（`kind = 2`）：只落数据库，不建纹理、不落实体文件，因此不进入 DDS 引用清单、清理、scrub、孤儿扫描、磁盘空间统计与系统剪贴板复制（系统剪贴板仍只认位图）；**画板内复制/粘贴支持三种条目**（载荷只记来源，见「命令面」）；

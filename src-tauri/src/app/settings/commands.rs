@@ -21,13 +21,6 @@ use crate::{cleanup, library};
 use super::model::AppSettings;
 use super::state::{AppState, SettingsSnapshot};
 
-/// 保存仓库路径前的只读探测：`missing` / `not_directory` / `empty_directory` /
-/// `repository` / `non_repository_directory`。不创建目录，也不初始化数据库。
-#[tauri::command]
-pub(crate) fn inspect_repository_path(path: String) -> Result<RepositoryPathState, String> {
-    usecases::settings::inspect_repository_path(&path).map_err(String::from)
-}
-
 #[tauri::command]
 pub(crate) async fn get_app_settings(
     coordinator: State<'_, OperationCoordinator>,

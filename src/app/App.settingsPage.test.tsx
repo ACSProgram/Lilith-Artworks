@@ -1,13 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../../package.json";
-import { deferred, settings, tree } from "./repositoryTestSupport";
+import { deferred, settings, startupReady, tree } from "./repositoryTestSupport";
 
 const appApi = vi.hoisted(() => ({
   getSettings: vi.fn(),
   saveSettings: vi.fn(),
-  inspectRepositoryPath: vi.fn(),
   getRepositoryStatus: vi.fn(),
+  getStartupState: vi.fn(),
+  probeStartupPath: vi.fn(),
+  createStartupRepository: vi.fn(),
+  adoptStartupRepository: vi.fn(),
+  quitApplication: vi.fn(),
   listPendingFileCleanup: vi.fn(),
   retryFileCleanup: vi.fn(),
   scanRepositoryUnreferenced: vi.fn(),
@@ -82,7 +86,7 @@ describe("App settings and repository page", () => {
     localStorage.clear();
     vi.clearAllMocks();
     pinBoardLifecycle.preparePinBoardRuntimeChange.mockResolvedValue(undefined);
-    appApi.inspectRepositoryPath.mockResolvedValue("repository");
+    appApi.getStartupState.mockResolvedValue(startupReady("C:\\repositories\\A"));
     appApi.listPendingFileCleanup.mockResolvedValue([]);
     appApi.retryFileCleanup.mockResolvedValue({ failures: [] });
     appApi.acknowledgeBackupDisableNotices.mockResolvedValue(undefined);
@@ -101,12 +105,9 @@ describe("App settings and repository page", () => {
     appApi.cancelBackupOperation.mockResolvedValue(true);
   });
 
-  it("isolates a cloned repository that reuses artwork and branch IDs", async () => {
+  it("isolates a cloned repository selected from the start screen", async () => {
     const repositoryA = "C:\\repositories\\A";
     const repositoryB = "C:\\repositories\\B-clone";
-    const snapshotA = settings(repositoryA);
-    const snapshotB = settings(repositoryB);
-    const saveRequest = deferred<ReturnType<typeof settings>>();
     const oldSearch = deferred<Array<{
       id: string;
       kind: "artwork";
@@ -117,7 +118,8 @@ describe("App settings and repository page", () => {
     }>>();
     let activeRepository: "A" | "B" = "A";
 
-    appApi.getSettings.mockResolvedValue(snapshotA);
+    appApi.getSettings.mockResolvedValue(settings(repositoryA));
+    appApi.getStartupState.mockResolvedValue(startupReady(repositoryA));
     appApi.getRepositoryStatus.mockImplementation(async () => ({
       configured: true,
       ready: true,
@@ -125,7 +127,12 @@ describe("App settings and repository page", () => {
       databasePath: `${activeRepository === "A" ? repositoryA : repositoryB}\\lilith-artworks.sqlite3`,
       error: null,
     }));
-    appApi.saveSettings.mockImplementation(() => saveRequest.promise);
+    dialog.open.mockResolvedValue(repositoryB);
+    appApi.probeStartupPath.mockResolvedValue(startupReady(repositoryB));
+    appApi.adoptStartupRepository.mockImplementation(async () => {
+      activeRepository = "B";
+      return startupReady(repositoryB);
+    });
     libraryApi.listTree.mockImplementation(async () => activeRepository === "A"
       ? tree("Repository A artwork", "C:\\work\\A.psd")
       : tree("Repository B artwork", "C:\\work\\B.psd"));
@@ -145,17 +152,9 @@ describe("App settings and repository page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
     fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    const repositoryInput = await screen.findByLabelText("作品仓库路径");
-    fireEvent.change(repositoryInput, { target: { value: repositoryB } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
-    await waitFor(() => {
-      expect(screen.queryByText("Repository A artwork")).toBeNull();
-      expect(screen.queryByTestId("selected-branch")).toBeNull();
-    });
-
-    activeRepository = "B";
-    saveRequest.resolve(snapshotB);
+    await waitFor(() => expect(appApi.adoptStartupRepository).toHaveBeenCalledWith(repositoryB));
 
     const artworkB = await screen.findByRole("treeitem", { name: /Repository B artwork/ });
     expect(screen.queryByText("Repository A artwork")).toBeNull();
@@ -303,12 +302,13 @@ describe("App settings and repository page", () => {
       .toHaveBeenCalledWith(["shared-artwork-id"]));
   });
 
-  it("settles the open pin board before releasing the previous repository", async () => {
+  it("settles the open pin board before switching repository from settings", async () => {
     const repositoryA = "C:\\repositories\\A";
     const repositoryB = "C:\\repositories\\B";
     const settle = deferred<void>();
     pinBoardLifecycle.preparePinBoardRuntimeChange.mockReturnValue(settle.promise);
     appApi.getSettings.mockResolvedValue(settings(repositoryA));
+    appApi.getStartupState.mockResolvedValue(startupReady(repositoryA));
     appApi.getRepositoryStatus.mockResolvedValue({
       configured: true,
       ready: true,
@@ -316,130 +316,86 @@ describe("App settings and repository page", () => {
       databasePath: `${repositoryA}\\lilith-artworks.sqlite3`,
       error: null,
     });
-    appApi.saveSettings.mockResolvedValue(settings(repositoryB));
+    dialog.open.mockResolvedValue(repositoryB);
+    appApi.probeStartupPath.mockResolvedValue(startupReady(repositoryB));
+    appApi.adoptStartupRepository.mockResolvedValue(startupReady(repositoryB));
     libraryApi.listTree.mockResolvedValue(tree("Repository A artwork", "C:\\work\\A.psd"));
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
     fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    fireEvent.change(await screen.findByLabelText("作品仓库路径"), { target: { value: repositoryB } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
     await waitFor(() => expect(pinBoardLifecycle.preparePinBoardRuntimeChange).toHaveBeenCalledOnce());
     // 素材板结算完成之前不得释放旧仓库。
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
+    expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
 
     await act(async () => {
       settle.resolve();
       await settle.promise;
     });
-    await waitFor(() => expect(appApi.saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ repositoryPath: repositoryB }),
-      false,
-    ));
+    await waitFor(() => expect(appApi.adoptStartupRepository).toHaveBeenCalledWith(repositoryB));
   });
 
-  it("asks before creating a repository at a missing path", async () => {
-    const repositoryA = "C:\\repositories\\A";
+  it("creates a new repository from the start screen after the user confirms", async () => {
     const repositoryB = "C:\\repositories\\missing";
-    appApi.getSettings.mockResolvedValue(settings(repositoryA));
+    appApi.getSettings.mockResolvedValue(settings(""));
+    appApi.getStartupState.mockResolvedValue({
+      status: "noAddress",
+      path: "",
+      targetVersion: 7,
+      oldRootKept: false,
+    });
+    dialog.open.mockResolvedValue(repositoryB);
+    appApi.probeStartupPath.mockResolvedValue({
+      status: "missing",
+      path: repositoryB,
+      targetVersion: 7,
+      oldRootKept: false,
+    });
+    appApi.createStartupRepository.mockResolvedValue(startupReady(repositoryB));
     appApi.getRepositoryStatus.mockResolvedValue({
       configured: true,
       ready: true,
-      rootPath: repositoryA,
-      databasePath: `${repositoryA}\\lilith-artworks.sqlite3`,
+      rootPath: repositoryB,
+      databasePath: `${repositoryB}\\lilith-artworks.sqlite3`,
       error: null,
     });
-    appApi.inspectRepositoryPath.mockResolvedValue("missing");
-    appApi.saveSettings.mockResolvedValue(settings(repositoryB));
-    libraryApi.listTree.mockResolvedValue(tree("Repository A artwork", "C:\\work\\A.psd"));
+    libraryApi.listTree.mockResolvedValue(tree("Repository B artwork", "C:\\work\\B.psd"));
 
     render(<App />);
-    await screen.findByRole("treeitem", { name: /Repository A artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    fireEvent.change(await screen.findByLabelText("作品仓库路径"), { target: { value: repositoryB } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(await screen.findByRole("button", { name: "选择仓库文件夹" }));
+    expect(await screen.findByRole("button", { name: "新建仓库" })).toBeTruthy();
+    expect(appApi.createStartupRepository).not.toHaveBeenCalled();
 
-    expect(await screen.findByRole("alertdialog", { name: "新建作品仓库" })).toBeTruthy();
-    expect(screen.getByText("目录不存在，保存后会在该路径新建一个作品仓库。")).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
-
-    fireEvent.click(within(screen.getByRole("alertdialog", { name: "新建作品仓库" }))
-      .getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    fireEvent.click(await screen.findByRole("button", { name: "新建并保存" }));
-    await waitFor(() => expect(appApi.saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ repositoryPath: repositoryB }),
-      true,
-    ));
+    fireEvent.click(screen.getByRole("button", { name: "新建仓库" }));
+    await waitFor(() => expect(appApi.createStartupRepository).toHaveBeenCalledWith(repositoryB));
+    await screen.findByRole("treeitem", { name: /Repository B artwork/ });
   });
 
-  it("rejects a path that is not a repository directory without creating anything", async () => {
-    const repositoryA = "C:\\repositories\\A";
+  it("warns about a non-repository folder without writing anything", async () => {
     const occupied = "C:\\repositories\\occupied";
-    appApi.getSettings.mockResolvedValue(settings(repositoryA));
-    appApi.getRepositoryStatus.mockResolvedValue({
-      configured: true,
-      ready: true,
-      rootPath: repositoryA,
-      databasePath: `${repositoryA}\\lilith-artworks.sqlite3`,
-      error: null,
+    appApi.getSettings.mockResolvedValue(settings(""));
+    appApi.getStartupState.mockResolvedValue({
+      status: "noAddress",
+      path: "",
+      targetVersion: 7,
+      oldRootKept: false,
     });
-    libraryApi.listTree.mockResolvedValue(tree("Repository A artwork", "C:\\work\\A.psd"));
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /Repository A artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    fireEvent.change(await screen.findByLabelText("作品仓库路径"), { target: { value: occupied } });
-
-    appApi.inspectRepositoryPath.mockResolvedValue("non_repository_directory");
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(await screen.findByText(
-      "所选目录非空，且不是 Lilith Artworks 作品仓库；请选择空目录或已有仓库。",
-    )).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
-
-    appApi.inspectRepositoryPath.mockResolvedValue("not_directory");
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(await screen.findByText("所选作品仓库路径不是目录。")).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
-  });
-
-  it("treats an empty directory as a new repository after confirmation", async () => {
-    const repositoryA = "C:\\repositories\\A";
-    const empty = "C:\\repositories\\empty";
-    appApi.getSettings.mockResolvedValue(settings(repositoryA));
-    appApi.getRepositoryStatus.mockResolvedValue({
-      configured: true,
-      ready: true,
-      rootPath: repositoryA,
-      databasePath: `${repositoryA}\\lilith-artworks.sqlite3`,
-      error: null,
+    dialog.open.mockResolvedValue(occupied);
+    appApi.probeStartupPath.mockResolvedValue({
+      status: "nonRepositoryDirectory",
+      path: occupied,
+      targetVersion: 7,
+      oldRootKept: false,
     });
-    appApi.inspectRepositoryPath.mockResolvedValue("empty_directory");
-    appApi.saveSettings.mockResolvedValue(settings(empty));
-    libraryApi.listTree.mockResolvedValue(tree("Repository A artwork", "C:\\work\\A.psd"));
 
     render(<App />);
-    await screen.findByRole("treeitem", { name: /Repository A artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    fireEvent.change(await screen.findByLabelText("作品仓库路径"), { target: { value: empty } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-
-    expect(await screen.findByText("目录为空，保存后会把该目录用作新的作品仓库。")).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "新建并保存" }));
-    await waitFor(() => expect(appApi.saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ repositoryPath: empty }),
-      true,
-    ));
+    fireEvent.click(await screen.findByRole("button", { name: "选择仓库文件夹" }));
+    expect(await screen.findByText("这不是 Lilith Artworks 仓库")).toBeTruthy();
+    expect(appApi.createStartupRepository).not.toHaveBeenCalled();
+    expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
   });
 
   it("keeps the settings dialog open and reloads after a revision conflict", async () => {
@@ -476,6 +432,7 @@ describe("App settings and repository page", () => {
       new Error("素材板未能在运行时变更前完成结算"),
     );
     appApi.getSettings.mockResolvedValue(settings(repositoryA));
+    appApi.getStartupState.mockResolvedValue(startupReady(repositoryA));
     appApi.getRepositoryStatus.mockResolvedValue({
       configured: true,
       ready: true,
@@ -483,17 +440,18 @@ describe("App settings and repository page", () => {
       databasePath: `${repositoryA}\\lilith-artworks.sqlite3`,
       error: null,
     });
+    dialog.open.mockResolvedValue(repositoryB);
     libraryApi.listTree.mockResolvedValue(tree("Repository A artwork", "C:\\work\\A.psd"));
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
     fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
-    fireEvent.change(await screen.findByLabelText("作品仓库路径"), { target: { value: repositoryB } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
     expect(await screen.findByText("素材板未能在运行时变更前完成结算")).toBeTruthy();
-    expect(appApi.saveSettings).not.toHaveBeenCalled();
+    expect(appApi.probeStartupPath).not.toHaveBeenCalled();
+    expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
     // 切换被中止，旧仓库工作区保持可用。
     expect(screen.getByRole("treeitem", { name: /Repository A artwork/ })).toBeTruthy();
   });

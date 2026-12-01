@@ -1,0 +1,342 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { appApi } from "../api";
+import type {
+  RepositoryBackupReport,
+  StartupSelfCheck,
+  StartupState,
+  UpgradeReport,
+} from "../types";
+import { errorMessage } from "../../shared/errors";
+import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
+import { preparePinBoardRuntimeChange } from "../../modules/pin-board/lifecycle";
+
+export type StartupPhase = "loading" | "state" | "upgrading" | "checking" | "ready";
+
+export interface StartupProgress {
+  label: string;
+  current: number;
+  total: number;
+}
+
+export interface StartupController {
+  phase: StartupPhase;
+  startup: StartupState | null;
+  selfCheck: StartupSelfCheck | null;
+  progress: StartupProgress | null;
+  error: string | null;
+  backupReport: RepositoryBackupReport | null;
+  backupBusy: boolean;
+  ready: boolean;
+  /** 探测到「可以进入主界面」的新仓库时递增，供 AppShell 重新读取仓库状态。 */
+  repositoryRevision: number;
+  hasPendingDecision: boolean;
+  chooseRepository: () => Promise<void>;
+  retryProbe: () => Promise<void>;
+  createRepository: () => Promise<void>;
+  adoptRepository: () => Promise<void>;
+  runUpgrade: (
+    action: "build" | "continue" | "rollback",
+    options?: { deleteOldVersion?: boolean; takeOverExpiredLease?: boolean },
+  ) => Promise<void>;
+  cancelUpgrade: () => Promise<void>;
+  runSelfCheck: () => Promise<void>;
+  clearStaleMaintenance: () => Promise<void>;
+  backupRepository: (destinationParent: string) => Promise<void>;
+  quit: () => Promise<void>;
+}
+
+/**
+ * 开始界面的状态机与升级动作编排。
+ *
+ * 它不依赖主界面的设置与运行状态 Provider：探测与升级命令自带仓库路径，进度只
+ * 消费 `app_event` 的 `repository` 域事件。主界面就绪后再由 AppShell 刷新设置里的
+ * 仓库状态。
+ */
+export function useStartupController(): StartupController {
+  const [phase, setPhase] = useState<StartupPhase>("loading");
+  const [startup, setStartup] = useState<StartupState | null>(null);
+  const [selfCheck, setSelfCheck] = useState<StartupSelfCheck | null>(null);
+  const [progress, setProgress] = useState<StartupProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [backupReport, setBackupReport] = useState<RepositoryBackupReport | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [repositoryRevision, setRepositoryRevision] = useState(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const applyState = useCallback((next: StartupState) => {
+    setStartup(next);
+    setSelfCheck(null);
+    setError(null);
+    setProgress(null);
+    setRepositoryRevision((revision) => revision + 1);
+    // 旧根库仍在时先跑一次自检；自检通过才进入 ready。
+    setPhase(next.status === "ready" && !next.oldRootKept ? "ready" : "state");
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await appApi.getStartupState();
+      if (!mounted.current) return;
+      applyState(next);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setPhase("state");
+      setError(errorMessage(cause));
+    }
+  }, [applyState]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // 升级进度来自统一事件通道；开始界面不轮询主界面的运行状态 Provider。
+  useRuntimeSubscription((event) => {
+    if (event.domain !== "repository") return;
+    if (event.type === "operationProgress") {
+      setProgress({
+        label: event.phase ?? "正在升级",
+        current: event.current ?? 0,
+        total: event.total ?? 0,
+      });
+    } else if (event.type === "operationFinished") {
+      setProgress(null);
+    }
+  }, { enabled: phase === "upgrading" });
+
+  const chooseRepository = useCallback(async () => {
+    const selected = await open({ directory: true, multiple: false, title: "选择作品仓库文件夹" });
+    if (typeof selected !== "string") return;
+    // 主界面仍挂载时，先结算素材板再卸载工作区；结算失败即中止切换，保持旧仓库。
+    if (phase === "ready") {
+      try {
+        await preparePinBoardRuntimeChange();
+      } catch (cause) {
+        setError(errorMessage(cause));
+        return;
+      }
+    }
+    setPhase("loading");
+    try {
+      const probed = await appApi.probeStartupPath(selected);
+      // 当前版本的仓库是直接打开：选择它本身就是要用它，因此立即把路径写入设置。
+      // 旧版本与空目录停在开始界面，等用户确认升级或新建后才写仓库与设置。
+      const next = probed.status === "ready"
+        ? await appApi.adoptStartupRepository(selected)
+        : probed;
+      if (!mounted.current) return;
+      applyState(next);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setPhase(phase === "ready" ? "ready" : "state");
+      setError(errorMessage(cause));
+    }
+  }, [applyState, phase]);
+
+  const retryProbe = useCallback(async () => {
+    setPhase("loading");
+    await refresh();
+  }, [refresh]);
+
+  const createRepository = useCallback(async () => {
+    const path = startup?.path ?? "";
+    if (!path) return;
+    setPhase("loading");
+    setError(null);
+    try {
+      const next = await appApi.createStartupRepository(path);
+      if (!mounted.current) return;
+      applyState(next);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setPhase("state");
+      setError(errorMessage(cause));
+    }
+  }, [applyState, startup?.path]);
+
+  const adoptRepository = useCallback(async () => {
+    const path = startup?.path ?? "";
+    if (!path) return;
+    setPhase("loading");
+    setError(null);
+    try {
+      const next = await appApi.adoptStartupRepository(path);
+      if (!mounted.current) return;
+      applyState(next);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setPhase("state");
+      setError(errorMessage(cause));
+    }
+  }, [applyState, startup?.path]);
+
+  const handleUpgradeReport = useCallback((report: UpgradeReport) => {
+    setProgress(null);
+    if (report.status === "decisionRequired") {
+      setStartup((current) => current ? { ...current, status: "pendingUpgrade", upgrade: report } : current);
+      setPhase("state");
+      return;
+    }
+    if (report.status === "committed" || report.status === "committedWithFailures") {
+      setSelfCheck(null);
+      setPhase("checking");
+      void appApi.runStartupSelfCheck().then((result) => {
+        if (!mounted.current) return;
+        setSelfCheck(result);
+        setStartup((current) => current ? { ...current, status: "ready", oldRootKept: result.oldRootKept } : current);
+        setPhase("ready");
+      }).catch((cause) => {
+        if (!mounted.current) return;
+        setSelfCheck({ passed: false, error: errorMessage(cause), oldRootKept: report.oldRootKept });
+        setPhase("state");
+      });
+      return;
+    }
+    void refresh();
+  }, [refresh]);
+
+  const runUpgrade = useCallback(async (
+    action: "build" | "continue" | "rollback",
+    options?: { deleteOldVersion?: boolean; takeOverExpiredLease?: boolean },
+  ) => {
+    const path = startup?.path ?? "";
+    if (!path) return;
+    setPhase("upgrading");
+    setError(null);
+    setBackupReport(null);
+    setProgress({ label: "准备升级", current: 0, total: 0 });
+    try {
+      const report = await appApi.runStartupUpgrade(
+        path,
+        action,
+        options?.deleteOldVersion ?? false,
+        options?.takeOverExpiredLease ?? false,
+      );
+      if (!mounted.current) return;
+      handleUpgradeReport(report);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setProgress(null);
+      setPhase("state");
+      setError(errorMessage(cause));
+    }
+  }, [handleUpgradeReport, startup?.path]);
+
+  // 升级命令走仓库前台任务，取消位与整仓备份共用同一个任务令牌，因此复用它。
+  // 提交阶段开始后执行器不再检查取消，界面也不再显示这个按钮。
+  const cancelUpgrade = useCallback(async () => {
+    try {
+      await appApi.cancelBackupOperation();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, []);
+
+  const runSelfCheck = useCallback(async () => {
+    setPhase("checking");
+    setError(null);
+    try {
+      const result = await appApi.runStartupSelfCheck();
+      if (!mounted.current) return;
+      setSelfCheck(result);
+      setStartup((current) => current ? { ...current, status: "ready", oldRootKept: result.oldRootKept } : current);
+      setPhase(result.passed ? "ready" : "state");
+    } catch (cause) {
+      if (!mounted.current) return;
+      setSelfCheck({ passed: false, error: errorMessage(cause), oldRootKept: startup?.oldRootKept ?? false });
+      setPhase("state");
+    }
+  }, [startup?.oldRootKept]);
+
+  const clearStaleMaintenance = useCallback(async () => {
+    const path = startup?.path ?? "";
+    if (!path) return;
+    setPhase("loading");
+    setError(null);
+    try {
+      const next = await appApi.clearStaleStartupMaintenance(path);
+      if (!mounted.current) return;
+      applyState(next);
+    } catch (cause) {
+      if (!mounted.current) return;
+      setPhase("state");
+      setError(errorMessage(cause));
+    }
+  }, [applyState, startup?.path]);
+
+  const backupRepository = useCallback(async (destinationParent: string) => {
+    const path = startup?.path ?? "";
+    if (!path) return;
+    setBackupBusy(true);
+    setError(null);
+    try {
+      const report = await appApi.createStartupBackup(path, destinationParent);
+      if (mounted.current) setBackupReport(report);
+    } catch (cause) {
+      if (mounted.current) setError(errorMessage(cause));
+    } finally {
+      if (mounted.current) setBackupBusy(false);
+    }
+  }, [startup?.path]);
+
+  const quit = useCallback(async () => {
+    try {
+      await appApi.quitApplication();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, []);
+
+  // 首次打开升级后的仓库时，`oldRootKept` 表示旧根库仍在；自检通过后才允许进入。
+  useEffect(() => {
+    if (
+      phase === "state"
+      && startup?.status === "ready"
+      && startup.oldRootKept
+      && selfCheck === null
+    ) {
+      void runSelfCheck();
+    }
+  }, [phase, runSelfCheck, selfCheck, startup?.oldRootKept, startup?.status]);
+
+  const hasPendingDecision = useMemo(() => {
+    const report = startup?.upgrade;
+    return startup?.status === "pendingUpgrade"
+      && (report?.pending?.phase === "awaitingDecision"
+        || report?.status === "decisionRequired");
+  }, [startup?.status, startup?.upgrade]);
+
+  const ready = phase === "ready"
+    && startup?.status === "ready"
+    && (selfCheck === null || selfCheck.passed);
+
+  return {
+    phase,
+    startup,
+    selfCheck,
+    progress,
+    error,
+    backupReport,
+    backupBusy,
+    ready,
+    repositoryRevision,
+    hasPendingDecision,
+    chooseRepository,
+    retryProbe,
+    createRepository,
+    adoptRepository,
+    runUpgrade,
+    cancelUpgrade,
+    runSelfCheck,
+    clearStaleMaintenance,
+    backupRepository,
+    quit,
+  };
+}

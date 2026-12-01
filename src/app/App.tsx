@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { StartupScreen } from "./startup/StartupScreen";
+import { useStartupController } from "./startup/useStartupController";
 import { LibraryModule } from "../modules/library/LibraryModule";
 import { ArtworkWorkspace } from "./ArtworkWorkspace";
 import { appApi } from "./api";
@@ -42,8 +44,45 @@ function AppShell() {
     repositoryLabel,
     busy,
     openSettings,
+    closeSettings,
+    refreshRepository,
     pinBoardSettings,
   } = settings;
+  const startup = useStartupController();
+
+  // 开始界面确认仓库是当前版本后，才读取仓库状态并挂载主界面。启动时不能先
+  // 调 getRepositoryStatus：它会对旧仓库触发迁移，破坏“确认前不写仓库”。
+  //
+  // 主界面还要等仓库状态跟上同一次探测：更换仓库时旧状态仍在，直接挂载会拿旧路径
+  // 与旧选择去请求新仓库。`syncedRevision` 记录已刷新到哪一次探测。
+  const [syncedRevision, setSyncedRevision] = useState(-1);
+  useEffect(() => {
+    if (!startup.ready) return;
+    let active = true;
+    void refreshRepository().finally(() => {
+      if (active) setSyncedRevision(startup.repositoryRevision);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshRepository, startup.ready, startup.repositoryRevision]);
+  const repositorySynced = syncedRevision === startup.repositoryRevision;
+
+  // 主界面仍挂载时（例如从设置页切换仓库），开始界面的错误没有可渲染的卡片，
+  // 交给统一提示通道。
+  useEffect(() => {
+    if (startup.error && startup.ready) notify(startup.error);
+  }, [notify, startup.error, startup.ready]);
+
+  const onChangeRepository = () => {
+    closeSettings();
+    void startup.chooseRepository();
+  };
+
+  // 顶栏在开始界面阶段只说明当前在做什么，不显示上一个仓库的名字。
+  const topBarLabel = startup.ready
+    ? repositoryLabel
+    : startup.phase === "loading" ? "正在读取仓库状态" : "开始界面";
 
   // F5 / Ctrl+R 只会被取消默认行为，不吞掉事件；素材板“锁定画板”等模块快捷键
   // 仍能拿到同一组合键（默认 Ctrl+R），避免整页刷新丢失画布状态。
@@ -66,8 +105,9 @@ function AppShell() {
   return (
     <main className="app-shell">
       <WindowTitleBar
-        repositoryLabel={repositoryLabel}
-        repositoryReady={repository.ready}
+        repositoryLabel={topBarLabel}
+        repositoryReady={startup.ready && repository.ready}
+        settingsEnabled={startup.ready}
         onOpenSettings={openSettings}
         onError={notify}
       />
@@ -75,6 +115,16 @@ function AppShell() {
       {busy && !snapshot ? (
         <section className="workspace full-workspace">
           <div className="loading-state"><LoaderCircle className="spin" aria-hidden="true" />正在读取设置</div>
+        </section>
+      ) : !startup.ready ? (
+        <StartupScreen controller={startup} />
+      ) : !repositorySynced || !repository.ready ? (
+        <section className="workspace full-workspace">
+          <div className="loading-state">
+            {repository.error
+              ? <>仓库不可用：{repository.error}<button className="text-button" type="button" onClick={() => void refreshRepository()}>重试</button></>
+              : <><LoaderCircle className="spin" aria-hidden="true" />正在打开仓库</>}
+          </div>
         </section>
       ) : (
         <LibraryModule
@@ -113,7 +163,7 @@ function AppShell() {
         />
       )}
 
-      <SettingsDialog />
+      <SettingsDialog onChangeRepository={onChangeRepository} />
     </main>
   );
 }

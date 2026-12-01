@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dragSlideToEnd } from "../shared/slideToConfirmTesting";
 import type { RepositoryScrubReport } from "./types";
 import {
-  deferred, settings, storageDiskScanFixture, storageOverviewFixture, tree,
+  deferred, settings, startupReady, storageDiskScanFixture, storageOverviewFixture, tree,
 } from "./repositoryTestSupport";
 
 const appApi = vi.hoisted(() => ({
   getSettings: vi.fn(),
   saveSettings: vi.fn(),
   getRepositoryStatus: vi.fn(),
+  getStartupState: vi.fn(),
   listPendingFileCleanup: vi.fn(),
   retryFileCleanup: vi.fn(),
   scanRepositoryUnreferenced: vi.fn(),
@@ -97,6 +98,7 @@ describe("App space page", () => {
   function readyRepository() {
     const repositoryPath = "C:\\repositories\\A";
     appApi.getSettings.mockResolvedValue(settings(repositoryPath));
+    appApi.getStartupState.mockResolvedValue(startupReady(repositoryPath));
     appApi.getRepositoryStatus.mockResolvedValue({
       configured: true,
       ready: true,

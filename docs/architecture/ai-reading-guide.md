@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 作品树、搜索、拖放、回收站 | `docs/modules/library.md` | `src/modules/library/`、`src-tauri/src/library/` |
 | 仓库格式、v7 双库布局、表归属、作品库句柄、根库投影 outbox | `docs/modules/library.md` 的「仓库打开与初始化」与「v7 跨作品功能」 | `src-tauri/src/library/schema/`（`mod.rs`、`v7.rs`、`migrate.rs`、`validate.rs`、`probe.rs`、`source.rs`、`split.rs`）、`src-tauri/src/projection.rs`、`src-tauri/src/storage.rs` |
-| 旧仓库升级、拆库迁移、迁移夹具 | `docs/modules/library.md` 的「仓库打开与初始化」 | `src-tauri/src/library/schema/`（`probe.rs` 只读探测、`source.rs` v1–v5 在线备份与冻结链、`split.rs` v6 → v7 搬运与投影初建） |
+| 旧仓库升级、拆库迁移、升级执行器、迁移夹具 | `docs/modules/library.md` 的「仓库打开与初始化」与「开始界面与启动路由」 | `src-tauri/src/library/upgrade/`（暂存、状态、指纹、提交、回退、自检）、`src-tauri/src/library/schema/`（`probe.rs` 只读探测、`source.rs` v1–v5 在线备份与冻结链、`split.rs` v6 → v7 搬运与投影初建）、`src-tauri/src/repository_lock.rs`（维护租约）、`src-tauri/src/platform/file.rs`（原子替换与可用空间） |
+| 开始界面、启动路由、新建/更换仓库、失败决策 | `docs/modules/library.md` 的「开始界面与启动路由」与 `docs/architecture/overview.md` 的「应用生命周期」 | `src/app/startup/`（`StartupScreen.tsx`、`useStartupController.ts`）、`src-tauri/src/app/startup.rs`（命令）、`src-tauri/src/app/usecases/startup.rs`（探测/新建/采用/升级/自检）、`src-tauri/src/library/repository/discovery.rs`（`initialize_v7`、v7 就绪检查） |
 | 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
 | 发布、成品、C2PA、TrustMark、识别 | `docs/modules/authenticity.md` | `src/modules/authenticity/`、`src-tauri/src/authenticity/` |
 | 素材板、画板、图片导入导出、画板回收站、笔迹、图层、整画布导出 | `docs/modules/pin-board.md` | `src/modules/pin-board/`、`src-tauri/src/pin_board/` |
@@ -22,7 +23,8 @@
 1. 先读所选模块文档和 `docs/planning/current-handoff.md`（当前批次状态）；未完成事项查
    `docs/planning/todo.md`，历史批次记录见 `docs/planning/archive/`。当前批次为 0.4 时，
    先读 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`
-   的对应批次；模块文档仍描述 0.3 的单库契约，实施到哪一批再按计划 §14 同步。
+   的对应批次。模块文档已同步批 1–6 的 v7 双库、升级执行器、跨作品多库与开始界面/启动路由；
+   调度与识别投影仍按计划批次落地。
 2. 再读前端 `types.ts`/`api.ts` 或 Rust `model.rs`/`commands.rs`，确认 DTO 与命令契约。
 3. 最后读实现。数据库工作进入领域仓储；ChunkFile 格式只在必要时进入 `backup/chunk_file/`（`format.rs` 是字节布局，`store.rs` 是段读取，`snapshot.rs`/`delta.rs` 是写入与链解析），`.clip`/`.psd` 容器边界读 `format/container.rs`，节点缩略图抽取读 `preview/`。
 

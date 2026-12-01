@@ -43,6 +43,10 @@ pub(crate) struct CommandError {
     pub(crate) retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) operation_id: Option<String>,
+    /// 附带的结构化结果。目前只有升级「需要决策」使用：错误仍按失败返回，但调用方
+    /// 能从同一份结果里读到成功/失败作品清单，不必再跑第二条查询。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<serde_json::Value>,
 }
 
 /// 事件与日志中的错误摘要：与 [`CommandError`] 字段一致，单独成类型以免把
@@ -69,7 +73,15 @@ impl CommandError {
             message: message.into(),
             retryable,
             operation_id: None,
+            data: None,
         }
+    }
+
+    /// 附加结构化结果；链式调用，保持既有构造函数不变。
+    #[cfg_attr(not(feature = "headless"), allow(dead_code))] // 目前由无头升级命令使用。
+    pub(crate) fn with_data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
     }
 
     pub(crate) fn cancelled(message: impl Into<String>) -> Self {

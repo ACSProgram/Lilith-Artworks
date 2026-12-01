@@ -10,7 +10,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 
 ## 规则 1：平台分支的唯一入口
 
-`src-tauri/src/platform/` 是产品代码中所有平台分支的唯一入口，按职责分四个产品
+`src-tauri/src/platform/` 是产品代码中所有平台分支的唯一入口，按职责分五个产品
 子文件，外加一个只在测试目标里编译的探针模块：
 
 | 文件 | 职责 | 接口 |
@@ -19,6 +19,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 | `shell.rs` | 文件管理器打开/定位 | `reveal_in_file_manager`、`open_directory`、`open_existing_directory` |
 | `clipboard.rs` | 剪贴板文件路径 | `file_paths` |
 | `process.rs` | 进程内存信息 | `peak_memory_bytes` |
+| `file.rs` | 文件与卷能力 | `replace_file_with_backup`、`available_bytes` |
 | `test_support.rs`（`#[cfg(test)]`） | 测试专用探针：给业务模块的单元测试造平台专属场景 | `symlink_to_file`、`open_blocking_deletion` |
 
 `test_support.rs` 不参与产品行为：它由 `#[cfg(test)]` 门控，只随库的单元测试
@@ -94,5 +95,11 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 | `shell::open_directory` / `open_existing_directory` | `explorer.exe` | `open` | `xdg-open` |
 | `clipboard::file_paths` | `CF_HDROP` 全量读取 | **空列表**（未实现） | **空列表**（未实现） |
 | `process::peak_memory_bytes` | `GetProcessMemoryInfo` 峰值工作集 | **`None`**（未实现） | **`None`**（未实现） |
+| `file::replace_file_with_backup` | `ReplaceFileW`（替换并保留旧文件，失败不动目标） | 先重命名旧文件、再重命名新文件；第二步失败时尝试放回，**不是严格原子** | 同 macOS |
+| `file::available_bytes` | `GetDiskFreeSpaceExW`（当前用户可用空间） | **`None`**（未实现） | **`None`**（未实现） |
+
+`file::replace_file_with_backup` 是仓库升级的唯一提交点：调用方必须先把新旧数据库
+checkpoint 并关闭，三个路径位于同一卷。`available_bytes` 只用于升级前的磁盘预检，
+返回 `None` 时调用方跳过强制检查并留下告警，不伪造数字。
 
 注：macOS/Linux 列写的是「当前实现的行为」与「移植时待补的点」，不是承诺。

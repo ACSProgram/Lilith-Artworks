@@ -4,11 +4,13 @@ import { WindowControls } from "./WindowControls";
 interface WindowTitleBarProps {
   repositoryLabel: string;
   repositoryReady: boolean;
+  /** 开始界面不挂载设置弹窗，因此隐藏入口。 */
+  settingsEnabled?: boolean;
   onOpenSettings: () => void;
   onError: (message: string) => void;
 }
 
-export function WindowTitleBar({ repositoryLabel, repositoryReady, onOpenSettings, onError }: WindowTitleBarProps) {
+export function WindowTitleBar({ repositoryLabel, repositoryReady, settingsEnabled = true, onOpenSettings, onError }: WindowTitleBarProps) {
   return <header className="topbar" data-tauri-drag-region>
     <div className="brand-block" data-tauri-drag-region>
       <Archive aria-hidden="true" size={20} />
@@ -19,9 +21,11 @@ export function WindowTitleBar({ repositoryLabel, repositoryReady, onOpenSetting
       <span data-tauri-drag-region>{repositoryLabel}</span>
     </div>
     <div className="topbar-actions">
-      <button className="icon-button settings-button" type="button" title="设置" onClick={onOpenSettings}>
-        <Settings aria-hidden="true" size={18} />
-      </button>
+      {settingsEnabled && (
+        <button className="icon-button settings-button" type="button" title="设置" onClick={onOpenSettings}>
+          <Settings aria-hidden="true" size={18} />
+        </button>
+      )}
       <WindowControls onError={onError} />
     </div>
   </header>;

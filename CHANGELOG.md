@@ -15,30 +15,56 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Added
+
+- The application now starts through a start screen that routes the repository
+  instead of opening it blindly. It reports the repository version without
+  migrating, creates a new v7 repository in an empty folder, adopts a current
+  repository, explains and runs the explicit v1–v6 upgrade with progress and a
+  cancellable build, and stops at a decision point when artworks fail. The
+  decision offers rollback or "continue and delete the old version", the latter
+  behind a slide confirm listing the affected artworks. The first opening of an
+  upgraded repository runs a self-check; when it passes, the old root backup is
+  removed on the next normal exit. The start screen's quit and "do not upgrade"
+  actions end the process instead of hiding the window to the tray. The settings
+  repository page now only shows the current path and opens the start screen to
+  change it. Runtime opens v7 repositories and new repositories are created
+  directly as v7.
+- The repository upgrade executor can move a v1–v6 repository to the v7
+  per-artwork layout through an explicit headless `upgrade-repository` command.
+  It takes a maintenance lease that refuses other processes while staging,
+  records the source database and payload fingerprints before building, and
+  commits only by moving the artwork databases and atomically replacing the
+  root database while keeping the old root as a backup. A failed artwork stops
+  at a decision point instead of committing or rolling back automatically;
+  continuing past failures requires an explicit `--delete-old-version` switch.
+  Startup cleans abandoned staging, and the first self-check validates every
+  database, lists the tree, and replays the root projection. The GUI start
+  screen now drives the same executor; headless remains a separate entry.
+
 ### Changed
 
 - Prepare the v7 per-artwork database layout. The v7 root and artwork schema
   groups, a table-ownership manifest, `artwork_meta`, the artwork database
   handle, and the `bold` / `italic` / `underline` text columns are finalized,
-  and every database open now goes through an explicit repository scope.
-  Runtime behavior is unchanged: repositories still use the v6 single database,
-  and artwork databases arrive with the split migration.
+  and every database open now goes through an explicit repository scope. The
+  split migration, upgrade executor, and start screen build on this schema and
+  move runtime to v7.
 - Artwork-scoped commands now carry an explicit artwork ID, and the history,
   backup, authenticity, and pin-board repositories open through the artwork
-  database handle. The handle still resolves to the root database until the
-  split migration, so runtime behavior is unchanged. The pin-board trash now
-  lists and clears only the current artwork's boards; that is the one
-  intentional behavior change in this step.
-- The split migration engine is in place but not yet wired into the application.
-  A read-only probe reports the source version and artwork list; v1–v5
-  repositories are copied through the SQLite online backup API and migrated to
-  v6 on the copy, and a v6 source is split into a v7 root plus one database per
-  artwork in a staging directory. The split copies the tree, history,
-  authenticity, and pin-board data, builds both root projections directly from
-  the source, routes cleanup entries to the root or the owning artwork, and
-  keeps the artwork row with a `migration_failed_reason` when a single artwork
-  cannot be migrated. Payload files are not touched. Runtime still opens the v6
-  single database until the upgrade executor and start screen land.
+  database handle. The handle resolved to the root database until the split
+  migration moved the data. The pin-board trash now lists and clears only the
+  current artwork's boards; that is the one intentional behavior change in this
+  step.
+- The split migration engine is in place. A read-only probe reports the source
+  version and artwork list; v1–v5 repositories are copied through the SQLite
+  online backup API and migrated to v6 on the copy, and a v6 source is split into
+  a v7 root plus one database per artwork in a staging directory. The split
+  copies the tree, history, authenticity, and pin-board data, builds both root
+  projections directly from the source, routes cleanup entries to the root or
+  the owning artwork, and keeps the artwork row with a `migration_failed_reason`
+  when a single artwork cannot be migrated. Payload files are not touched. The
+  upgrade executor and start screen expose this migration as an explicit flow.
 - Cross-artwork features now understand the v7 layout. The artwork handle opens
   the artwork database when the root is v7, the tree and search read the root
   branch projection instead of opening every artwork, and new artworks create
@@ -53,8 +79,9 @@ entries for the reader; they are not a template every entry has to fill.
   The root cleanup queue accepts a reserved `external_directory` kind so a
   later out-of-repository artwork deletion does not need a table rebuild; no
   code writes it yet, automatic replay only takes in-repository kinds, and the
-  entry requires explicit confirmation like the other external kind.
-  Runtime still opens the v6 single database until batches 4 and 5.
+  entry requires explicit confirmation like the other external kind. Runtime
+  opens v7 repositories after the start screen has upgraded them, and new
+  repositories are created directly as v7.
 
 ## 0.3.0 - 2026-12-01
 

@@ -53,6 +53,9 @@ pub(crate) struct AppState {
     /// 它，调度器据此要求后台任务在用户停手后静默一段时间才启动；`0` 表示本
     /// 进程还没有用户长操作。
     last_user_activity_ms: Arc<AtomicI64>,
+    /// 升级后的首次打开自检已经通过。正常退出时据此删除 `.upgrade/` 里的旧根库；
+    /// 自检失败或没跑过时保持为假，旧根库继续保留。
+    startup_self_check_passed: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -88,7 +91,16 @@ impl AppState {
             shutdown_confirmed: Arc::new(AtomicBool::new(false)),
             diagnostics: Arc::new(DiagnosticsState::new(diagnostics::default_enabled())),
             last_user_activity_ms: Arc::new(AtomicI64::new(0)),
+            startup_self_check_passed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(crate) fn mark_startup_self_check_passed(&self) {
+        self.startup_self_check_passed.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn startup_self_check_passed(&self) -> bool {
+        self.startup_self_check_passed.load(Ordering::SeqCst)
     }
 
     /// 刷新用户长操作的活动时间。命令开始与结束都要调用：开始让调度器知道
@@ -138,6 +150,8 @@ impl AppState {
     pub(crate) fn ready_repository_path(&self) -> Result<PathBuf, String> {
         let started = std::time::Instant::now();
         let root = self.repository_path()?.ok_or("尚未配置作品仓库")?;
+        // 升级期间（或上次升级中断留下过期租约）拒绝打开仓库；读命令也走这里。
+        crate::repository_lock::ensure_no_maintenance(&root)?;
         {
             let mut validated = self
                 .validated_repository
@@ -166,6 +180,17 @@ impl AppState {
                 root.display(),
                 started.elapsed().as_millis()
             );
+            // 上次升级在构建阶段中断时会留下没有状态文件或停在构建阶段的暂存；
+            // 清理只碰这类确定无用的残留，等待决策/已完成的暂存保持原样。
+            match crate::library::upgrade::cleanup_stale_residue(&root) {
+                Ok(removed) if removed > 0 => log::info!(
+                    "清理升级暂存残留：{} 个目录（仓库 {}）",
+                    removed,
+                    root.display()
+                ),
+                Ok(_) => {}
+                Err(error) => log::warn!("清理升级暂存残留失败：{error}"),
+            }
         }
         // 首次成功校验或切换仓库后清扫一次作品级 `temp/`。清扫要遍历每个作品的
         // 临时目录，因此在校验缓存锁之外执行，快速路径（已校验过的仓库）不受影响；

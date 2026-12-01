@@ -56,6 +56,18 @@ pub(crate) fn split_v6_repository(
     source_database: &Path,
     target: &Path,
 ) -> Result<SplitReport, String> {
+    split_v6_repository_with_progress(source_database, target, |_, _, _| Ok(()))
+}
+
+/// 与 [`split_v6_repository`] 相同，并在每个作品开始搬运前调用 `before_artwork`。
+///
+/// 升级执行器用它报告进度并在作品边界检查取消；回调返回错误时整次迁移中止，
+/// 已写出的暂存由调用方清理。索引从 0 开始，`total` 是源库作品总数。
+pub(crate) fn split_v6_repository_with_progress(
+    source_database: &Path,
+    target: &Path,
+    mut before_artwork: impl FnMut(usize, usize, &str) -> Result<(), String>,
+) -> Result<SplitReport, String> {
     if !source_database.is_file() {
         return Err(format!(
             "拆库迁移的源数据库不存在：{}",
@@ -79,8 +91,10 @@ pub(crate) fn split_v6_repository(
     copy_root_tables(&mut root)?;
 
     let artwork_ids = source_artwork_ids(&root)?;
+    let total = artwork_ids.len();
     let mut report = SplitReport::default();
-    for artwork_id in artwork_ids {
+    for (index, artwork_id) in artwork_ids.into_iter().enumerate() {
+        before_artwork(index, total, &artwork_id)?;
         match migrate_artwork(source_database, target, &artwork_id) {
             Ok(()) => {
                 insert_projections(&mut root, &artwork_id)?;
@@ -98,6 +112,19 @@ pub(crate) fn split_v6_repository(
     route_cleanup_queue(&mut root, target, &report)?;
     validate_root(&root, target, &report)?;
     Ok(report)
+}
+
+/// 校验 v7 根库本身：可打开、完整性与外键通过、版本是 v7。
+///
+/// 运行期打开仓库只用这一步；作品库按需在选中作品时打开并校验，单个作品库损坏
+/// 不会让整个仓库不可用。首次打开后的自检仍用 [`validate_v7_repository`] 逐库检查。
+pub(crate) fn validate_v7_root(root: &Path) -> Result<(), String> {
+    let connection = storage::open_database(&storage::database_path(root))?;
+    validate_database(&connection, "根库")?;
+    if repository_version(&connection)? != V7_SCHEMA_VERSION {
+        return Err(format!("拆库后的根库不是 v{V7_SCHEMA_VERSION}，检查失败"));
+    }
+    Ok(())
 }
 
 /// 校验一个 v7 仓库：根库与全部作品库可打开、身份一致、完整性与外键通过。

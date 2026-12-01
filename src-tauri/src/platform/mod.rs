@@ -9,6 +9,7 @@
 //! （返回空列表 / `None` / 明确的错误），错误文案跨平台逐字一致。
 
 pub(crate) mod clipboard;
+pub(crate) mod file;
 pub(crate) mod path;
 pub(crate) mod process;
 pub(crate) mod shell;

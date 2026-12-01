@@ -2,13 +2,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RepositoryBackupRun } from "./types";
 import {
-  deferred, settings, storageDiskScanFixture, storageOverviewFixture, tree,
+  deferred, settings, startupReady, storageDiskScanFixture, storageOverviewFixture, tree,
 } from "./repositoryTestSupport";
 
 const appApi = vi.hoisted(() => ({
   getSettings: vi.fn(),
   saveSettings: vi.fn(),
   getRepositoryStatus: vi.fn(),
+  getStartupState: vi.fn(),
   listPendingFileCleanup: vi.fn(),
   retryFileCleanup: vi.fn(),
   scanRepositoryUnreferenced: vi.fn(),
@@ -116,6 +117,7 @@ describe("App backup page", () => {
   function readyRepository() {
     const repositoryPath = "C:\\repositories\\A";
     appApi.getSettings.mockResolvedValue(settings(repositoryPath));
+    appApi.getStartupState.mockResolvedValue(startupReady(repositoryPath));
     appApi.getRepositoryStatus.mockResolvedValue({
       configured: true,
       ready: true,
@@ -161,22 +163,20 @@ describe("App backup page", () => {
     expect(appApi.getLastRepositoryBackupRun).toHaveBeenCalled();
   });
 
-  it("does not read the persisted last backup while the repository is not ready", async () => {
+  it("does not read the persisted last backup while the repository needs upgrade", async () => {
     const repositoryPath = "C:\\repositories\\A";
     appApi.getSettings.mockResolvedValue(settings(repositoryPath));
-    appApi.getRepositoryStatus.mockResolvedValue({
-      configured: true,
-      ready: false,
-      rootPath: repositoryPath,
-      databasePath: `${repositoryPath}\\lilith-artworks.sqlite3`,
-      error: "仓库不可用",
+    appApi.getStartupState.mockResolvedValue({
+      status: "oldVersion",
+      path: repositoryPath,
+      version: 6,
+      targetVersion: 7,
+      oldRootKept: false,
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "备份" }));
 
-    expect(await screen.findByText("尚无备份记录")).toBeTruthy();
+    expect(await screen.findByText("仓库需要升级")).toBeTruthy();
     expect(appApi.getLastRepositoryBackupRun).not.toHaveBeenCalled();
   });
 

@@ -50,10 +50,59 @@ pub(crate) fn initialize(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 新建仓库的当前格式：v7 每作品一库。
+///
+/// 与 [`initialize`] 的 v6 建库并存：`initialize` 仍供无头夹具与旧版本迁移使用，
+/// 产品入口（开始界面的「新建仓库」）统一走这里，新仓库直接以 v7 落地，不经过
+/// 迁移链。
+pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
+    validate_repository_root(root)?;
+    if root.exists() && !root.is_dir() {
+        return Err("作品仓库路径不是目录".into());
+    }
+    if !root.exists() {
+        fs::create_dir_all(root).map_err(|error| format!("无法创建作品仓库：{error}"))?;
+    }
+
+    let database = database_path(root);
+    if database
+        .metadata()
+        .map(|metadata| metadata.len() > 0)
+        .unwrap_or(false)
+    {
+        return Err("目标目录已有作品仓库数据库；请直接打开或升级该仓库".into());
+    }
+    for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+    {
+        let path = entry
+            .map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+            .path();
+        if !is_runtime_artifact(root, &path) {
+            return Err("所选目录非空；新建仓库只接受空目录".into());
+        }
+    }
+
+    let connection = storage::create_database(&database)?;
+    schema::create_v7_root(&connection)?;
+    drop(connection);
+    create_directories(root)
+}
+
 pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
     validate_existing_root(root)?;
     let database = locate_database(root)?;
     require_database_file(&database)?;
+
+    // v7 是当前格式：根库与全部作品库逐库校验，并把根库投影重放到最新。
+    // 投影重放失败只记日志，待处理行仍在，下次打开或后台修复会继续收敛。
+    if storage::is_split_repository(root)? {
+        schema::validate_v7_root(root)?;
+        create_directories(root)?;
+        if let Err(error) = crate::projection::replay_all(root) {
+            log::warn!("启动投影重放失败，待下次打开或后台修复继续：{error}");
+        }
+        return Ok(());
+    }
 
     let mut connection = storage::open_repository(root)?;
     schema::migrate(&mut connection)?;
@@ -67,6 +116,10 @@ pub(crate) fn check_existing(root: &Path) -> Result<(), String> {
     let database = database_path(root);
     require_database_file(&database)?;
     let connection = storage::open_repository(root)?;
+    // v7 的完整校验已在首次打开时做过；轻量检查只确认根库格式与版本仍是当前值。
+    if storage::repository_schema_version(root)? == storage::SPLIT_SCHEMA_VERSION {
+        return Ok(());
+    }
     schema::validate_current(&connection)
 }
 

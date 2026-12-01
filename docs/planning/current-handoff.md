@@ -12,23 +12,26 @@
 目标是 v7（每作品一库）。计划分 `0.4.0-alpha.1`（批 1–6）与 `0.4.0-alpha.2`（批 7–9），
 正文见 `0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
-批 1–3 已完成 v7 双库定稿、作品级命令与句柄化、拆库迁移底座；批 6 已完成跨作品多库化
-（投影 outbox、树/搜索、删除与清理、空间统计、整仓备份、调度候选与空闲校验）。批次记录见
+批 1–6 已完成 v7 双库定稿、作品级命令与句柄化、拆库迁移底座、升级执行器（维护租约、暂存、
+原子提交、回退、自检与旧根库清理、headless 入口）、跨作品多库化（投影 outbox、树/搜索、
+删除与清理、空间统计、整仓备份、调度候选与空闲校验）与开始界面（探测、新建/采用、升级进度、
+备份入口、失败决策与启动路由）。批次记录见
 `archive/records/2026-12-01-0.4-batch-1-v7-schema-layout.md`、
 `archive/records/2026-12-01-0.4-batch-2-artwork-scope-commands.md`、
-`archive/records/2026-12-01-0.4-batch-3-split-migration.md` 与
+`archive/records/2026-12-01-0.4-batch-3-split-migration.md`、
+`archive/records/2026-12-01-0.4-batch-4-upgrade-executor.md`、
+`archive/records/2026-12-01-0.4-batch-5-startup-screen.md` 与
 `archive/records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md`。
 
-运行期仍是 v6 单库：`ArtworkHandle` 只在根库为 v7 时打开作品库，升级执行器（批 4）与
-开始界面（批 5）尚未接线，因此产品入口还不会打开 v7 仓库。v7 的多库路径由单测夹具覆盖。
+运行期自批 5 起按 v7 打开：主界面只在开始界面确认「有地址 + 可读 + v7 + 无待处理升级」后挂载，
+旧仓库经显式升级后进入；新建仓库直接建 v7。首次打开升级后的仓库会跑自检，通过后正常退出时
+删除旧根库。headless 仍按 v6（`library::current_schema_version()`）判断仓库版本，v1–v5 不再
+静默迁移。
 
 ## 下一步
 
-- 批 4：升级执行器——维护租约、载荷指纹、SQLite 快照、暂存目录、原子提交、批次标识、
-  回退、自检与旧根库清理、中断恢复、headless；直接复用批 3 的探测、源库准备与拆库入口，
-  并在启动流程调用 `projection::replay_all`。
-- 批 5：开始界面 13 个状态、升级进度、备份入口、失败决策与启动路由；与批 4 的后端契约衔接。
-- 批 7 在批 6 之后可并行准备（锁与调度），但依赖批 6 的多库读取已落地。
+- 批 7：锁与调度（owner lock 引用计数、每作品闸门、跨作品屏障与锁序、成本档位与
+  `TaskBudget`、有界长任务池、前台优先 + FIFO、状态列表与定向取消）。
 - 批 10 排在 alpha.2 之后（0.5.0）：外置作品——作品库与载荷放在仓库之外的盘，入口是作品列表
   右键菜单。设计见计划 §15；v7 根库已预置 `artworks.storage_root`（无读写），因此不涉及
   schema 变更，也不需要 v8 迁移。
@@ -42,8 +45,9 @@
   0.4 开发线，从 `01d7c12` 继续。
 - 版本：五处版本字段为 `0.3.0`；最新标签 `v0.3.0` 指向 `01d7c12`。0.4 切版本时按
   `docs/guides/release-policy.md` 一起改五处字段并登记 schema 映射。
-- repository schema v6（v4 → v5 随 0.3 alpha3 落地，v5 → v6 随 0.3 alpha5 落地）；0.4 目标
-  是 v7（每作品一库），alpha.1 与 alpha.2 都对应 v7。高于当前版本的仓库由旧程序直接拒绝。
+- repository schema v7（每作品一库；0.3.0 基线是 v6，v4 → v5 随 0.3 alpha3、v5 → v6 随
+  0.3 alpha5 落地）。0.4 的 alpha.1 与 alpha.2 都对应 v7；GUI 自批 5 起按 v7 打开，旧仓库
+  经开始界面显式升级。高于当前版本的仓库由旧程序直接拒绝。
 - 0.3 的对比基线仍在 `archive/records/2026-10-18-0.3-baseline.md`（0.2 → 0.3.0-beta.1 的
   对比报告）；长期回归对照用 `stress_bench`。
 - 运行要求：Windows + WebView2；素材板另需支持 WebGPU 与 BC7 纹理压缩的图形适配器（见

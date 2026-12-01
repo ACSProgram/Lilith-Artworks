@@ -98,6 +98,10 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_ERROR;
         }
     };
+    if let Err(error) = preflight(&options) {
+        eprintln!("lilith-artworks --headless: {error}");
+        return EXIT_ERROR;
+    }
     let interlock = match Interlock::new(&options) {
         Ok(interlock) => interlock,
         Err(error) => {
@@ -117,7 +121,11 @@ pub fn run(args: &[String]) -> i32 {
     let cancelled = interlock.cancelled();
     let (ok, error, data) = match outcome {
         Ok(data) => (true, None, data),
-        Err(error) => (false, Some(error), Value::Null),
+        Err(error) => {
+            // 升级「需要决策」把结构化清单挂在错误上；其余错误没有 data。
+            let data = error.data.clone().unwrap_or(Value::Null);
+            (false, Some(error.message.clone()), data)
+        }
     };
     let peak = peak_memory_bytes();
     let result = HeadlessResult {
@@ -214,6 +222,7 @@ fn usage() -> String {
          \x20 publish              认证签名发布（C2PA + TrustMark）\n\
          \x20 cancel-publication   取消发布并回收仓库内副本\n\
          \x20 decode-authenticity  回读 C2PA 声明与 TrustMark 绑定\n\
+         \x20 upgrade-repository   显式升级仓库到 v7（维护租约、暂存、原子提交、回退）\n\
          \n\
          common options:\n\
          \x20 --workspace <dir>    作用域根目录；无头进程不读写其之外的路径\n\
@@ -252,7 +261,12 @@ fn usage() -> String {
          \x20 --jpeg-quality/--background/--strength/--watermark-id\n\
          \x20 --preview-cache-token/--timestamp-url      publish\n\
          \x20 --branch                                    cancel-publication\n\
-         \x20 --input/--region                           decode-authenticity\n",
+         \x20 --input/--region                           decode-authenticity\n\
+         \x20 --upgrade-decision <status|build|rollback|continue>\n\
+         \x20                                             upgrade-repository（默认 build）\n\
+         \x20 --delete-old-version                       continue 时必须显式给出\n\
+         \x20 --take-over-expired-maintenance            接管过期的维护租约\n\
+         \x20 --cleanup-old-root                         自检通过后立即删除旧根库备份\n",
     );
     text
 }
@@ -277,7 +291,7 @@ struct Options {
 
 impl Options {
     fn parse(args: &[String]) -> Result<Self, String> {
-        const KNOWN: [&str; 51] = [
+        const KNOWN: [&str; 55] = [
             "workspace",
             "repository",
             "models",
@@ -285,6 +299,10 @@ impl Options {
             "result",
             "marker",
             "peak-memory",
+            "upgrade-decision",
+            "delete-old-version",
+            "take-over-expired-maintenance",
+            "cleanup-old-root",
             "branch",
             "history",
             "title",
@@ -351,6 +369,15 @@ impl Options {
                 .to_owned();
             if !KNOWN.contains(&key.as_str()) {
                 return Err(format!("未知选项：{argument}"));
+            }
+            // 升级的危险确认与接管开关是纯布尔标记，不接取值。
+            if matches!(
+                key.as_str(),
+                "delete-old-version" | "take-over-expired-maintenance" | "cleanup-old-root"
+            ) {
+                values.insert(key, "true".into());
+                index += 1;
+                continue;
             }
             let value = args
                 .get(index + 1)
@@ -723,17 +750,19 @@ impl Interlock {
 /// 只把 Tauri 事件出口换成 no-op，并把进度写回 marker 闸门。
 struct HeadlessRuntime {
     coordinator: OperationCoordinator,
+    observer: Arc<HeadlessObserver>,
     cancel: CancelToken,
 }
 
 impl HeadlessRuntime {
     fn new(options: &Options, interlock: &'static Interlock) -> Self {
+        let observer = Arc::new(HeadlessObserver { interlock });
         let coordinator = OperationCoordinator::new(
             options.app_state(),
             options.backup_state(),
             Arc::new(NoopEventSink),
         )
-        .with_observer(Arc::new(HeadlessObserver { interlock }));
+        .with_observer(observer.clone());
         let cancel = CancelToken::with_layers(
             // 静默层：热循环只读「取消是否已被判定」，不写 marker、不阻塞。
             move || interlock.cancelled(),
@@ -742,6 +771,7 @@ impl HeadlessRuntime {
         );
         Self {
             coordinator,
+            observer,
             cancel,
         }
     }
@@ -753,6 +783,15 @@ impl HeadlessRuntime {
     ) -> Result<T, CommandError> {
         self.coordinator
             .execute_with(domain, self.cancel.clone(), operation)
+    }
+
+    /// 不走协调器的命令（升级执行器自己管理维护租约）也复用同一份进度与取消来源。
+    fn progress(&self, label: &str, current: u64, total: u64) {
+        self.observer.progress(label, current, total);
+    }
+
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
     }
 }
 
@@ -766,8 +805,8 @@ impl OperationObserver for HeadlessObserver {
     }
 }
 
-fn dispatch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, String> {
-    let outcome = match options.command.as_str() {
+fn dispatch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    match options.command.as_str() {
         "init-repository" => init_repository(options),
         "create-artwork" => create_artwork(options, runtime),
         "create-group" => create_group(options, runtime),
@@ -800,9 +839,90 @@ fn dispatch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Strin
         "publish" => publish(options, runtime),
         "cancel-publication" => cancel_publication(options, runtime),
         "decode-authenticity" => decode_authenticity(options, runtime),
+        "upgrade-repository" => upgrade_repository(options, runtime),
         other => Err(CommandError::invalid_input(format!("未知子命令：{other}"))),
+    }
+}
+
+/// 打开仓库前的统一检查：维护租约与显式升级口径。
+///
+/// - 升级执行器之外的所有命令都拒绝在维护租约有效/过期时打开仓库；
+/// - 旧于当前版本的仓库不再静默迁移：除显式 `init-repository`（建立或迁移）与
+///   `upgrade-repository` 外，返回「需要升级」错误。
+fn preflight(options: &Options) -> Result<(), String> {
+    if options.command == "upgrade-repository" {
+        return Ok(());
+    }
+    if !options.repository.is_dir() {
+        return Ok(());
+    }
+    repository_lock::ensure_no_maintenance(&options.repository)?;
+    if matches!(options.command.as_str(), "init-repository") {
+        return Ok(());
+    }
+    if let Ok(version) = crate::storage::repository_schema_version(&options.repository) {
+        let current = library::current_schema_version();
+        if version < current {
+            return Err(format!(
+                "作品仓库是 v{version}，需要先升级到 v{current}；请运行显式命令 upgrade-repository"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 显式仓库升级。失败作品不会自动回退，也不会自动删除；调用方必须用
+/// `--upgrade-decision rollback` 或 `--upgrade-decision continue --delete-old-version`
+/// 明确选择。默认 `build` 在全部成功时自动提交。
+fn upgrade_repository(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let action = library::upgrade::UpgradeAction::parse(
+        options.value("upgrade-decision").unwrap_or("build"),
+    )
+    .map_err(CommandError::invalid_input)?;
+    let request = library::upgrade::UpgradeRequest {
+        action,
+        delete_old_version: options
+            .flag("delete-old-version")
+            .map_err(CommandError::invalid_input)?,
+        take_over_expired_lease: options
+            .flag("take-over-expired-maintenance")
+            .map_err(CommandError::invalid_input)?,
+        cleanup_old_root: options
+            .flag("cleanup-old-root")
+            .map_err(CommandError::invalid_input)?,
     };
-    outcome.map_err(|error: CommandError| error.message)
+    let progress = |label: &str, current: u64, total: u64| {
+        runtime.progress(label, current, total);
+    };
+    log::info!(
+        "headless upgrade started: repository={}, action={:?}",
+        options.repository.display(),
+        action
+    );
+    let report = library::upgrade::run(&options.repository, &request, &progress, &runtime.cancel())
+        .map_err(CommandError::from)?;
+    log::info!(
+        "headless upgrade finished: status={:?}, batch={:?}, migrated={}, failed={}",
+        report.status,
+        report.batch_id,
+        report.migrated.len(),
+        report.failed.len()
+    );
+    let value = serde_json::to_value(&report)
+        .map_err(|error| CommandError::internal(format!("无法序列化升级结果：{error}")))?;
+    if report.status == library::upgrade::UpgradeStatus::DecisionRequired {
+        return Err(CommandError::new(
+            crate::app::command_runtime::CommandErrorKind::Conflict,
+            "upgrade_decision_required",
+            format!(
+                "升级有 {} 个作品失败，需要显式选择回退或继续并删除旧版",
+                report.failed.len()
+            ),
+            false,
+        )
+        .with_data(value));
+    }
+    Ok(value)
 }
 
 fn init_repository(options: &Options) -> Result<Value, CommandError> {
