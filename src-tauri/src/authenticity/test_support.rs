@@ -131,3 +131,60 @@ pub(crate) fn initialize_record_fixture(root: &Path, stored_path: &str, output_s
         )
         .unwrap();
 }
+
+/// v7 每作品一库的发布夹具：根库与作品库经正式建库/建作品路径生成，
+/// 再在作品库里补一条历史节点与最终成品，成品文件真实落盘。
+pub(crate) struct SplitPublication {
+    pub(crate) artwork_id: String,
+    pub(crate) branch_id: String,
+    /// 成品文件的仓库相对路径。
+    pub(crate) artifact_path: String,
+}
+
+pub(crate) fn initialize_split_publication(root: &Path, artwork_title: &str) -> SplitPublication {
+    use sha2::{Digest, Sha256};
+
+    crate::library::initialize_v7(root).unwrap();
+    let artwork =
+        crate::library::create_artwork(root, None, artwork_title, "Main", Path::new(""), false)
+            .unwrap();
+    let artifact_path = format!(
+        "artworks/{}/artifacts/{}/final.jpg",
+        artwork.artwork_id, artwork.branch_id
+    );
+    let absolute = root.join(&artifact_path);
+    std::fs::create_dir_all(absolute.parent().unwrap()).unwrap();
+    let bytes = b"split-publication";
+    std::fs::write(&absolute, bytes).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(bytes));
+
+    let connection = storage::ArtworkHandle::new(root, &artwork.artwork_id)
+        .unwrap()
+        .open()
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO history_nodes
+               (id, artwork_id, created_on_branch_id, title, note, commit_kind, created_ms,
+                logical_size, chunk_file_size, sha256, chunk_count, snapshot_path)
+             VALUES ('history', ?1, ?2, 'root', '', 'manual', 0, 1, 1, ?3, 1,
+                     'artworks/root.snapshot')",
+            rusqlite::params![artwork.artwork_id, artwork.branch_id, sha256],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO final_artifacts
+               (id, branch_id, history_id, source_path, source_sha256, media_type,
+                byte_size, created_ms)
+             VALUES ('artifact', ?1, 'history', ?2, ?3, 'image/jpeg', ?4, 0)",
+            rusqlite::params![artwork.branch_id, artifact_path, sha256, bytes.len() as i64],
+        )
+        .unwrap();
+
+    SplitPublication {
+        artwork_id: artwork.artwork_id,
+        branch_id: artwork.branch_id,
+        artifact_path,
+    }
+}

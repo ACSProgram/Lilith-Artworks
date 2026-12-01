@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::super::stroke;
-use super::boards::require_active_board;
+use super::boards::{require_active_board, ArtworkScope};
 use super::paths::{board_directory, is_item_dds_file};
 use super::{
     EditablePinBoardItem, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP, ITEM_KIND_STROKE,
@@ -160,7 +160,8 @@ pub(crate) fn open_board_context(
     root: &Path,
     board_id: i64,
 ) -> Result<BoardContext, String> {
-    require_active_board(connection, board_id)?;
+    let scope = ArtworkScope::for_board(connection, root, board_id)?;
+    require_active_board(connection, &scope, board_id)?;
     let row: Option<(String, String, i64, i64, String)> = connection
         .query_row(
             "SELECT artwork_id, name, now_step, max_step, revision

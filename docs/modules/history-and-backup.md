@@ -38,7 +38,7 @@
 `artwork_id`，并在函数内用两者解析句柄——它们同时要读写 `artworks/<id>/` 下的分块文件与作品库，
 产物路径比句柄更常用。跨作品查询（调度候选、整库扫描的作品枚举）一律以仓库根为入口。作品级
 Tauri 命令（节点格式/缩略图、恢复、精简、检查点、重新校验）与请求 DTO 显式携带 `artworkId`，
-不再由节点或分支 ID 反查作品。批 6 起 `ArtworkHandle::open_data` 先读根库 schema 版本：v7
+不再由节点或分支 ID 反查作品。`ArtworkHandle::open_data` 先读根库 schema 版本：v7
 打开作品库，v6 及更早仍打开根库。跨作品只读流程（调度候选、待校验节点、空间统计、备份校验）
 在 v7 从根库作品清单枚举，再逐个打开作品库；作品库不可用时该作品单独跳过或指名失败，不拖垮
 其它作品。alpha.1 仍是全仓单写者。
@@ -132,7 +132,10 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 - GUI 新建仓库直接建 v7（`library::initialize_v7`）；`SCHEMA_VERSION = 6` 现在是无头入口与迁移夹具使用的旧版单库格式，`initialize` 仍以 v6 落库，`v1 → v2 → v3 → v4 → v5 → v6` 迁移链保持冻结，只在升级暂存区把 v1–v5 迁到 v6 再拆库。
 - **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量格式/版本检查接受 v6 与 v7，其它版本按不匹配处理并清除校验缓存。
-- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；批 3 已实现拆库迁移底座（只读探测、v1–v5 在线备份工作副本、v6 → v7 逐作品搬运与投影初建），历史表随作品搬入作品库并按源数据初建 `branch_index`；批 4 的升级执行器与批 5 的开始界面已把运行期切到 v7——句柄在 v7 根库上打开作品库，v6 及更早经开始界面显式升级后进入。升级协议与批次见
+- **0.4 现状**：仓库格式是 schema v7，历史表在每作品一库。作品级仓储入口收 `ArtworkHandle`，
+  作品级命令显式携带作品 ID；历史表随作品搬入作品库并按源数据初建 `branch_index`；升级执行器
+  与开始界面已把运行期切到 v7——句柄在 v7 根库上打开作品库，v6 及更早经开始界面显式升级后
+  进入。升级协议与批次见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `v4 → v5` 是 0.3 的第一次表重建：画板改为 `pin_board_items` + `pin_board_bitmaps` / `pin_board_texts` 多态结构，旧 `pin_board_images` 与 `image_id` 历史原位迁移；`history_nodes` 追加 `thumbnail`、`thumbnail_version`、`verified_ms`、`verify_error`；删除 `branches` 上 0.2 遗留的 `verified_history_id` / `verified_ms` / `verify_error`；建立 snapshot/delta/认证路径索引与 `repository_backup_runs`。
 - `v5 → v6` 是第二次，一次完成两组互不相关的改动：素材板加入笔迹条目（重建 `pin_board_items` 放开 `kind IN (0,1,2)`、重建 `pin_board_history` 放开 `layer BETWEEN 0 AND 3`，新建 `pin_board_strokes`，见 `docs/modules/pin-board.md`）；`branches` 追加 `last_check_elapsed_ms` / `last_check_mode`（`quick` / `full` / `fallback`）/ `quick_hit_count` 三列，旧行不必回填（两列取 NULL、计数取默认 0）。四张画板表必须一起重建：它们的外键指向 `pin_board_items`，只重建父表会留下指向已删除表的悬空引用。素材板结构口径见 `docs/modules/pin-board.md` 的「存储布局」。
@@ -230,9 +233,9 @@ History 公开只读的 `next_backup_disable_notice_target` 查询，按分支�
 
 「删除分支」与「删除节点与后续历史」同为不可逆操作，两者的确认弹窗只有一道，其最终动作都由共享滑动确认控件承担；需要两道确认的只有上面精简里含重要节点的那种情况。
 
-「重置作品历史」是作品级的不可逆操作，把整个作品回到刚创建时的样子：所有分支、所有历史节点与其仓库文件全部清除，只重建一条标题为「主分支」、不设置工作文件的空分支。作品名、作品树位置、描述与素材板都留在原处——`pin_board_*` 与画板 DDS 挂在 `artwork_id` 上，与历史表无关，因此素材板不受影响，用户的原始工作文件也不在仓库里、不会被删。**任一分支存在最终成品或认证记录时整体拒绝**：`enter_branch_publication` 在用户选完成品的那一刻就写入 `final_artifacts`，所以「进入发布但还没签名」也算已发布，必须先到发布页「取消发布并删除本地数据」。事务内先删 `history_nodes`（级联带走边），再删 `branches`——顺序不可换，`history_nodes.created_on_branch_id` 是 `ON DELETE RESTRICT`——随后插入新的空分支并同步 bump `artworks` 与 `library_nodes` 的 `updated_ms`；文件候选在删除前收集、删除后按引用清单复查并入队（原因 `artwork_history_reset`），提交成功后单遍重放，清理失败只留队列可重试。旧分支的标题、发布配置与调度状态都不保留；重建的空分支按当前全局默认检查方式写入快速检查开关，其余备份状态回到初始值。快速检查在 `head_history_id` 为空时本来就退回全量，所以重新挂上工作文件后第一次备份会正常建立新基线。入口收在历史页头「更多历史操作」二级菜单里，没有任何可重置内容（没有节点、只有一条分支且没有工作文件）时菜单不出现；与「删除节点」一致走两道确认：先普通确认说清将丢失的数量与后果，再滑动确认（点开条目 → 继续 → 拖动到底）才真正执行，页头不直接摆红色按钮。
+「重置作品历史」是作品级的不可逆操作，把整个作品回到刚创建时的样子：所有分支、所有历史节点与其仓库文件全部清除，只重建一条标题为「主分支」、不设置工作文件的空分支。作品名、作品树位置、描述与素材板都留在原处——`pin_board_*` 与画板 DDS 挂在 `artwork_id` 上，与历史表无关，因此素材板不受影响，用户的原始工作文件也不在仓库里、不会被删。**任一分支存在最终成品或认证记录时整体拒绝**：`enter_branch_publication` 在用户选完成品的那一刻就写入 `final_artifacts`，所以「进入发布但还没签名」也算已发布，必须先到发布页「取消发布并删除本地数据」。事务内先删 `history_nodes`（级联带走边），再删 `branches`——顺序不可换，`history_nodes.created_on_branch_id` 是 `ON DELETE RESTRICT`——随后插入新的空分支；`artworks` 与 `library_nodes` 的 `updated_ms` 属于根库，v7 作品库里没有这两张表，因此在作品库事务之前单独推进（见下一段）；文件候选在删除前收集、删除后按引用清单复查并入队（原因 `artwork_history_reset`），提交成功后单遍重放，清理失败只留队列可重试。旧分支的标题、发布配置与调度状态都不保留；重建的空分支按当前全局默认检查方式写入快速检查开关，其余备份状态回到初始值。快速检查在 `head_history_id` 为空时本来就退回全量，所以重新挂上工作文件后第一次备份会正常建立新基线。入口收在历史页头「更多历史操作」二级菜单里，没有任何可重置内容（没有节点、只有一条分支且没有工作文件）时菜单不出现；与「删除节点」一致走两道确认：先普通确认说清将丢失的数量与后果，再滑动确认（点开条目 → 继续 → 拖动到底）才真正执行，页头不直接摆红色按钮。
 
-**跨领域事务登记（重置作品历史）**：`reset_artwork_history` 在一个事务内改写 `history_nodes`（级联 `history_edges`）、`branches`（全删后插入一条空分支）、`artworks` 与 `library_nodes` 的 `updated_ms`、以及 `pending_file_cleanup`（在删除之后按引用清单入队）。这些写入必须同事务：`history_nodes.created_on_branch_id` 是 `ON DELETE RESTRICT`，顺序只能是先删历史节点再删分支；中途失败时作品不能出现「历史已清空但没有分支」或「旧分支还在但文件已入队」的状态。回归由 `artwork_reset_rolls_back_when_the_cross_domain_timestamp_update_fails` 锁定：在更新作品树时间戳时注入失败，断言原分支与历史节点仍在、清理队列为空。永久删除 Artwork 的反向跨域事务（Library 侧同时改写历史与认证表）登记在 `docs/modules/library.md` 的「回收站」。
+**跨领域写登记（重置作品历史）**：`reset_artwork_history` 的作品库部分在一个事务内改写 `history_nodes`（级联 `history_edges`）、`branches`（全删后插入一条空分支）与 `pending_file_cleanup`（在删除之后按引用清单入队）。这些写入必须同事务：`history_nodes.created_on_branch_id` 是 `ON DELETE RESTRICT`，顺序只能是先删历史节点再删分支；中途失败时作品不能出现「历史已清空但没有分支」或「旧分支还在但文件已入队」的状态。`artworks` / `library_nodes` 的 `updated_ms` 是根库列，v7 作品库里没有这两张表，不能进这笔事务：它在预检通过后、作品库事务开始前单独推进，写失败按原语义中止整次重置（一条历史都不删），避免出现「历史已重置、时间还是旧的」。预检（已发布、已有认证记录、作品在回收站）在事务外只读完成，也是为了让 v6 单库不至于「读快照升级为写」撞 WAL。回归由 `artwork_reset_aborts_when_the_root_timestamp_update_fails`（时间戳写入失败 → 原分支与历史节点仍在、清理队列为空）与 `artwork_reset_rolls_back_artwork_tables_when_enqueue_fails`（入队失败 → 节点、分支与新分支一起回滚）锁定。永久删除 Artwork 的反向跨域事务（Library 侧同时改写历史与认证表）登记在 `docs/modules/library.md` 的「回收站」。
 
 检查点的建立与取消都需要二次确认并占用统一备份运行锁。建立时逐层报告回溯进度；取消普通检查点时，节点恢复使用唯一子节点到该节点的反向 delta——提交路径不再为检查点父节点预写它，所以这里按需重建（旧仓库已有增量时直接沿用），重建成功后把边换成真实路径、清掉 `snapshot_path`，并把 UI 的当前存储路径/大小统计切回该 delta；被释放的 snapshot 与换边后不再被引用的旧增量都在同一事务内复查引用后入队 `pending_file_cleanup`（原因 `history_checkpoint_release` / `history_checkpoint_delta_replaced`），由提交成功后单遍重放删除。分支 head、分支起点、分叉点和已进入发布状态的节点是强制检查点，不能取消。
 

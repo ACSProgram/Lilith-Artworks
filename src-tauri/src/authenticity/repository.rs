@@ -32,9 +32,10 @@ pub(crate) fn get_publication(
     model_info: (String, Option<String>, Option<String>),
 ) -> Result<BranchPublication, String> {
     let connection = handle.open_data()?;
+    let artwork_title = artwork_title(handle)?;
     let artifact = super::publication_repository::find_artifact(handle, branch_id)?;
-    let config = load_config(&connection, branch_id)?;
-    let records = records_for_branch(&connection, branch_id)?;
+    let config = load_config(&connection, branch_id, &artwork_title)?;
+    let records = records_for_branch(&connection, &artwork_title, branch_id)?;
     Ok(BranchPublication {
         branch_id: branch_id.to_owned(),
         artifact,
@@ -47,7 +48,22 @@ pub(crate) fn get_publication(
     })
 }
 
-fn load_config(connection: &Connection, branch_id: &str) -> Result<CertificationConfig, String> {
+/// 作品标题是根库事实：v7 作品库里没有 `library_nodes`，认证表也不能 JOIN 它。
+///
+/// 作品已永久删除时记录也已级联，标题退化为空串只影响展示。
+fn artwork_title(handle: &ArtworkHandle) -> Result<String, String> {
+    Ok(
+        crate::library::artwork_facts(handle.repository_root(), handle.artwork_id())?
+            .map(|facts| facts.title)
+            .unwrap_or_default(),
+    )
+}
+
+fn load_config(
+    connection: &Connection,
+    branch_id: &str,
+    artwork_title: &str,
+) -> Result<CertificationConfig, String> {
     let stored = connection
         .query_row(
             "SELECT branch_id, title, creator, rights_statement, authentication_content,
@@ -87,21 +103,27 @@ fn load_config(connection: &Connection, branch_id: &str) -> Result<Certification
                 .map_err(|error| format!("认证区域配置无效：{error}"))?;
             Ok(config)
         }
-        None => default_config(connection, branch_id),
+        None => default_config(connection, branch_id, artwork_title),
     }
 }
 
-fn default_config(connection: &Connection, branch_id: &str) -> Result<CertificationConfig, String> {
-    let title: String = connection
+/// 首次进入发布页时的默认配置：只把作品标题填进去。
+fn default_config(
+    connection: &Connection,
+    branch_id: &str,
+    artwork_title: &str,
+) -> Result<CertificationConfig, String> {
+    let exists: bool = connection
         .query_row(
-            "SELECT artwork.title FROM branches b
-             JOIN library_nodes artwork ON artwork.id = b.artwork_id WHERE b.id = ?1",
+            "SELECT EXISTS(SELECT 1 FROM branches WHERE id = ?1)",
             [branch_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(storage::database_error)?
-        .ok_or("找不到分支")?;
+        .map_err(storage::database_error)?;
+    if !exists {
+        return Err("找不到分支".into());
+    }
+    let title = artwork_title.to_owned();
     Ok(CertificationConfig {
         branch_id: branch_id.to_owned(),
         title,
@@ -125,6 +147,8 @@ pub(crate) fn insert_record(
     record: &NewCertificationRecord<'_>,
     cleanup_ids: &[String],
 ) -> Result<CertificationRecord, String> {
+    // 根库事实在事务外取：v6 单库时根库就是当前文件，写事务里再开读连接会撞 WAL 快照。
+    let artwork_title = artwork_title(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     save_config(&transaction, record.config, record.created_ms)?;
@@ -161,8 +185,9 @@ pub(crate) fn insert_record(
         )
         .map_err(storage::database_error)?;
     cleanup::complete(&transaction, cleanup_ids)?;
-    let inserted = query_records(
+    let inserted = query_artwork_records(
         &transaction,
+        &artwork_title,
         "WHERE record.id = ?1 ORDER BY record.created_ms DESC",
         record.id,
     )?
@@ -341,15 +366,49 @@ pub(crate) fn remove_record(
 
 fn records_for_branch(
     connection: &Connection,
+    artwork_title: &str,
     branch_id: &str,
 ) -> Result<Vec<CertificationRecord>, String> {
-    query_records(
+    query_artwork_records(
         connection,
+        artwork_title,
         "WHERE record.branch_id = ?1 ORDER BY record.created_ms DESC",
         branch_id,
     )
 }
 
+/// 作品库内的记录查询：作品标题由调用方从根库取好再传入。
+///
+/// v7 起认证记录在 `artworks/<id>/artwork.sqlite3`，那里没有 `library_nodes`，
+/// 不能在作品库连接上 JOIN 根表。
+fn query_artwork_records(
+    connection: &Connection,
+    artwork_title: &str,
+    clause: &str,
+    value: &str,
+) -> Result<Vec<CertificationRecord>, String> {
+    let sql = format!(
+        "SELECT record.id, b.artwork_id, ?2, record.branch_id, b.title,
+                record.history_id, record.watermark_id,
+                record.trustmark_enabled, record.output_path,
+                record.output_sha256, record.output_bytes, record.title, record.creator, record.rights_statement,
+                record.authentication_content, record.regions_json,
+                record.c2pa_manifest_label, record.c2pa_manifest_json,
+                record.validation_state, record.created_ms
+         FROM certification_records record
+         JOIN branches b ON b.id = record.branch_id
+         {clause}"
+    );
+    let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
+    let records = statement
+        .query_map(params![value, artwork_title], certification_record_from_row)
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(records)
+}
+
+/// 根库单库口径的记录查询：只用于 v6 仓库上的识别搜索与解码（见计划批 8）。
 fn query_records(
     connection: &Connection,
     clause: &str,
@@ -418,7 +477,9 @@ mod tests {
     use sha2::Digest;
 
     use super::*;
-    use crate::authenticity::test_support::initialize_record_fixture;
+    use crate::authenticity::test_support::{
+        initialize_record_fixture, initialize_split_publication,
+    };
 
     #[test]
     fn invalid_regions_json_is_not_silently_replaced() {
@@ -502,5 +563,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pending, 0);
+    }
+
+    /// 首次进入发布页的默认配置要填作品标题；标题在根库，v7 作品库里没有
+    /// `library_nodes`，不能在作品库连接上 JOIN。
+    #[test]
+    fn default_config_uses_root_artwork_title_on_split_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        let handle = ArtworkHandle::new(&root, &publication.artwork_id).unwrap();
+
+        let loaded = get_publication(
+            &handle,
+            &publication.branch_id,
+            false,
+            (String::new(), None, None),
+        )
+        .unwrap();
+
+        assert_eq!(loaded.config.title, "拆库作品");
+        assert_eq!(loaded.config.branch_id, publication.branch_id);
+        assert_eq!(loaded.config.signing_algorithm, "es256");
     }
 }

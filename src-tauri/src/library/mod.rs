@@ -75,6 +75,69 @@ fn query_artwork_ids(root: &std::path::Path, active_only: bool) -> Result<Vec<St
     Ok(ids)
 }
 
+/// 作品在根库中的展示事实：标题与是否在回收站。
+///
+/// v7 起作品级连接指向 `artworks/<id>/artwork.sqlite3`，其中没有 `artworks` /
+/// `library_nodes`；作品标题与回收站状态只能从根库读。v6 单库时根库即作品库，
+/// 读法相同，因此不按版本分支。作品不在 `artworks`（或节点不是作品）时返回 `None`。
+pub(crate) struct ArtworkFacts {
+    pub(crate) title: String,
+    pub(crate) trashed: bool,
+}
+
+pub(crate) fn artwork_facts(
+    root: &std::path::Path,
+    artwork_id: &str,
+) -> Result<Option<ArtworkFacts>, String> {
+    use rusqlite::OptionalExtension;
+    crate::storage::open_repository(root)?
+        .query_row(
+            "SELECT n.title, n.trashed_ms FROM artworks a
+             JOIN library_nodes n ON n.id = a.id
+             WHERE a.id = ?1 AND n.kind = 'artwork'",
+            [artwork_id],
+            |row| {
+                let trashed_ms: Option<i64> = row.get(1)?;
+                Ok(ArtworkFacts {
+                    title: row.get(0)?,
+                    trashed: trashed_ms.is_some(),
+                })
+            },
+        )
+        .optional()
+        .map_err(crate::storage::database_error)
+}
+
+/// 把作品的「最后更新」时间推到根库。
+///
+/// 作品树排序与「最近更新」用 `artworks.updated_ms` / `library_nodes.updated_ms`，
+/// 两列属于根库；v7 作品库里没有这两张表，作品库事务里写不了，所以跨库调用方单独调用。
+/// 它自己是一笔独立事务：调用方要在作品库写事务之前调用并传播错误，写失败时整次业务
+/// 都还没开始，不会留下「业务已写、时间没动」的半完成状态。
+pub(crate) fn touch_artwork_updated_ms(
+    root: &std::path::Path,
+    artwork_id: &str,
+    updated_ms: i64,
+) -> Result<(), String> {
+    let mut connection = crate::storage::open_repository(root)?;
+    let transaction = connection
+        .transaction()
+        .map_err(crate::storage::database_error)?;
+    transaction
+        .execute(
+            "UPDATE artworks SET updated_ms = ?2 WHERE id = ?1",
+            rusqlite::params![artwork_id, updated_ms],
+        )
+        .map_err(crate::storage::database_error)?;
+    transaction
+        .execute(
+            "UPDATE library_nodes SET updated_ms = ?2 WHERE id = ?1",
+            rusqlite::params![artwork_id, updated_ms],
+        )
+        .map_err(crate::storage::database_error)?;
+    transaction.commit().map_err(crate::storage::database_error)
+}
+
 use crate::{app::command_runtime::OperationDomain, app::usecases, app::OperationCoordinator};
 
 #[tauri::command]

@@ -38,7 +38,8 @@
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
 - [0.4 仓库拆分、显式升级与并发调度计划](planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md)：
   当前实施依据，含 v7 每作品一库、显式升级与回退、按作品并行与识别独立化的批次和验收清单；
-  实施前各模块文档仍描述 0.3 的单库行为。
+  已落地的部分（v7 双库、显式升级、跨作品多库与开始界面）已并入模块文档，剩余批次仍以计划为
+  依据。
 - [日志与诊断规范](guides/logging.md)：日志分档、新增日志的取舍与格式约定。
 - [0.2 基线对比报告](planning/archive/records/2026-10-18-0.3-baseline.md)：0.2 → 0.3.0-beta.1
   的同机实测对照，覆盖锁等待、任务耗时、取消延迟、深链恢复、调度扫描、清理查询与灾备 I/O；

@@ -305,7 +305,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "图层板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "图层板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (_, stroke_ids) = create_stroke(
             &mut connection,
@@ -423,7 +423,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "图层板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "图层板").unwrap();
         let bitmap_id = insert_live_bitmap(
             &connection,
             board.board_id,
@@ -481,7 +481,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "结算板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "结算板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, item_ids) = create_stroke(
             &mut connection,
@@ -540,7 +540,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "结算板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "结算板").unwrap();
         let dds_path = insert_deleted_state_image(&connection, board.board_id, &root, &artwork_id);
         let revision = board_revision(&connection, board.board_id);
 
@@ -585,7 +585,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "回滚板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "回滚板").unwrap();
         let dds_path = insert_deleted_state_image(&connection, board.board_id, &root, &artwork_id);
         let revision = board_revision(&connection, board.board_id);
 
@@ -619,7 +619,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "重试板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "重试板").unwrap();
         let dds_path = insert_deleted_state_image(&connection, board.board_id, &root, &artwork_id);
         let revision = board_revision(&connection, board.board_id);
 
@@ -721,7 +721,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "文字板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "文字板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, text_ids) = create_text(
             &mut connection,
@@ -797,7 +797,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "合并板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "合并板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, text_ids) = create_text(
             &mut connection,
@@ -844,7 +844,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "位图板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "位图板").unwrap();
         let bitmap_id = insert_live_bitmap(
             &connection,
             board.board_id,
@@ -889,7 +889,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "校验板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "校验板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, text_ids) = create_text(
             &mut connection,
@@ -940,7 +940,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "同值板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "同值板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, text_ids) = create_text(
             &mut connection,
@@ -985,7 +985,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "冲突板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "冲突板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (view, text_ids) = create_text(
             &mut connection,

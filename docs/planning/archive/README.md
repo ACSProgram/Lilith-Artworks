@@ -75,6 +75,7 @@
 | [2026-10-21-test-audit.md](reviews/2026-10-21-test-audit.md) | 13 组压力测试与单元测试的审计：建议退役的组、失效的严格门与新增建议。 |
 | [2026-10-22-0.4-artwork-database-improvement-recommendations.md](reviews/2026-10-22-0.4-artwork-database-improvement-recommendations.md) | 0.4 拆库计划的第一轮架构审阅意见，采纳结论并入草案 §0.1。 |
 | [2026-11-03-architecture-review-remediation-review.md](reviews/2026-11-03-architecture-review-remediation-review.md) | 对整改计划的复核意见；采纳与部分采纳的结论见该计划第 2 节。 |
+| [2026-12-01-0.4-alpha1-acceptance.md](reviews/2026-12-01-0.4-alpha1-acceptance.md) | 0.4.0-alpha.1 的验收核查：自动检查结果、已核实实现、五处 v7 跨库缺陷、§11 验收用例缺口与文档同步项；结论为未通过、未切版本。 |
 
 ## records
 

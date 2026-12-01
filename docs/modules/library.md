@@ -35,21 +35,21 @@
 
 ## 仓库打开与初始化
 
-- 仓库位置与新建/升级统一走开始界面（批 5）。设置页只读展示当前路径，并提供「更换仓库…」入口：关闭设置后打开开始界面，由它探测候选目录、新建 v7 仓库或显示升级说明。GUI 不再经由设置保存静默初始化或迁移旧库。
+- 仓库位置与新建/升级统一走开始界面。设置页只读展示当前路径，并提供「更换仓库…」入口：关闭设置后打开开始界面，由它探测候选目录、新建 v7 仓库或显示升级说明。GUI 不再经由设置保存静默初始化或迁移旧库。
 - 开始界面用只读探测确定候选目录状态：`missing`、`not_directory`、`empty_directory`、`repository`（含可迁移的旧文件名数据库）与 `non_repository_directory`；已有数据库时再读 `repository_meta.schema_version` 区分旧版本、当前版本与过新版本。探测不创建目录、不改名备用库，也不执行迁移。
 - 新建仓库由 `create_startup_repository` 调 `library::initialize_v7`：只接受空目录或不存在的目录，直接建 v7 根库与 `artworks/`、`temp/`，并把路径写入设置。`initialize`（v6 建库与迁移链）仍供无头入口与迁移夹具使用，不再是 GUI 的新建路径。
 - `save_app_settings(settings, allow_create)` 仍是设置页保存的入口，但 GUI 不再通过它更换仓库；`allow_create` 的建库分支保留给无头入口与测试。保存路径在取跨进程 owner lock 之前先跑只读预检（`check_repository_target`），被拒绝的保存不会在用户选中的目录里留下锁库等运行时文件。
-- 已配置路径的状态查询、Library/历史/认证命令、清理重试和后台调度都通过应用状态的统一仓库就绪入口，只打开现有数据库，不具备隐式创建能力。就绪入口接受 v7 根库（只校验根库完整性、版本与投影重放，作品库按需打开），v6 及更早仍走既有迁移链；GUI 在进入主界面前已由开始界面保证版本是 v7。
+- 已配置路径的状态查询、Library/历史/认证命令、清理重试和后台调度都通过应用状态的统一仓库就绪入口，只打开现有数据库，不具备隐式创建能力。就绪入口接受 v7 根库（只校验根库完整性、版本与投影重放，作品库按需打开）；v6 及更早的迁移链只保留给无头入口与迁移夹具，GUI 在进入主界面前已由开始界面保证版本是 v7。
 - 如果已配置目录不存在、被外部清空或缺少 `lilith-artworks.sqlite3`，仓库状态返回不可用并保留目录原状；用户需要重新选择新仓库，或先把数据库从备份恢复到原目录。
 - 共享 `storage::open` 使用不带 `CREATE` 的 SQLite `READ_WRITE` 打开标志；缺少数据库时直接失败，不生成无 schema 的占位文件。显式初始化负责新 schema 和受控目录创建。
 - `AppState` 按当前仓库路径缓存完整校验状态。首次访问、启动状态读取和设置保存执行 `integrity_check(1)`、`foreign_key_check`、format/version、实体 UUID、受控相对路径、分支工作文件路径和持久化 SHA-256 格式校验，并记录校验耗时；同一路径的后续命令只检查标准数据库仍存在且 format/schema version 仍为当前值。v7 仓库的完整校验只覆盖根库（`validate_v7_root`），作品库在选中作品时打开并校验，单个作品库损坏不会让整个仓库不可用。轻量检查失败会立即清除缓存，下一次访问必须重新完成完整校验。
 - 仓库命令分三级进入：读命令（树、搜索、回收站列表、历史、设置快照）共享仓库租约并运行在后台线程，长备份、恢复或精简期间仍然可用；同进程的写命令先在写入闸门里按优先级排队（Shutdown > Foreground > Interactive > Background，等待有上限且可取消；后台优先级只 try、拿不到即让位），再取得跨进程仓库 owner lock，之后额外持有仓库操作锁互相串行。同进程的第二个写者因此在闸门里等待，不再互相返回 `repository_busy`；跨进程边界不变——另一个进程持 owner lock 时仍立即以 `repository_busy` 拒绝（文案「仓库正在被另一个进程写入；不支持同一仓库的多进程写入」）。进程内排队超时或与本进程写者竞争失败同样返回 `repository_busy`（可重试），但文案为「仓库正在写入，请稍后重试」。只有切换仓库的流程独占仓库租约，等待全部在途命令结束后再替换路径（GUI 由开始界面的采用/新建命令承担，不再经由设置保存）。切换后 `AppShell` 以 ready 仓库路径作为 Library/Artwork 工作区身份，并在开始界面确认后等仓库状态刷新到同一次探测才挂载，因此仓库 A 与克隆仓库 B 即使包含相同 UUID，旧请求和选择也不会复用到 B。
 - 发现旧名称的备用 `.sqlite3` 时，先执行 `wal_checkpoint(TRUNCATE)` 合并已提交 WAL、关闭连接并清理旧 sidecar，再改名为标准数据库名；如果仍有进程占用导致 checkpoint busy，则保留原文件并返回错误，不做不完整迁移。
 - 数据库发现与「目录是否非空」判定忽略仓库根目录下的运行时文件：跨进程 owner lock 的锁库 `.lilith-write-lock.sqlite3*` 与 owner 元数据 `.lilith-write-owner.json` 不是作品数据库，也不能让首次初始化被误判为非空目录。
-- `schema/` 目录是仓库格式常量、当前建库 SQL、完整校验、轻量校验和 schema 迁移的唯一所有者（`mod.rs` 常量与建表、`v7.rs` 双库建表与表归属、`validate.rs` 校验、`migrate.rs` 迁移）；Library 业务仓储不再内嵌 schema SQL。GUI 新建仓库直接建 v7（`initialize_v7`）；`initialize` 仍以 v6 落库并供无头/夹具使用，打开旧版本仓库时按 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级。若仓库版本高于当前支持版本（例如旧程序打开新仓库），打开被直接拒绝且不写入任何结构，避免旧代码按旧表形状破坏数据；不提供降级。
-- **v7 双库 DDL（批 1 定稿，批 3 起由拆库迁移使用）**：`schema/v7.rs` 分组保存根库（`repository_meta`、`library_nodes`、`artworks`、`branch_index`、`certification_index`、根清理队列、`repository_backup_runs`）与作品库（`artwork_meta`、`branches`、`history_nodes`、`history_edges`、`final_artifacts`、认证配置与记录、素材板全部表、作品内清理队列、`pending_projection`）的建表 SQL。`TABLE_OWNERSHIP` 登记每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup` 在两库各有一份，按「数据库 + 表名」判定归属。作品库删除了原先指向根库 `artworks(id)` 的外键，身份改由 `artwork_meta` 校验；`pin_board_texts` 的 `bold` / `italic` / `underline` 三列属于 v7 初始形状。根库 `artworks.migration_failed_reason` 为拆库升级的失败标记（空表示已迁移）。根库 `artworks.storage_root` 是外置作品的绝对根（`NULL` 表示库内 `artworks/<id>/`），**v7 先行预留、当前无读写**：alpha.1 发布即冻结 v7 表结构，外置作品若在 0.4 之后才做，届时补列只能走 v7 → v8 迁移。`branch_index` 还保存调度候选需要的 `source_path_key`、`created_ms`、快速检查计数、上次耗时与工作文件大小，以及 `final_artifact_locked`；这些列只服务跨作品热路径，不复制完整分支状态。作品库的 `branches`、`final_artifacts` 与 `certification_records` 触发器在业务写事务内把待投影行写入 `pending_projection`（同一键只留最新一条）。根库清理队列的 `path_kind` 除 `repository_file` / `repository_directory` / `external_file` 外还放开了 `external_directory`（外置作品的整个作品目录）：前两个按仓库根解析、`external_file` 是「用户导出物」语义，都表达不了库外目录，**取值已预留、清理执行尚未接线**，作品库队列仍只接受两种仓库内取值。DDL 在 alpha.1 冻结，alpha.2 不补列。拆库迁移由批 3 完成、批 4 提供升级执行器；批 5 起 GUI 由开始界面显式升级并在提交后按 v7 打开仓库，新建仓库也直接建 v7。
-- **拆库迁移（批 3，由批 4 的升级执行器调用）**：`schema/probe.rs` 是只读探测通道，用普通 `READ_WRITE`（不带 `CREATE`、不用 `immutable=1`）读取源版本与作品清单，允许 SQLite 生成 `-wal` / `-shm` 或做恢复整理，但不迁移、不改内容。`schema/source.rs` 把 v1–v5 旧库用 SQLite 在线备份 API 复制成工作副本，并在副本上跑冻结的 `v1 → v6` 链；v6 直接使用原根库。`schema/split.rs` 从 v6 源库在暂存目录构建 v7 根库与每作品库（`<staging>/lilith-artworks.sqlite3`、`<staging>/artworks/<id>.sqlite3`）：复制作品树、历史、认证、素材板、整仓备份记录与清理队列，直接由源数据初建 `branch_index` / `certification_index`，`pending_projection` 留空；单作品失败时删除半成品库、在根库作品行写入失败原因并继续，根库或投影失败才中止整次迁移。载荷不动，也不写提交授权——暂存收缩、原子替换与回退属于批 4。
-- **升级执行器（批 4）**：`library/upgrade/` 把批 3 的探测、源库准备、拆库与校验编排成一次可恢复的升级，供 headless 的 `upgrade-repository` 与批 5 的开始界面共用。
+- `schema/` 目录是仓库格式常量、当前建库 SQL、完整校验、轻量校验和 schema 迁移的唯一所有者（`mod.rs` 常量与建表、`v7.rs` 双库建表与表归属、`validate.rs` 校验、`migrate.rs` 迁移）；Library 业务仓储不再内嵌 schema SQL。GUI 新建仓库直接建 v7（`initialize_v7`）；`initialize` 仍以 v6 落库并供无头入口与迁移夹具使用，那条路径打开旧版本仓库时按 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级，GUI 与主界面命令都不经过它。若仓库版本高于当前支持版本（例如旧程序打开新仓库），打开被直接拒绝且不写入任何结构，避免旧代码按旧表形状破坏数据；不提供降级。
+- **v7 双库 DDL**：`schema/v7.rs` 分组保存根库（`repository_meta`、`library_nodes`、`artworks`、`branch_index`、`certification_index`、根清理队列、`repository_backup_runs`）与作品库（`artwork_meta`、`branches`、`history_nodes`、`history_edges`、`final_artifacts`、认证配置与记录、素材板全部表、作品内清理队列、`pending_projection`）的建表 SQL。`TABLE_OWNERSHIP` 登记每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup` 在两库各有一份，按「数据库 + 表名」判定归属。作品库删除了原先指向根库 `artworks(id)` 的外键，身份改由 `artwork_meta` 校验；`pin_board_texts` 的 `bold` / `italic` / `underline` 三列属于 v7 初始形状。根库 `artworks.migration_failed_reason` 为拆库升级的失败标记（空表示已迁移）。根库 `artworks.storage_root` 是外置作品的绝对根（`NULL` 表示库内 `artworks/<id>/`），**v7 先行预留、当前无读写**：alpha.1 发布即冻结 v7 表结构，外置作品若在 0.4 之后才做，届时补列只能走 v7 → v8 迁移。`branch_index` 还保存调度候选需要的 `source_path_key`、`created_ms`、快速检查计数、上次耗时与工作文件大小，以及 `final_artifact_locked`；这些列只服务跨作品热路径，不复制完整分支状态。作品库的 `branches`、`final_artifacts` 与 `certification_records` 触发器在业务写事务内把待投影行写入 `pending_projection`（同一键只留最新一条）。根库清理队列的 `path_kind` 除 `repository_file` / `repository_directory` / `external_file` 外还放开了 `external_directory`（外置作品的整个作品目录）：前两个按仓库根解析、`external_file` 是「用户导出物」语义，都表达不了库外目录，**取值已预留、清理执行尚未接线**，作品库队列仍只接受两种仓库内取值。DDL 在 alpha.1 冻结，alpha.2 不补列。拆库迁移由升级执行器调用；GUI 由开始界面显式升级并在提交后按 v7 打开仓库，新建仓库也直接建 v7。
+- **拆库迁移（由升级执行器调用）**：`schema/probe.rs` 是只读探测通道，用普通 `READ_WRITE`（不带 `CREATE`、不用 `immutable=1`）读取源版本与作品清单，允许 SQLite 生成 `-wal` / `-shm` 或做恢复整理，但不迁移、不改内容。`schema/source.rs` 把 v1–v5 旧库用 SQLite 在线备份 API 复制成工作副本，并在副本上跑冻结的 `v1 → v6` 链；v6 直接使用原根库。`schema/split.rs` 从 v6 源库在暂存目录构建 v7 根库与每作品库（`<staging>/lilith-artworks.sqlite3`、`<staging>/artworks/<id>.sqlite3`）：复制作品树、历史、认证、素材板、整仓备份记录与清理队列，直接由源数据初建 `branch_index` / `certification_index`，`pending_projection` 留空；单作品失败时删除半成品库、在根库作品行写入失败原因并继续，根库或投影失败才中止整次迁移。载荷不动，也不写提交授权——暂存收缩、原子替换与回退属于升级执行器。
+- **升级执行器**：`library/upgrade/` 把探测、源库准备、拆库与校验编排成一次可恢复的升级，供 headless 的 `upgrade-repository` 与开始界面共用。
   - **维护租约**：`repository_lock` 在 owner 锁库中维护一条 `maintenance` 记录（pid、角色、批次 ID、心跳）。心跳每 5 秒刷新，超过 30 秒无心跳视为中断，必须显式接管。租约有效期间，`AppState` 的仓库就绪检查、headless 预检与 owner lock 都拒绝打开或写入；它拒绝的是「打开」，不只是「写」。
   - **暂存与状态**：`<仓库>/.upgrade/<uuid>/` 保存新根库、平铺作品库、v1–v5 工作副本、`state.json`、`done.json` 与提交后的 `old-root.sqlite3`。状态文件记录阶段、源根库指纹、载荷指纹、失败作品、提交授权与已移动作品库；**是否已激活只认新根库 `repository_meta.upgrade_batch_id`**，状态文件不单独授权一次可能过期的提交。
   - **指纹**：源根库指纹覆盖主文件与 `-wal` 的大小/修改时间，用来发现暂存后被旧版软件写过的仓库；载荷指纹只统计 `artworks/` 下非 `*.sqlite3*` 文件的数量、总字节与最新 mtime，按作品分组。构建前各记一次，提交前复检；载荷变化直接中止提交，源根库变化则废弃暂存并重建。
@@ -57,17 +57,17 @@
   - **失败与决策**：全部作品成功时自动提交；有作品失败时停在待决策状态，不自动回退、不自动删除。`continue` 会提交带失败标记的新版本并放弃旧版数据，必须显式确认；连新版本都无法构建的致命失败只提供重试/回退。失败作品的目录与载荷仍是受管数据，不进入未引用扫描。
   - **中断恢复**：状态文件记录授权与已移动作品库。重启后根库仍是旧版本时，授权与源指纹成立则重试提交，否则视为提交从未开始并清理残留；根库已替换但缺少 `done.json` 时按 `upgrade_batch_id` 补写标记。启动时只自动删除没有状态文件或停在构建阶段的暂存，等待决策与已完成暂存的旧根库保持原样。
   - **自检与清理**：首次打开 v7 后校验根库与全部作品库、列出作品树并全量重放根库投影；开始界面在 `oldRootKept` 时自动跑自检，通过后由 `confirm_app_shutdown` 调用 `cleanup_committed` 删除完成暂存（旧根库）。headless 默认保留旧根库作为恢复窗口，传 `--cleanup-old-root` 才会在自检通过后立即删除。
-  - **运行期**：批 5 起 GUI 由开始界面路由，提交成功后主界面按 v7 打开；v6 及更早不会从主界面静默迁移。headless 仍按 `library::current_schema_version()`（v6）判断：接受 v6 与 v7 仓库，v1–v5 返回「需要升级」而不是静默迁移；`init-repository` 仍是 v6 建库/迁移入口，`upgrade-repository` 是显式升级入口。无头入口整体迁到 v7 之前，这条 v6 兼容路径保留。
-- **开库按作用域显式区分**：根级仓储只经 `storage::open_repository(root)` 打开根库；作品级入口由 `storage::ArtworkHandle`（仓库根 + 作品 ID）解析出 `artworks/<id>/artwork.sqlite3`，句柄统一连接参数并在打开时校验 `artwork_meta`，身份不一致或缺少记录按损坏处理。批 1 已把全部开库调用点改为显式根作用域；批 2 已让历史、认证与素材板的作品级仓储统一收 `&ArtworkHandle`（`backup` 以 root + 作品 ID 自行解析句柄），作品级命令显式携带作品 ID。批 6 起 `ArtworkHandle::open_data` 先读根库 schema 版本：v7 打开作品库并校验身份，v6 及更早仍打开根库。版本号是唯一判据——不根据 `artwork.sqlite3` 是否存在猜测，升级残留不会让旧仓库误走多库路径。
+  - **运行期**：GUI 由开始界面路由，提交成功后主界面按 v7 打开；v6 及更早不会从主界面静默迁移。headless 仍按 `library::current_schema_version()`（v6）判断：接受 v6 与 v7 仓库，v1–v5 返回「需要升级」而不是静默迁移；`init-repository` 仍是 v6 建库/迁移入口，`upgrade-repository` 是显式升级入口。无头入口整体迁到 v7 之前，这条 v6 兼容路径保留。
+- **开库按作用域显式区分**：根级仓储只经 `storage::open_repository(root)` 打开根库；作品级入口由 `storage::ArtworkHandle`（仓库根 + 作品 ID）解析出 `artworks/<id>/artwork.sqlite3`，句柄统一连接参数并在打开时校验 `artwork_meta`，身份不一致或缺少记录按损坏处理。全部开库调用点都已是显式根作用域；历史、认证与素材板的作品级仓储统一收 `&ArtworkHandle`（`backup` 以 root + 作品 ID 自行解析句柄），作品级命令显式携带作品 ID。`ArtworkHandle::open_data` 先读根库 schema 版本：v7 打开作品库并校验身份，v6 及更早仍打开根库。版本号是唯一判据——不根据 `artwork.sqlite3` 是否存在猜测，升级残留不会让旧仓库误走多库路径。作品标题与回收站状态这类根库事实由 `library::artwork_facts(root, artwork_id)` 统一提供，作品域模块（素材板、认证、重置历史）不再在作品库连接上 JOIN `artworks` / `library_nodes`；根库时间戳写入由 `library::touch_artwork_updated_ms` 统一承担。
 - 打开既有仓库时，`validate_repository_semantics` 除受控相对路径外还校验 `branches.source_path` / `source_path_key`：该字段按设计保存仓库之外的绝对路径，因此走独立的**结构校验**（绝对路径、无设备命名空间、不在仓库目录内），**不检查文件是否存在**（工作文件会被移动或删除，打开仓库必须仍然成功），也不拒绝网络位置（NAS 是合法用法）。挡住的是「打开他人构造或分享的仓库后，路径被写成 `\\.\`、`\\?\` 之类的设备对象或仓库内部文件」——这类值只可能来自手工写入，写入侧早已拒绝。空字符串表示分支尚未选择工作文件，属于合法状态。判定逻辑集中在 `storage::validate_branch_source_path` / `platform::path::path_namespace`，都是纯词法判断，不做 canonicalize。
 - 受控相对路径校验跳过空字符串：`history_edges.delta_path` 在检查点父节点名下按设计登记 `''`（表示该边没有反向增量，取消检查点时重建），兼容列 `history_nodes.delta_path` 同样把 `''` 当作未设置。这类值不是路径，不参与相对路径校验，也不要求文件存在；否则清理过一次检查点增量的仓库会因为自己的合法记账而拒绝打开。`snapshot_path` 没有这种记账语义（读取侧把非 NULL 一律当作可用快照），仍要求非空且合法。
-- **0.4 计划（进行中）**：仓库改为每作品一库（`artworks/<id>/artwork.sqlite3`），打开旧仓库改为开始界面上的显式升级与回退。批 1–6 已完成 v7 双库、作品级命令与句柄、拆库迁移、升级执行器、跨作品多库化与开始界面/启动路由；GUI 主界面自批 5 起按 v7 打开，新建仓库直接建 v7。批次、暂存协议与失败决策见
+- **0.4 现状**：仓库已改为每作品一库（`artworks/<id>/artwork.sqlite3`），打开旧仓库改为开始界面上的显式升级与回退。v7 双库、作品级命令与句柄、拆库迁移、升级执行器、跨作品多库化与开始界面/启动路由都已落地；GUI 主界面按 v7 打开，新建仓库直接建 v7。alpha.1 验收的阻塞项与验收用例缺口见 `docs/planning/todo.md`。协议、暂存与失败决策见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
-## v7 跨作品功能（批 6）
+## v7 跨作品功能
 
-批 6 把作品树、搜索、删除与清理、空间统计、整仓备份与调度候选改为多库口径。批 4 提供
-升级执行器与自检重放，批 5 把开始界面与 v7 启动路由接进日常路径；运行期由
+作品树、搜索、删除与清理、空间统计、整仓备份与调度候选按多库口径执行：根库只保存作品目录、
+跨作品投影与队列，权威数据在各作品库。运行期由
 `AppSettings` 的仓库就绪检查在 v7 根库上打开作品库，v6 及更早由开始界面显式升级后才进入主界面。
 
 - **作品树**：v7 的 `list_tree` 只读根库——`library_nodes` / `artworks` 提供节点与描述，
@@ -100,16 +100,18 @@
   `branch_index`；最近历史写入时间与待校验节点逐个作品库统计并在内存合并。alpha.1 仍是全仓
   单写者，空闲校验的静默门控仍是仓库级；作品级让位与轮转随批 7 的锁作用域一起做。
 
-## 开始界面与启动路由（批 5）
+## 开始界面与启动路由
 
 开始界面是主窗口内的启动路由：设置、仓库状态与应用生命周期仍由 `AppRuntimeProvider`
 装配，`AppShell` 在 `startup.ready` 之前只渲染 `StartupScreen`，不挂载作品库，顶栏也不提供
 设置入口（设置弹窗在关闭状态本就不渲染内容）。
 
 - **探测**：`get_startup_state` 读设置里的仓库地址并只读探测；`probe_startup_path` 探测
-  任意候选目录。状态覆盖无地址、目录不存在、空目录、非仓库、读取失败、旧版本、当前版本、
-  过新版本、另一个进程持写锁（`repositoryBusy`）、维护租约有效/过期（`maintenanceBusy` /
-  `maintenanceStale`）与待处理的升级暂存（`pendingUpgrade`）。探测不写仓库、不迁移；
+  任意候选目录。状态是 `StartupStatus` 的 13 个取值：无地址（`noAddress`）、路径不存在
+  （`missing`）、不是文件夹（`notDirectory`）、空目录（`emptyDirectory`）、非仓库目录
+  （`nonRepositoryDirectory`）、读取失败（`unreadable`）、旧版本（`oldVersion`）、当前版本
+  （`ready`）、过新版本（`tooNew`）、另一个进程持写锁（`repositoryBusy`）、维护租约有效/过期
+  （`maintenanceBusy` / `maintenanceStale`）与待处理的升级暂存（`pendingUpgrade`）。探测不写仓库、不迁移；
   候选目录若正是本进程在用的仓库，则跳过跨进程写锁探测，不把本进程后台写误报成
   「另一个程序」。
 - **新建与采用**：`create_startup_repository` 在空目录建 v7 并写设置；
@@ -161,5 +163,22 @@ restore_library_trash
 permanently_delete_library_trash
 empty_library_trash
 ```
+
+开始界面与仓库入口：
+
+```text
+get_startup_state
+probe_startup_path
+create_startup_repository
+adopt_startup_repository
+run_startup_upgrade
+run_startup_self_check
+clear_stale_startup_maintenance
+create_startup_backup
+quit_application
+```
+
+升级的取消复用 `cancel_backup_operation`（两者共用同一个任务令牌）；headless 的显式升级入口是
+`upgrade-repository`，见 `docs/architecture/overview.md`。
 
 所有写操作在 SQLite 事务内完成。树展开状态按稳定节点 ID 保存到浏览器 `localStorage`；当前选择和搜索文本只属于当前窗口状态。

@@ -83,6 +83,18 @@ entries for the reader; they are not a template every entry has to fill.
   opens v7 repositories after the start screen has upgraded them, and new
   repositories are created directly as v7.
 
+### Fixed
+
+- Pin-board, authenticity, and history-reset paths no longer query root tables
+  through an artwork database connection. On a v7 repository the artwork
+  databases have no `artworks` or `library_nodes`, so board lists and edits,
+  the default certification config, record queries, the publication target, and
+  resetting an artwork's history failed with `no such table`. Artwork title and
+  trashed state now come from a single root-side lookup shared by these modules,
+  and the reset writes the root timestamps before its artwork transaction
+  instead of inside it. Regression tests build a real v7 repository and cover
+  each path.
+
 ## 0.3.0 - 2026-12-01
 
 ### Fixed

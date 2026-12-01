@@ -483,20 +483,16 @@ pub(crate) fn reset_artwork_history(
     backup_quick_enabled: bool,
 ) -> Result<Vec<String>, String> {
     let artwork_id = handle.artwork_id();
-    let mut connection = handle.open_data()?;
-    let transaction = connection.transaction().map_err(storage::database_error)?;
-    let artwork_exists: bool = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM library_nodes
-                            WHERE id = ?1 AND kind = 'artwork' AND trashed_ms IS NULL)",
-            [artwork_id],
-            |row| row.get(0),
-        )
-        .map_err(storage::database_error)?;
-    if !artwork_exists {
+    let root = handle.repository_root();
+    // 作品是否存在、是否在回收站属于根库事实：v7 作品库里没有 `library_nodes`。
+    let facts = crate::library::artwork_facts(root, artwork_id)?;
+    if facts.is_none_or(|facts| facts.trashed) {
         return Err("找不到 Artwork".into());
     }
-    let published: Option<String> = transaction
+    let mut connection = handle.open_data()?;
+    // 预检是只读的，先不进入事务：v7 的时间戳要写根库，若在作品库事务里再写根库，
+    // v6 单库时会出现「读快照升级为写」的 WAL 冲突。
+    let published: Option<String> = connection
         .query_row(
             "SELECT branch.title FROM final_artifacts artifact
              JOIN branches branch ON branch.id = artifact.branch_id
@@ -513,7 +509,7 @@ pub(crate) fn reset_artwork_history(
     }
     // 认证记录经最终成品级联，正常情况下不会单独存在；显式复查是为了让异常数据
     // 得到可读的拒绝，而不是让 `history_nodes` 的 RESTRICT 外键以一个裸错误中止。
-    let recorded: Option<String> = transaction
+    let recorded: Option<String> = connection
         .query_row(
             "SELECT branch.title FROM certification_records record
              JOIN branches branch ON branch.id = record.branch_id
@@ -529,6 +525,13 @@ pub(crate) fn reset_artwork_history(
         ));
     }
 
+    let now = storage::now_ms()?;
+    // 作品与作品树的「最后更新」要跟着动，否则列表顺序与时间仍显示重置之前。
+    // 两列属于根库，v7 作品库里没有这两张表，只能单独写；失败按原语义中止本次
+    // 重置（历史一条不删），而不是留下「历史已重置、时间还是旧的」的半完成状态。
+    crate::library::touch_artwork_updated_ms(root, artwork_id, now)?;
+
+    let transaction = connection.transaction().map_err(storage::database_error)?;
     let mut paths = HashSet::new();
     let mut statement = transaction
         .prepare(
@@ -564,7 +567,6 @@ pub(crate) fn reset_artwork_history(
         .execute("DELETE FROM branches WHERE artwork_id = ?1", [artwork_id])
         .map_err(storage::database_error)?;
     let branch_id = storage::new_id();
-    let now = storage::now_ms()?;
     transaction
         .execute(
             "INSERT INTO branches
@@ -578,19 +580,6 @@ pub(crate) fn reset_artwork_history(
                 i64::from(backup_quick_enabled),
                 now
             ],
-        )
-        .map_err(storage::database_error)?;
-    // 作品与作品树的「最后更新」要跟着动，否则列表顺序与时间仍显示重置之前。
-    transaction
-        .execute(
-            "UPDATE artworks SET updated_ms = ?2 WHERE id = ?1",
-            params![artwork_id, now],
-        )
-        .map_err(storage::database_error)?;
-    transaction
-        .execute(
-            "UPDATE library_nodes SET updated_ms = ?2 WHERE id = ?1",
-            params![artwork_id, now],
         )
         .map_err(storage::database_error)?;
     // 入队必须在删除之后：引用清单以事务内可见的图为准，先入队会把每条路径都
@@ -783,11 +772,10 @@ mod tests {
         assert_eq!(nodes, 1);
     }
 
-    /// 重置同时改写 `history_nodes`、`branches`、`library_nodes`、`artworks` 与
-    /// `pending_file_cleanup`；后续语句失败时整笔事务必须回滚，不能留下
-    /// 「历史已删、分支还在」或「旧分支已删、新分支未建」的半重置状态。
+    /// 根库时间戳先于作品库事务写入：写失败时必须中止整次重置，一条历史都不能删，
+    /// 也不能留下已入队的清理条目。
     #[test]
-    fn artwork_reset_rolls_back_when_the_cross_domain_timestamp_update_fails() {
+    fn artwork_reset_aborts_when_the_root_timestamp_update_fails() {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
         storage::open_repository(&fixture.root)
@@ -829,6 +817,47 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued, 0, "失败的语句之前不得留下已入队的清理条目");
+    }
+
+    /// 作品库侧仍是单事务：最后一步（清理入队）失败时，节点删除、分支删除与新分支
+    /// 必须一起回滚，不能留下「历史已删、分支还在」或「旧分支已删、新分支未建」。
+    #[test]
+    fn artwork_reset_rolls_back_artwork_tables_when_enqueue_fails() {
+        let fixture = HistoryFixture::new();
+        fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
+        storage::open_repository(&fixture.root)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_cleanup_queue
+                 BEFORE INSERT ON pending_file_cleanup
+                 BEGIN SELECT RAISE(ABORT, 'injected enqueue failure'); END;",
+            )
+            .unwrap();
+
+        assert!(reset_artwork_history(&fixture.handle(), false).is_err());
+
+        let connection = storage::open_repository(&fixture.root).unwrap();
+        let counts: (i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM branches WHERE artwork_id = ?1),
+                        (SELECT COUNT(*) FROM history_nodes WHERE artwork_id = ?1)",
+                [&fixture.artwork_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1), "失败的重置必须保留原分支与历史节点");
+        let ids: Vec<String> = connection
+            .prepare("SELECT id FROM branches WHERE artwork_id = ?1")
+            .unwrap()
+            .query_map([&fixture.artwork_id], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            ids,
+            [fixture.main_branch_id.clone()],
+            "新分支必须随事务回滚"
+        );
     }
 
     #[test]

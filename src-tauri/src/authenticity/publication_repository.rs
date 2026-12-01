@@ -141,14 +141,21 @@ pub(crate) fn publication_target(
     branch_id: &str,
 ) -> Result<BranchPublicationTarget, String> {
     let root = handle.repository_root();
+    // 回收站状态是根库事实：v7 作品库里没有 `library_nodes`，不能在发布目标查询里 JOIN。
+    let unavailable = match crate::library::artwork_facts(root, handle.artwork_id())? {
+        Some(facts) => facts.trashed,
+        None => true,
+    };
+    if unavailable {
+        return Err("分支尚未进入发布状态".to_owned());
+    }
     let mut target = handle
         .open_data()?
         .query_row(
             "SELECT f.history_id, f.id, f.source_path, f.source_sha256
              FROM branches b
-             JOIN library_nodes artwork ON artwork.id = b.artwork_id
              JOIN final_artifacts f ON f.branch_id = b.id
-             WHERE b.id = ?1 AND b.artwork_id = ?2 AND artwork.trashed_ms IS NULL",
+             WHERE b.id = ?1 AND b.artwork_id = ?2",
             params![branch_id, handle.artwork_id()],
             |row| {
                 Ok(BranchPublicationTarget {
@@ -284,7 +291,7 @@ mod tests {
     use sha2::Digest;
 
     use super::*;
-    use crate::authenticity::test_support::initialize_publication;
+    use crate::authenticity::test_support::{initialize_publication, initialize_split_publication};
     use crate::digest::ZERO_SHA256;
 
     fn artifact<'a>(source_path: &'a str) -> NewFinalArtifact<'a> {
@@ -497,5 +504,45 @@ mod tests {
             )
             .unwrap();
         assert_eq!(values, (0, 0, 0));
+    }
+
+    /// 发布目标查询只碰作品库表；回收站状态从根库读，不在作品库连接上 JOIN
+    /// `library_nodes`。
+    #[test]
+    fn resolves_publication_target_on_split_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        let handle = ArtworkHandle::new(&root, &publication.artwork_id).unwrap();
+
+        let target = publication_target(&handle, &publication.branch_id).unwrap();
+
+        assert_eq!(target.artifact_id, "artifact");
+        assert_eq!(target.history_id, "history");
+        assert_eq!(
+            target.artifact_path,
+            display_path(&storage::resolve_path(&root, &publication.artifact_path).unwrap())
+        );
+    }
+
+    #[test]
+    fn rejects_publication_target_when_artwork_is_trashed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        storage::open_repository(&root)
+            .unwrap()
+            .execute(
+                "UPDATE library_nodes SET trashed_ms = 1 WHERE id = ?1",
+                [&publication.artwork_id],
+            )
+            .unwrap();
+        let handle = ArtworkHandle::new(&root, &publication.artwork_id).unwrap();
+
+        let error = publication_target(&handle, &publication.branch_id)
+            .err()
+            .expect("回收站中的作品不应有发布目标");
+
+        assert!(error.contains("分支尚未进入发布状态"), "{error}");
     }
 }

@@ -29,7 +29,7 @@ pub(crate) fn list_boards(
     let label = format!("list_pin_boards artwork={artwork_id}");
     context.run_read(&label, |session| {
         let connection = super::artwork_connection(session, artwork_id)?;
-        repository::list_boards(&connection, artwork_id).map_err(CommandError::from)
+        repository::list_boards(&connection, session.root(), artwork_id).map_err(CommandError::from)
     })
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn list_trash(
 ) -> Result<Vec<PinBoardSummary>, CommandError> {
     context.run_read("list_pin_board_trash", |session| {
         let connection = super::artwork_connection(session, artwork_id)?;
-        repository::list_trash(&connection, artwork_id).map_err(CommandError::from)
+        repository::list_trash(&connection, session.root(), artwork_id).map_err(CommandError::from)
     })
 }
 
@@ -50,8 +50,9 @@ pub(crate) fn create_board(
 ) -> Result<Vec<PinBoardSummary>, CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        repository::create_board(&mut connection, artwork_id, name).map_err(CommandError::from)?;
-        repository::list_boards(&connection, artwork_id).map_err(CommandError::from)
+        repository::create_board(&mut connection, session.root(), artwork_id, name)
+            .map_err(CommandError::from)?;
+        repository::list_boards(&connection, session.root(), artwork_id).map_err(CommandError::from)
     })
 }
 
@@ -64,7 +65,7 @@ pub(crate) fn create_board_context(
 ) -> Result<(PinBoardSummary, repository::BoardContext), CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        let summary = repository::create_board(&mut connection, artwork_id, name)
+        let summary = repository::create_board(&mut connection, session.root(), artwork_id, name)
             .map_err(CommandError::from)?;
         let board_id = summary.board_id;
         let board_context = repository::open_board_context(&connection, session.root(), board_id)
@@ -81,7 +82,8 @@ pub(crate) fn rename_board(
 ) -> Result<PinBoardSummary, CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        repository::rename_board(&mut connection, board_id, name).map_err(CommandError::from)
+        repository::rename_board(&mut connection, session.root(), board_id, name)
+            .map_err(CommandError::from)
     })
 }
 
@@ -92,7 +94,8 @@ pub(crate) fn trash_board(
 ) -> Result<(), CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        repository::trash_board(&mut connection, board_id).map_err(CommandError::from)
+        repository::trash_board(&mut connection, session.root(), board_id)
+            .map_err(CommandError::from)
     })
 }
 
@@ -103,7 +106,8 @@ pub(crate) fn restore_board(
 ) -> Result<PinBoardSummary, CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        repository::restore_board(&mut connection, board_id).map_err(CommandError::from)
+        repository::restore_board(&mut connection, session.root(), board_id)
+            .map_err(CommandError::from)
     })
 }
 
@@ -114,7 +118,7 @@ pub(crate) fn reorder_boards(
 ) -> Result<Vec<PinBoardSummary>, CommandError> {
     context.run_repository_write(|session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
-        repository::reorder_boards(&mut connection, artwork_id, board_ids)
+        repository::reorder_boards(&mut connection, session.root(), artwork_id, board_ids)
             .map_err(CommandError::from)
     })
 }
@@ -388,7 +392,7 @@ pub(crate) fn read_strokes(
     let label = format!("read_pin_board_strokes board={board_id}");
     context.run_read(&label, |session| {
         let connection = super::artwork_connection(session, artwork_id)?;
-        repository::read_strokes(&connection, board_id).map_err(CommandError::from)
+        repository::read_strokes(&connection, session.root(), board_id).map_err(CommandError::from)
     })
 }
 

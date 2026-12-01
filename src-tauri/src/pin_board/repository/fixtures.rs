@@ -14,6 +14,47 @@ use super::paths::board_directory;
 use super::{PinBoardClipboardItem, PinBoardView};
 use crate::storage;
 
+/// v7 每作品一库夹具：根库与作品库都由正式建库/建作品路径生成，不手写建表 SQL。
+///
+/// `test_repository` 仍是 v6 单库夹具（根库即作品库），用于验证两种版本都可用；
+/// 拆库回归用这里的 `SplitRepository`。
+pub(super) struct SplitRepository {
+    pub(super) _directory: tempfile::TempDir,
+    pub(super) root: PathBuf,
+    pub(super) artwork_id: String,
+}
+
+impl SplitRepository {
+    pub(super) fn new(artwork_title: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        crate::library::initialize_v7(&root).unwrap();
+        let artwork = crate::library::create_artwork(
+            &root,
+            None,
+            artwork_title,
+            "主分支",
+            Path::new(""),
+            false,
+        )
+        .unwrap();
+        Self {
+            _directory: directory,
+            root,
+            artwork_id: artwork.artwork_id,
+        }
+    }
+
+    pub(super) fn handle(&self) -> storage::ArtworkHandle {
+        storage::ArtworkHandle::new(&self.root, &self.artwork_id).unwrap()
+    }
+
+    /// 作品库连接；拆库后画板数据在这里，根库事实在 `root`。
+    pub(super) fn connection(&self) -> Connection {
+        self.handle().open().unwrap()
+    }
+}
+
 pub(super) fn test_repository() -> (tempfile::TempDir, Connection) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repository");
@@ -21,6 +62,16 @@ pub(super) fn test_repository() -> (tempfile::TempDir, Connection) {
     crate::library::initialize(&root).unwrap();
     let connection = crate::storage::open_repository(&root).unwrap();
     (directory, connection)
+}
+
+/// 夹具仓库根目录：`test_repository` 按路径打开数据库，其父目录即仓库根。
+///
+/// 作品标题与回收站状态是根库事实，画板仓储需要它来解析作品，因此测试要能拿到根。
+pub(super) fn fixture_root(connection: &Connection) -> PathBuf {
+    Path::new(connection.path().expect("夹具连接必须按路径打开"))
+        .parent()
+        .expect("仓库数据库必须有父目录")
+        .to_path_buf()
 }
 
 pub(super) fn create_test_artwork(connection: &Connection) -> String {

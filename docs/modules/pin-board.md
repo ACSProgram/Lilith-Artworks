@@ -15,7 +15,7 @@
 - Tauri 命令与类型：`api.ts`、`types.ts`
 - 文字布局与栅格化（显示纹理与就地编辑共用度量；内容与尺寸上限常量也在这里）：`textLayout.ts`
 - 内置取色器：`PinBoardColorPicker.tsx`
-- Rust 数据持久化：`src-tauri/src/pin_board/repository/`——`boards.rs` 管画板列表、回收站、排序与修订号，`view.rs` 管画板上下文与视图装载，`save.rs` 管保存与结算，`create.rs` 管粘贴/导入/文字/笔迹的新增流程与 `read_strokes`（整板笔迹二进制载荷），`clipboard.rs` 负责把复制记录解析成当前步骤的粘贴源并按外框中心落位，`bitmap_io.rs` 管位图导出与纹理读取，`paths.rs` 管画板目录与 DDS 路径（规范文件名 `is_item_dds_file`、相对路径 `relative_item_dds`）；类型与共享常量在 `mod.rs`，测试夹具在 `fixtures.rs`（只在 `cfg(test)` 编译）
+- Rust 数据持久化：`src-tauri/src/pin_board/repository/`——`boards.rs` 管画板列表、回收站、排序与修订号，`view.rs` 管画板上下文与视图装载，`save.rs` 管保存与结算，`create.rs` 管粘贴/导入/文字/笔迹的新增流程与 `read_strokes`（整板笔迹二进制载荷），`clipboard.rs` 负责把复制记录解析成当前步骤的粘贴源并按外框中心落位，`bitmap_io.rs` 管位图导出与纹理读取，`paths.rs` 管画板目录与 DDS 路径（规范文件名 `is_item_dds_file`、相对路径 `relative_item_dds`）；类型与共享常量在 `mod.rs`，测试夹具在 `fixtures.rs`（v6 单库 `test_repository` 与 v7 每作品一库 `SplitRepository`，只在 `cfg(test)` 编译）
 - 条目与导入上限（`MAX_BOARD_ITEMS`、`MAX_IMPORT_FILES`、`MAX_CLIPBOARD_IMAGE_BYTES`）：`src-tauri/src/pin_board/contracts.rs`
 - DDS/BC7 图像处理与纹理缓存：`src-tauri/src/pin_board/dds/`（`mod.rs` 编解码与校验，`cache.rs` 进程内纹理结果缓存，`file.rs` 原子落盘与失败回滚）
 - 阵列排序（统一高度、阅读序、断行、落位）与导入/粘贴的落位数学：`src-tauri/src/pin_board/arrange.rs`
@@ -97,12 +97,14 @@ SQLite:
                     transform_json(points/uv)
 ```
 
-- **0.4 计划（进行中）**：素材板表已随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
+- **0.4 现状**：素材板表已随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
   `pin_board_texts` 增加粗体/斜体/下划线列；这三个列的字体栏控件尚未接入，字体栏目前只有字号、
-  颜色与对齐。
-  批 2 已让全部作品级素材板命令与仓储入口显式携带作品 ID，并把回收站从跨作品列表改为
-  **按当前作品**列出与清空；批 3 的拆库迁移已搬运素材板全部表，旧文字的三个样式列按 v7
-  默认值 0（常规体）写入；批 5 起运行期按 v7 打开，句柄指向作品库。v7 与迁移细节见
+  颜色与对齐。全部作品级素材板命令与仓储入口显式携带作品 ID，回收站从跨作品列表改为
+  **按当前作品**列出与清空；运行期按 v7 打开，句柄指向作品库，旧文字的三个样式列按 v7
+  默认值 0（常规体）写入。**作品标题与「是否在回收站」是根库事实**：作品库里没有
+  `artworks` / `library_nodes`，画板列表、新建、改名、排序、回收站与 `require_active_board`
+  统一经 `ArtworkScope` 从根库读（v6 单库时根库即作品库，读法相同），不在作品库连接上
+  JOIN 根表。v7 与迁移细节见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `revision` 每次画板内容写库（`save_pin_board`/`finalize_pin_board`）后单调更新，用于保存冲突检测；`reorder_pin_boards` 只调整 `sort_order`，`rename_pin_board` 只更新 `name` 与 `updated_ms`，都不改 `revision`，因此重排或改名不会让已打开画板的下一次保存被误判为冲突；
 - 笔迹是第三种条目（`kind = 2`）：只落数据库，不建纹理、不落实体文件，因此不进入 DDS 引用清单、清理、scrub、孤儿扫描、磁盘空间统计与系统剪贴板复制（系统剪贴板仍只认位图）；**画板内复制/粘贴支持三种条目**（载荷只记来源，见「命令面」）；

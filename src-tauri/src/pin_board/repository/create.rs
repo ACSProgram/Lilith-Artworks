@@ -14,7 +14,7 @@ use super::super::contracts::{MAX_BOARD_ITEMS, MAX_CLIPBOARD_IMAGE_BYTES, MAX_IM
 use super::super::dds;
 use super::super::stroke;
 use super::super::transfer::TRANSFER_CANCELLED;
-use super::boards::{bump_revision, discard_future_history, require_active_board};
+use super::boards::{bump_revision, discard_future_history, require_active_board, ArtworkScope};
 use super::clipboard::{resolve_clipboard_sources, translate_to_placement, ClipboardPayload};
 use super::load_view;
 use super::view::{
@@ -716,8 +716,13 @@ pub(crate) fn create_strokes(
 /// 包含已删除但尚未结算的条目：`load_pin_board` 的 `deleted` 才是可见性的事实
 /// 来源，几何读取保持与视图同集合，前端不必为「删了又撤销」再请求一次。
 /// 每条几何在打包前都按读侧口径校验，损坏记录会明确报错而不是被静默丢弃。
-pub(crate) fn read_strokes(connection: &Connection, board_id: i64) -> Result<Vec<u8>, String> {
-    require_active_board(connection, board_id)?;
+pub(crate) fn read_strokes(
+    connection: &Connection,
+    root: &Path,
+    board_id: i64,
+) -> Result<Vec<u8>, String> {
+    let scope = ArtworkScope::for_board(connection, root, board_id)?;
+    require_active_board(connection, &scope, board_id)?;
     let mut statement = connection
         .prepare(
             "SELECT i.id, s.tool, s.color, s.stroke_width,
@@ -776,7 +781,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "板").unwrap();
         let revision: String = connection
             .query_row(
                 "SELECT revision FROM pin_boards WHERE id = ?1",
@@ -824,7 +829,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "板").unwrap();
         let revision: String = connection
             .query_row(
                 "SELECT revision FROM pin_boards WHERE id = ?1",
@@ -872,7 +877,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "文字板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "文字板").unwrap();
         let revision = board_revision(&connection, board.board_id);
 
         let (view, item_ids) = create_text(
@@ -952,7 +957,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "笔迹板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "笔迹板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let geometry = pen_geometry(3);
 
@@ -1031,7 +1036,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "几何板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "几何板").unwrap();
         let pen = pen_geometry(2);
         let revision = board_revision(&connection, board.board_id);
         create_stroke(
@@ -1066,7 +1071,7 @@ mod tests {
         )
         .unwrap();
 
-        let bytes = read_strokes(&connection, board.board_id).unwrap();
+        let bytes = read_strokes(&connection, &root, board.board_id).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 2);
         let mut offset = 4;
         let mut geometry_lengths = Vec::new();
@@ -1087,8 +1092,8 @@ mod tests {
         assert_eq!(geometry_lengths, vec![pen.len(), 8]);
 
         // 空板返回「0 条」而不是空载荷，前端可以无条件解析。
-        let empty = create_board(&mut connection, &artwork_id, "空板").unwrap();
-        let bytes = read_strokes(&connection, empty.board_id).unwrap();
+        let empty = create_board(&mut connection, &root, &artwork_id, "空板").unwrap();
+        let bytes = read_strokes(&connection, &root, empty.board_id).unwrap();
         assert_eq!(bytes, 0u32.to_le_bytes().to_vec());
     }
 
@@ -1097,7 +1102,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "剪贴板板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "剪贴板板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (_, item_ids) = create_stroke(
             &mut connection,
@@ -1142,7 +1147,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "校验板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "校验板").unwrap();
         let geometry = pen_geometry(2);
         let attempt = |connection: &mut Connection,
                        tool: u8,
@@ -1250,7 +1255,7 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let board = create_board(&mut connection, &artwork_id, "坏几何板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "坏几何板").unwrap();
         let revision = board_revision(&connection, board.board_id);
         let (_, item_ids) = create_stroke(
             &mut connection,
@@ -1267,7 +1272,7 @@ mod tests {
             &revision,
         )
         .unwrap();
-        assert!(read_strokes(&connection, board.board_id).is_ok());
+        assert!(read_strokes(&connection, &root, board.board_id).is_ok());
 
         // 记录被外部改写（版本字节不认识 + 长度对不上）时明确报错，不静默丢条目。
         connection
@@ -1276,7 +1281,7 @@ mod tests {
                 [item_ids[0]],
             )
             .unwrap();
-        let error = read_strokes(&connection, board.board_id).unwrap_err();
+        let error = read_strokes(&connection, &root, board.board_id).unwrap_err();
         assert!(error.contains("几何无效"), "{error}");
         assert!(error.contains(&item_ids[0].to_string()), "{error}");
     }
@@ -1287,8 +1292,8 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let source = create_board(&mut connection, &artwork_id, "源板").unwrap();
-        let target = create_board(&mut connection, &artwork_id, "目标板").unwrap();
+        let source = create_board(&mut connection, &root, &artwork_id, "源板").unwrap();
+        let target = create_board(&mut connection, &root, &artwork_id, "目标板").unwrap();
 
         let bitmap_id = insert_live_bitmap(
             &connection,
@@ -1466,8 +1471,8 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let source = create_board(&mut connection, &artwork_id, "源板").unwrap();
-        let target = create_board(&mut connection, &artwork_id, "目标板").unwrap();
+        let source = create_board(&mut connection, &root, &artwork_id, "源板").unwrap();
+        let target = create_board(&mut connection, &root, &artwork_id, "目标板").unwrap();
         let bitmap_id = insert_live_bitmap(
             &connection,
             source.board_id,
@@ -1493,7 +1498,7 @@ mod tests {
         assert!(error.contains("已被其他窗口"), "{error}");
 
         // 源画板进入回收站：源条目还在，但整块画板不再可读。
-        trash_board(&mut connection, source.board_id).unwrap();
+        trash_board(&mut connection, &root, source.board_id).unwrap();
         let target_revision = board_revision(&connection, target.board_id);
         let error = paste_items(
             &mut connection,
@@ -1513,8 +1518,8 @@ mod tests {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
-        let source = create_board(&mut connection, &artwork_id, "源板").unwrap();
-        let target = create_board(&mut connection, &artwork_id, "目标板").unwrap();
+        let source = create_board(&mut connection, &root, &artwork_id, "源板").unwrap();
+        let target = create_board(&mut connection, &root, &artwork_id, "目标板").unwrap();
         let revision = board_revision(&connection, source.board_id);
         let (_, text_ids) = create_text(
             &mut connection,

@@ -222,7 +222,7 @@ mod tests {
         let root = directory.path().join("repository");
         let artwork_id = create_test_artwork(&connection);
         let mut connection = connection;
-        let board = create_board(&mut connection, &artwork_id, "板").unwrap();
+        let board = create_board(&mut connection, &root, &artwork_id, "板").unwrap();
         let output = directory.path().join("out");
         fs::create_dir(&output).unwrap();
 
