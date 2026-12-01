@@ -309,7 +309,7 @@ fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod migration_tests {
+pub(crate) mod migration_tests {
     use std::path::Path;
 
     use rusqlite::{params, Connection};
@@ -319,7 +319,74 @@ mod migration_tests {
         crate::library::initialize(root).unwrap();
     }
 
-    fn downgrade_to_v1(connection: &Connection) {
+    /// 把当前 v6 结构依次降级到 `version`，供迁移夹具复用。
+    ///
+    /// `v1 → v4` 的差异只在分支表与素材板形状上，因此统一从 `downgrade_to_v1`
+    /// 向上补表补列，保证夹具走的是与真实迁移链一致的旧形状。
+    pub(crate) fn downgrade_to_version(connection: &Connection, version: i64) {
+        match version {
+            6 => {}
+            5 => downgrade_to_v5(connection),
+            4 => {
+                downgrade_to_v1(connection);
+                add_v2_pin_board_tables(connection);
+                add_v3_branch_columns(connection);
+                add_v4_branch_verify_columns(connection);
+            }
+            3 => {
+                downgrade_to_v1(connection);
+                add_v2_pin_board_tables(connection);
+                add_v3_branch_columns(connection);
+            }
+            2 => {
+                downgrade_to_v1(connection);
+                add_v2_pin_board_tables(connection);
+            }
+            1 => downgrade_to_v1(connection),
+            other => panic!("不支持的迁移夹具版本：{other}"),
+        }
+    }
+
+    fn add_v2_pin_board_tables(connection: &Connection) {
+        connection
+            .execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 {PIN_BOARD_TABLES_V2_SQL}
+                 UPDATE repository_meta SET value = '2' WHERE key = 'schema_version';
+                 COMMIT;",
+                PIN_BOARD_TABLES_V2_SQL = super::PIN_BOARD_TABLES_V2_SQL
+            ))
+            .unwrap();
+    }
+
+    fn add_v3_branch_columns(connection: &Connection) {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE branches ADD COLUMN backup_quick_enabled
+                   INTEGER NOT NULL DEFAULT 0 CHECK (backup_quick_enabled IN (0, 1));
+                 ALTER TABLE branches ADD COLUMN last_source_size INTEGER;
+                 ALTER TABLE branches ADD COLUMN last_source_modified_ms INTEGER;
+                 UPDATE repository_meta SET value = '3' WHERE key = 'schema_version';
+                 COMMIT;",
+            )
+            .unwrap();
+    }
+
+    fn add_v4_branch_verify_columns(connection: &Connection) {
+        connection
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE branches ADD COLUMN verified_history_id TEXT;
+                 ALTER TABLE branches ADD COLUMN verified_ms INTEGER;
+                 ALTER TABLE branches ADD COLUMN verify_error TEXT;
+                 UPDATE repository_meta SET value = '4' WHERE key = 'schema_version';
+                 COMMIT;",
+            )
+            .unwrap();
+    }
+
+    pub(crate) fn downgrade_to_v1(connection: &Connection) {
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = OFF;
@@ -435,7 +502,7 @@ mod migration_tests {
 
     /// 把 v6 画板表按 v5 形状重建并保留数据：v5 没有笔迹表，`kind` 只允许 0/1、
     /// `layer` 只允许 0–2，分支表也没有备份检查元数据三列。
-    fn downgrade_to_v5(connection: &Connection) {
+    pub(crate) fn downgrade_to_v5(connection: &Connection) {
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = OFF;

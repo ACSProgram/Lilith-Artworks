@@ -17,6 +17,7 @@ mod path_scope;
 mod pin_board;
 mod platform;
 mod preview;
+mod projection;
 mod repository_lock;
 mod storage;
 mod storage_overview;

@@ -11,6 +11,7 @@ export interface ArtworkSummary {
   branchCount: number;
   backupDisableNoticeCount: number;
   primaryBranch: PrimaryBranch | null;
+  migrationFailedReason: string | null;
 }
 
 export interface LibraryNode {

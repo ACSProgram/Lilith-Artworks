@@ -256,6 +256,12 @@ export function RepositoryStoragePanel({
         </div>
       </div>
 
+      {overview && overview.unavailableArtworks.length > 0 && (
+        <p className="storage-warning">
+          有 {overview.unavailableArtworks.length} 个作品的作品库无法读取，其历史与成品未计入以上数字。
+        </p>
+      )}
+
       <div className="settings-section storage-section">
         <div className="settings-section-title"><ChartPie aria-hidden="true" size={17} /><h3>分类占比</h3></div>
         {total === 0 ? (
@@ -284,6 +290,7 @@ export function RepositoryStoragePanel({
             <span>SQLite / WAL：{formatBytes(scan.otherBreakdown.sqliteBytes)}</span>
             <span>仓库 temp：{formatBytes(scan.otherBreakdown.tempBytes)}</span>
             <span>未识别文件：{formatBytes(scan.otherBreakdown.unrecognizedBytes)}</span>
+            <span>升级残留：{formatBytes(scan.otherBreakdown.upgradeResidueBytes)}</span>
           </div>
         )}
         {scan && scan.missingFiles.length > 0 && (

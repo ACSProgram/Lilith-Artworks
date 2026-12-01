@@ -94,6 +94,63 @@ pub(crate) fn list_pending_verify_nodes(
     root: &Path,
     limit: usize,
 ) -> Result<Vec<VerifyNodeTarget>, String> {
+    if storage::is_split_repository(root)? {
+        let batch = limit.min(i64::MAX as usize) as i64;
+        let mut targets = Vec::new();
+        // 与 v6 同口径：回收站里的作品不参与校验，避免为即将删除的节点读取整个链。
+        for artwork_id in crate::library::active_artwork_ids(root)? {
+            let handle = match ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(error) => {
+                    log::warn!("作品 {artwork_id} 的作品库不可用，跳过待校验节点统计：{error}");
+                    continue;
+                }
+            };
+            let mut statement = connection
+                .prepare(
+                    "SELECT artwork_id, id, created_ms
+                     FROM history_nodes
+                     WHERE verified_ms IS NULL AND verify_error IS NULL
+                     ORDER BY created_ms, id
+                     LIMIT ?1",
+                )
+                .map_err(storage::database_error)?;
+            let rows = statement
+                .query_map([batch], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(storage::database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage::database_error)?;
+            targets.extend(
+                rows.into_iter()
+                    .map(|(artwork_id, history_id, created_ms)| {
+                        (
+                            created_ms,
+                            VerifyNodeTarget {
+                                artwork_id,
+                                history_id,
+                            },
+                        )
+                    }),
+            );
+        }
+        targets.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.history_id.cmp(&right.1.history_id))
+        });
+        targets.truncate(limit);
+        return Ok(targets.into_iter().map(|(_, target)| target).collect());
+    }
     let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
@@ -107,7 +164,6 @@ pub(crate) fn list_pending_verify_nodes(
              LIMIT ?1",
         )
         .map_err(storage::database_error)?;
-    let limit = limit.min(i64::MAX as usize) as i64;
     let targets = statement
         .query_map([limit], |row| {
             Ok(VerifyNodeTarget {
@@ -123,6 +179,29 @@ pub(crate) fn list_pending_verify_nodes(
 
 /// 与 [`list_pending_verify_nodes`] 同一口径的只读计数，供设置页展示。
 pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
+    if storage::is_split_repository(root)? {
+        let mut total = 0usize;
+        for artwork_id in crate::library::active_artwork_ids(root)? {
+            let handle = match ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(_) => continue,
+            };
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM history_nodes
+                     WHERE verified_ms IS NULL AND verify_error IS NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(storage::database_error)?;
+            total = total.saturating_add(usize::try_from(count).unwrap_or(0));
+        }
+        return Ok(total);
+    }
     storage::open_repository(root)?
         .query_row(
             "SELECT COUNT(*)

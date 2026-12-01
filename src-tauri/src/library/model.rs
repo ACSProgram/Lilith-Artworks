@@ -49,6 +49,8 @@ pub(crate) struct ArtworkSummary {
     pub(crate) branch_count: u64,
     pub(crate) backup_disable_notice_count: u64,
     pub(crate) primary_branch: Option<PrimaryBranch>,
+    /// 拆库升级时该作品迁移失败的原因。非空表示作品库不存在，但载荷仍是受管数据。
+    pub(crate) migration_failed_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

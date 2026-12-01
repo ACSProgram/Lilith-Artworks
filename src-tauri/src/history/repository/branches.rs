@@ -199,6 +199,7 @@ pub(crate) fn create_branch(
         )
         .map_err(storage::database_error)?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(id)
 }
 
@@ -304,7 +305,9 @@ pub(crate) fn update_branch(
     if changed == 0 {
         Err("找不到分支".into())
     } else {
-        transaction.commit().map_err(storage::database_error)
+        transaction.commit().map_err(storage::database_error)?;
+        crate::projection::apply_after_write(handle);
+        Ok(())
     }
 }
 

@@ -12,16 +12,26 @@
 目标是 v7（每作品一库）。计划分 `0.4.0-alpha.1`（批 1–6）与 `0.4.0-alpha.2`（批 7–9），
 正文见 `0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
-批 2 已完成：历史、备份、认证与素材板的作品级仓储入口统一改为
-`&storage::ArtworkHandle`，作品级 Tauri 命令与请求 DTO 显式携带作品 ID，前端
-`api.ts` / `types.ts` 与无头入口同步切换；素材板回收站改为按当前作品列出与清空。除这一处有意
-变化外，运行期行为不变，句柄在过渡期仍打开根库，仓库仍是 v6 单库；批次记录见
-`archive/records/2026-12-01-0.4-batch-2-artwork-scope-commands.md`。
+批 1–3 已完成 v7 双库定稿、作品级命令与句柄化、拆库迁移底座；批 6 已完成跨作品多库化
+（投影 outbox、树/搜索、删除与清理、空间统计、整仓备份、调度候选与空闲校验）。批次记录见
+`archive/records/2026-12-01-0.4-batch-1-v7-schema-layout.md`、
+`archive/records/2026-12-01-0.4-batch-2-artwork-scope-commands.md`、
+`archive/records/2026-12-01-0.4-batch-3-split-migration.md` 与
+`archive/records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md`。
+
+运行期仍是 v6 单库：`ArtworkHandle` 只在根库为 v7 时打开作品库，升级执行器（批 4）与
+开始界面（批 5）尚未接线，因此产品入口还不会打开 v7 仓库。v7 的多库路径由单测夹具覆盖。
 
 ## 下一步
 
-- 批 3：拆库迁移——只读探测通道、v1–v6 冻结链复用、逐作品引用清单与搬运、投影初建、
-  `pending_projection` 建表、单作品失败跳过、迁移夹具与 `pin_board_texts` 样式三列。
+- 批 4：升级执行器——维护租约、载荷指纹、SQLite 快照、暂存目录、原子提交、批次标识、
+  回退、自检与旧根库清理、中断恢复、headless；直接复用批 3 的探测、源库准备与拆库入口，
+  并在启动流程调用 `projection::replay_all`。
+- 批 5：开始界面 13 个状态、升级进度、备份入口、失败决策与启动路由；与批 4 的后端契约衔接。
+- 批 7 在批 6 之后可并行准备（锁与调度），但依赖批 6 的多库读取已落地。
+- 批 10 排在 alpha.2 之后（0.5.0）：外置作品——作品库与载荷放在仓库之外的盘，入口是作品列表
+  右键菜单。设计见计划 §15；v7 根库已预置 `artworks.storage_root`（无读写），因此不涉及
+  schema 变更，也不需要 v8 迁移。
 - 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
 - 发布前压力测试、`manual` 8 GiB 档与 GUI 验收仍只在维护者安排时执行，口径见
   `docs/guides/validation.md`。

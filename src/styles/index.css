@@ -213,6 +213,7 @@ button { color: inherit; }
 .source-file-band span, .source-file-band strong { display: block; }
 .source-file-band span { color: var(--muted); font-size: 10px; }
 .source-file-band strong { margin-top: 3px; overflow-wrap: anywhere; font-size: 12px; }
+.migration-failed-notice { margin-top: 14px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); border-radius: 6px; color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); font-size: 12px; }
 .selection-summary { display: flex; align-items: baseline; gap: 10px; padding: 28px 0; color: var(--muted); }
 .selection-summary strong { color: var(--accent); font-size: 26px; }
 

@@ -66,6 +66,7 @@ export const tree = (title: string, sourcePath: string, backupDisableNoticeCount
         title: "Main",
         sourcePath,
       },
+      migrationFailedReason: null,
     },
   }],
   groupCount: 0,
@@ -124,6 +125,7 @@ export const storageOverviewFixture = (): RepositoryStorageOverview => ({
     boards: [],
   }],
   unassigned: [],
+  unavailableArtworks: [],
 });
 
 export const storageDiskScanFixture = (): RepositoryStorageDiskScan => ({
@@ -142,9 +144,11 @@ export const storageDiskScanFixture = (): RepositoryStorageDiskScan => ({
     sqliteBytes: 1024,
     tempBytes: 512,
     unrecognizedBytes: 0,
+    upgradeResidueBytes: 0,
     sqliteFiles: 1,
     tempFiles: 1,
     unrecognizedFiles: 0,
+    upgradeResidueFiles: 0,
   },
   artworkBytes: [{ artworkId: "shared-artwork-id", bytes: 2560 }],
   ddsByBoard: [],

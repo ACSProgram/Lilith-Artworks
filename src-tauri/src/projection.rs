@@ -1,0 +1,583 @@
+//! 根库投影（`branch_index` / `certification_index`）的 outbox 应用与重放。
+//!
+//! 权威数据在作品库：作品库在自己的写事务里写入业务数据，同一事务里的触发器把
+//! 待投影变更写进 `pending_projection`。本模块把待处理行按序号顺序幂等地应用
+//! 到根库投影，成功后再从作品库删除这些行：
+//!
+//! - 根库应用失败（根库忙、进程崩溃、删除确认失败）不影响正确性：待处理行还在，
+//!   下一次打开作品、启动全量重放或后台修复会重新执行；
+//! - upsert 与 delete 都是幂等的，重复执行结果一致；
+//! - 只复制跨作品热路径需要的字段，详情仍回作品库取。
+
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::storage;
+
+/// 一次应用的最大行数。并发档位的批量参数在 alpha.2 的 `TaskBudget` 接入；alpha.1
+/// 固定 200，足以在普通仓库上把一次提交的投影变更一轮清空。
+const PROJECTION_BATCH: usize = 200;
+
+const BRANCH_COLUMNS: &str = "branch_id, artwork_id, title, source_path, source_path_key,
+    created_ms, backup_enabled, backup_interval_minutes, backup_retry_at_ms,
+    last_check_ms, last_success_ms, last_error, last_check_elapsed_ms,
+    consecutive_backup_failures, backup_disable_notice_pending, backup_quick_enabled,
+    quick_hit_count, last_source_size, final_artifact_locked, updated_ms";
+
+const CERTIFICATION_COLUMNS: &str = "record_id, artwork_id, branch_id, watermark_id,
+    title, creator, output_path, output_bytes, validation_state, created_ms";
+
+struct PendingProjection {
+    seq: i64,
+    change_kind: String,
+    change_key: String,
+    payload: String,
+}
+
+/// 应用一个作品的待投影变更，返回本次应用的行数。
+///
+/// 非 v7 仓库没有 outbox，直接返回 0；作品库缺失或损坏时返回错误，由调用方决定
+/// 是否把它记为「该作品不可用」并继续其它作品。
+pub(crate) fn apply_artwork(root: &Path, artwork_id: &str) -> Result<usize, String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(0);
+    }
+    let handle = storage::ArtworkHandle::new(root, artwork_id)?;
+    let mut artwork_connection = handle.open()?;
+    // 根库连接在整轮重放里复用：一批一次事务已经保证了写入粒度，不必每批重开。
+    let mut root_connection = storage::open_repository(root)?;
+    let mut applied = 0;
+    loop {
+        let rows = load_batch(&artwork_connection)?;
+        if rows.is_empty() {
+            break;
+        }
+        apply_batch(&mut root_connection, &artwork_connection, &rows)?;
+        delete_applied(&mut artwork_connection, &rows)?;
+        applied += rows.len();
+        if rows.len() < PROJECTION_BATCH {
+            break;
+        }
+    }
+    Ok(applied)
+}
+
+/// 作品库提交后的立即重放入口。失败只记日志：待处理行仍在，下次打开、启动或
+/// 后台重放会收敛；不要让投影滞后把已经成功的业务写入变成错误。
+pub(crate) fn apply_after_write(handle: &storage::ArtworkHandle) {
+    if let Err(error) = apply_artwork(handle.repository_root(), handle.artwork_id()) {
+        log::warn!(
+            "作品 {} 的投影重放失败，待下次打开或启动继续：{error}",
+            handle.artwork_id()
+        );
+    }
+}
+
+/// 启动时对全部作品库重放待投影变更。
+///
+/// 单个作品失败只记日志并继续：投影滞后不会让仓库不可打开，下一次打开该作品或
+/// 下一次启动会继续收敛。根库本身不可读时才返回错误。
+#[allow(dead_code)] // 启动路由在批 4/5 接线；批 6 先提供重放入口与测试。
+pub(crate) fn replay_all(root: &Path) -> Result<(), String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(());
+    }
+    for artwork_id in crate::library::artwork_ids(root)? {
+        if let Err(error) = apply_artwork(root, &artwork_id) {
+            log::warn!("作品 {artwork_id} 的投影重放失败，待下次打开或启动继续：{error}");
+        }
+    }
+    Ok(())
+}
+
+fn load_batch(connection: &Connection) -> Result<Vec<PendingProjection>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT seq, change_kind, change_key, payload
+               FROM pending_projection
+              ORDER BY seq
+              LIMIT ?1",
+        )
+        .map_err(storage::database_error)?;
+    let batch = i64::try_from(PROJECTION_BATCH).unwrap_or(i64::MAX);
+    let rows = statement
+        .query_map([batch], |row| {
+            Ok(PendingProjection {
+                seq: row.get(0)?,
+                change_kind: row.get(1)?,
+                change_key: row.get(2)?,
+                payload: row.get(3)?,
+            })
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(rows)
+}
+
+fn apply_batch(
+    root: &mut Connection,
+    artwork_connection: &Connection,
+    rows: &[PendingProjection],
+) -> Result<(), String> {
+    let transaction = root.transaction().map_err(storage::database_error)?;
+    for row in rows {
+        match row.change_kind.as_str() {
+            "branch" => apply_branch(&transaction, artwork_connection, row)?,
+            "certification" => apply_certification(&transaction, artwork_connection, row)?,
+            other => return Err(format!("未知的待投影变更类型：{other}")),
+        }
+    }
+    transaction.commit().map_err(storage::database_error)
+}
+
+fn apply_branch(
+    root: &rusqlite::Transaction<'_>,
+    artwork: &Connection,
+    row: &PendingProjection,
+) -> Result<(), String> {
+    if row.payload == "delete" {
+        root.execute(
+            "DELETE FROM branch_index WHERE branch_id = ?1",
+            [&row.change_key],
+        )
+        .map_err(storage::database_error)?;
+        // 分支删除会级联删除认证记录；记录侧的删除 outbox 可能因父行已消失而
+        // 无法生成，因此在这里一并清掉该分支的认证投影。
+        root.execute(
+            "DELETE FROM certification_index WHERE branch_id = ?1",
+            [&row.change_key],
+        )
+        .map_err(storage::database_error)?;
+        return Ok(());
+    }
+    let branch = load_branch(artwork, &row.change_key)?;
+    match branch {
+        Some(branch) => {
+            root.execute(
+                &format!(
+                    "INSERT INTO branch_index ({BRANCH_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                             ?15, ?16, ?17, ?18, ?19, ?20)
+                     ON CONFLICT(branch_id) DO UPDATE SET
+                       artwork_id=excluded.artwork_id, title=excluded.title,
+                       source_path=excluded.source_path,
+                       source_path_key=excluded.source_path_key,
+                       created_ms=excluded.created_ms,
+                       backup_enabled=excluded.backup_enabled,
+                       backup_interval_minutes=excluded.backup_interval_minutes,
+                       backup_retry_at_ms=excluded.backup_retry_at_ms,
+                       last_check_ms=excluded.last_check_ms,
+                       last_success_ms=excluded.last_success_ms,
+                       last_error=excluded.last_error,
+                       last_check_elapsed_ms=excluded.last_check_elapsed_ms,
+                       consecutive_backup_failures=excluded.consecutive_backup_failures,
+                       backup_disable_notice_pending=excluded.backup_disable_notice_pending,
+                       backup_quick_enabled=excluded.backup_quick_enabled,
+                       quick_hit_count=excluded.quick_hit_count,
+                       last_source_size=excluded.last_source_size,
+                       final_artifact_locked=excluded.final_artifact_locked,
+                       updated_ms=excluded.updated_ms"
+                ),
+                params![
+                    branch.branch_id,
+                    branch.artwork_id,
+                    branch.title,
+                    branch.source_path,
+                    branch.source_path_key,
+                    branch.created_ms,
+                    branch.backup_enabled,
+                    branch.backup_interval_minutes,
+                    branch.backup_retry_at_ms,
+                    branch.last_check_ms,
+                    branch.last_success_ms,
+                    branch.last_error,
+                    branch.last_check_elapsed_ms,
+                    branch.consecutive_backup_failures,
+                    branch.backup_disable_notice_pending,
+                    branch.backup_quick_enabled,
+                    branch.quick_hit_count,
+                    branch.last_source_size,
+                    branch.final_artifact_locked,
+                    branch.updated_ms,
+                ],
+            )
+            .map_err(storage::database_error)?;
+        }
+        None => {
+            root.execute(
+                "DELETE FROM branch_index WHERE branch_id = ?1",
+                [&row.change_key],
+            )
+            .map_err(storage::database_error)?;
+            root.execute(
+                "DELETE FROM certification_index WHERE branch_id = ?1",
+                [&row.change_key],
+            )
+            .map_err(storage::database_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_certification(
+    root: &rusqlite::Transaction<'_>,
+    artwork: &Connection,
+    row: &PendingProjection,
+) -> Result<(), String> {
+    if row.payload == "delete" {
+        root.execute(
+            "DELETE FROM certification_index WHERE record_id = ?1",
+            [&row.change_key],
+        )
+        .map_err(storage::database_error)?;
+        return Ok(());
+    }
+    let record = load_certification(artwork, &row.change_key)?;
+    match record {
+        Some(record) => {
+            root.execute(
+                &format!(
+                    "INSERT INTO certification_index ({CERTIFICATION_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(record_id) DO UPDATE SET
+                       artwork_id=excluded.artwork_id, branch_id=excluded.branch_id,
+                       watermark_id=excluded.watermark_id, title=excluded.title,
+                       creator=excluded.creator, output_path=excluded.output_path,
+                       output_bytes=excluded.output_bytes,
+                       validation_state=excluded.validation_state,
+                       created_ms=excluded.created_ms"
+                ),
+                params![
+                    record.record_id,
+                    record.artwork_id,
+                    record.branch_id,
+                    record.watermark_id,
+                    record.title,
+                    record.creator,
+                    record.output_path,
+                    record.output_bytes,
+                    record.validation_state,
+                    record.created_ms,
+                ],
+            )
+            .map_err(storage::database_error)?;
+        }
+        None => {
+            root.execute(
+                "DELETE FROM certification_index WHERE record_id = ?1",
+                [&row.change_key],
+            )
+            .map_err(storage::database_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn delete_applied(connection: &mut Connection, rows: &[PendingProjection]) -> Result<(), String> {
+    let transaction = connection.transaction().map_err(storage::database_error)?;
+    for row in rows {
+        transaction
+            .execute("DELETE FROM pending_projection WHERE seq = ?1", [row.seq])
+            .map_err(storage::database_error)?;
+    }
+    transaction.commit().map_err(storage::database_error)
+}
+
+struct BranchProjection {
+    branch_id: String,
+    artwork_id: String,
+    title: String,
+    source_path: String,
+    source_path_key: String,
+    created_ms: i64,
+    backup_enabled: i64,
+    backup_interval_minutes: i64,
+    backup_retry_at_ms: Option<i64>,
+    last_check_ms: Option<i64>,
+    last_success_ms: Option<i64>,
+    last_error: Option<String>,
+    last_check_elapsed_ms: Option<i64>,
+    consecutive_backup_failures: i64,
+    backup_disable_notice_pending: i64,
+    backup_quick_enabled: i64,
+    quick_hit_count: i64,
+    last_source_size: Option<i64>,
+    final_artifact_locked: i64,
+    updated_ms: i64,
+}
+
+fn load_branch(
+    connection: &Connection,
+    branch_id: &str,
+) -> Result<Option<BranchProjection>, String> {
+    connection
+        .query_row(
+            "SELECT id, artwork_id, title, source_path, source_path_key, created_ms,
+                    backup_enabled, backup_interval_minutes, backup_retry_at_ms,
+                    last_check_ms, last_success_ms, last_error, last_check_elapsed_ms,
+                    consecutive_backup_failures, backup_disable_notice_pending,
+                    backup_quick_enabled, quick_hit_count, last_source_size,
+                    EXISTS(SELECT 1 FROM final_artifacts f WHERE f.branch_id = branches.id),
+                    updated_ms
+               FROM branches WHERE id = ?1",
+            [branch_id],
+            |row| {
+                Ok(BranchProjection {
+                    branch_id: row.get(0)?,
+                    artwork_id: row.get(1)?,
+                    title: row.get(2)?,
+                    source_path: row.get(3)?,
+                    source_path_key: row.get(4)?,
+                    created_ms: row.get(5)?,
+                    backup_enabled: row.get(6)?,
+                    backup_interval_minutes: row.get(7)?,
+                    backup_retry_at_ms: row.get(8)?,
+                    last_check_ms: row.get(9)?,
+                    last_success_ms: row.get(10)?,
+                    last_error: row.get(11)?,
+                    last_check_elapsed_ms: row.get(12)?,
+                    consecutive_backup_failures: row.get(13)?,
+                    backup_disable_notice_pending: row.get(14)?,
+                    backup_quick_enabled: row.get(15)?,
+                    quick_hit_count: row.get(16)?,
+                    last_source_size: row.get(17)?,
+                    final_artifact_locked: row.get(18)?,
+                    updated_ms: row.get(19)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(storage::database_error)
+}
+
+struct CertificationProjection {
+    record_id: String,
+    artwork_id: String,
+    branch_id: String,
+    watermark_id: Option<String>,
+    title: String,
+    creator: String,
+    output_path: String,
+    output_bytes: i64,
+    validation_state: Option<String>,
+    created_ms: i64,
+}
+
+fn load_certification(
+    connection: &Connection,
+    record_id: &str,
+) -> Result<Option<CertificationProjection>, String> {
+    connection
+        .query_row(
+            "SELECT record.id, branch.artwork_id, record.branch_id, record.watermark_id,
+                    record.title, record.creator, record.output_path, record.output_bytes,
+                    record.validation_state, record.created_ms
+               FROM certification_records record
+               JOIN branches branch ON branch.id = record.branch_id
+              WHERE record.id = ?1",
+            [record_id],
+            |row| {
+                Ok(CertificationProjection {
+                    record_id: row.get(0)?,
+                    artwork_id: row.get(1)?,
+                    branch_id: row.get(2)?,
+                    watermark_id: row.get(3)?,
+                    title: row.get(4)?,
+                    creator: row.get(5)?,
+                    output_path: row.get(6)?,
+                    output_bytes: row.get(7)?,
+                    validation_state: row.get(8)?,
+                    created_ms: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(storage::database_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::library::test_support::SplitFixture;
+
+    fn pending_count(connection: &Connection) -> i64 {
+        connection
+            .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn branch_writes_are_queued_and_applied_to_the_root_projection() {
+        let fixture = SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        assert_eq!(pending_count(&artwork), 1, "插入分支必须同事务写入 outbox");
+
+        assert_eq!(
+            apply_artwork(&fixture.root, &fixture.artwork_id).unwrap(),
+            1
+        );
+        assert_eq!(pending_count(&artwork), 0);
+        let root = fixture.root_connection();
+        let indexed: (String, String, Option<i64>) = root
+            .query_row(
+                "SELECT artwork_id, title, final_artifact_locked
+                   FROM branch_index WHERE branch_id = ?1",
+                [&fixture.branch_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            indexed,
+            (fixture.artwork_id.clone(), "Main".to_owned(), Some(0))
+        );
+    }
+
+    #[test]
+    fn branch_updates_and_deletes_converge() {
+        let fixture = SplitFixture::new();
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        artwork
+            .execute(
+                "UPDATE branches SET title = 'Renamed', backup_disable_notice_pending = 1
+                 WHERE id = ?1",
+                [&fixture.branch_id],
+            )
+            .unwrap();
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let root = fixture.root_connection();
+        let indexed: (String, Option<i64>) = root
+            .query_row(
+                "SELECT title, backup_disable_notice_pending
+                   FROM branch_index WHERE branch_id = ?1",
+                [&fixture.branch_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed, ("Renamed".to_owned(), Some(1)));
+
+        artwork
+            .execute("DELETE FROM branches WHERE id = ?1", [&fixture.branch_id])
+            .unwrap();
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let remaining: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM branch_index WHERE branch_id = ?1",
+                [&fixture.branch_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn certification_records_and_deletes_converge() {
+        let fixture = SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        let history_id = storage::new_id();
+        let artifact_id = storage::new_id();
+        let record_id = storage::new_id();
+        let digest = "a".repeat(64);
+        artwork
+            .execute(
+                "INSERT INTO history_nodes
+                   (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                    chunk_file_size, sha256, chunk_count, snapshot_path)
+                 VALUES (?1, ?2, ?3, 'Node', 1, 10, 10, ?4, 1, 'artworks/snapshot.lbc')",
+                params![history_id, fixture.artwork_id, fixture.branch_id, digest],
+            )
+            .unwrap();
+        artwork
+            .execute(
+                "INSERT INTO final_artifacts
+                   (id, branch_id, history_id, source_path, source_sha256, media_type,
+                    byte_size, created_ms)
+                 VALUES (?1, ?2, ?3, 'artworks/final.png', ?4, 'image/png', 10, 1)",
+                params![artifact_id, fixture.branch_id, history_id, digest],
+            )
+            .unwrap();
+        artwork
+            .execute(
+                "INSERT INTO certification_records
+                   (id, final_artifact_id, branch_id, history_id, trustmark_enabled,
+                    output_path, stored_path, output_sha256, output_bytes, title, creator,
+                    rights_statement, authentication_content, created_ms)
+                 VALUES (?1, ?2, ?3, ?4, 0, 'C:/exports/out.jpg', 'artworks/copy.jpg',
+                         ?5, 10, 'Record', 'Creator', '', '', 1)",
+                params![
+                    record_id,
+                    artifact_id,
+                    fixture.branch_id,
+                    history_id,
+                    digest
+                ],
+            )
+            .unwrap();
+
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let root = fixture.root_connection();
+        let indexed: (String, String) = root
+            .query_row(
+                "SELECT artwork_id, title FROM certification_index WHERE record_id = ?1",
+                [&record_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed, (fixture.artwork_id.clone(), "Record".to_owned()));
+
+        artwork
+            .execute(
+                "DELETE FROM certification_records WHERE id = ?1",
+                [&record_id],
+            )
+            .unwrap();
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let remaining: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM certification_index WHERE record_id = ?1",
+                [&record_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn applying_twice_is_idempotent() {
+        let fixture = SplitFixture::new();
+        assert_eq!(
+            apply_artwork(&fixture.root, &fixture.artwork_id).unwrap(),
+            1
+        );
+        assert_eq!(
+            apply_artwork(&fixture.root, &fixture.artwork_id).unwrap(),
+            0
+        );
+        replay_all(&fixture.root).unwrap();
+        let root = fixture.root_connection();
+        let rows: i64 = root
+            .query_row("SELECT COUNT(*) FROM branch_index", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn replay_all_covers_every_artwork() {
+        let fixture = SplitFixture::new();
+        let second = fixture.add_artwork("Second", 1, false);
+        fixture.insert_branch(&second, "Main");
+        replay_all(&fixture.root).unwrap();
+        let root = fixture.root_connection();
+        let rows: i64 = root
+            .query_row("SELECT COUNT(*) FROM branch_index", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+}

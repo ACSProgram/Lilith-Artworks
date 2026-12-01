@@ -29,6 +29,32 @@ entries for the reader; they are not a template every entry has to fill.
   split migration, so runtime behavior is unchanged. The pin-board trash now
   lists and clears only the current artwork's boards; that is the one
   intentional behavior change in this step.
+- The split migration engine is in place but not yet wired into the application.
+  A read-only probe reports the source version and artwork list; v1–v5
+  repositories are copied through the SQLite online backup API and migrated to
+  v6 on the copy, and a v6 source is split into a v7 root plus one database per
+  artwork in a staging directory. The split copies the tree, history,
+  authenticity, and pin-board data, builds both root projections directly from
+  the source, routes cleanup entries to the root or the owning artwork, and
+  keeps the artwork row with a `migration_failed_reason` when a single artwork
+  cannot be migrated. Payload files are not touched. Runtime still opens the v6
+  single database until the upgrade executor and start screen land.
+- Cross-artwork features now understand the v7 layout. The artwork handle opens
+  the artwork database when the root is v7, the tree and search read the root
+  branch projection instead of opening every artwork, and new artworks create
+  their database before the root tree row. Branch, final-artifact, and
+  certification writes queue idempotent projection changes in the same
+  transaction; a dedicated module applies them to `branch_index` /
+  `certification_index` and replays leftovers after an interruption. Permanent
+  deletion removes only root directory and projection rows, then queues the
+  whole artwork directory; cleanup, garbage scanning, space statistics,
+  repository backup, history/authenticity/pin-board scrubs, scheduling
+  candidates, and idle verification now handle each artwork database separately.
+  The root cleanup queue accepts a reserved `external_directory` kind so a
+  later out-of-repository artwork deletion does not need a table rebuild; no
+  code writes it yet, automatic replay only takes in-repository kinds, and the
+  entry requires explicit confirmation like the other external kind.
+  Runtime still opens the v6 single database until batches 4 and 5.
 
 ## 0.3.0 - 2026-12-01
 

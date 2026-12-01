@@ -31,7 +31,11 @@ impl RepositoryIntegrityProvider for RepositoryScrubProvider {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(&str, u64, u64),
     ) -> Result<BackupIntegrityReport, String> {
-        library::open_existing(root)?;
+        if crate::storage::is_split_repository(root)? {
+            crate::library::validate_v7_repository(root)?;
+        } else {
+            library::open_existing(root)?;
+        }
         let history_nodes = backup::scrub_history(root, cancel, |current, total| {
             progress("正在校验备份历史链", current, total)
         })?;

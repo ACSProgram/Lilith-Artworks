@@ -505,8 +505,10 @@ pub(crate) fn scrub_history(
     cancel: &CancelToken,
     progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
-    // 批 2 过渡：作品清单取自根库的历史表；批 6 改为按仓库目录枚举作品后逐库扫描。
-    let artwork_ids = {
+    // v7 按根库作品清单逐库扫描；v6 单库仍从历史表枚举作品。
+    let artwork_ids = if storage::is_split_repository(root)? {
+        crate::library::artwork_ids(root)?
+    } else {
         let connection = storage::open_repository(root)?;
         let mut statement = connection
             .prepare("SELECT DISTINCT artwork_id FROM history_nodes ORDER BY artwork_id")

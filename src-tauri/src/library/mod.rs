@@ -1,6 +1,8 @@
 mod model;
 mod repository;
 mod schema;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use tauri::State;
 
@@ -25,6 +27,43 @@ pub(crate) use repository::{
 };
 #[cfg(test)]
 pub(crate) use schema::take_integrity_check_count;
+pub(crate) use schema::validate_v7_repository;
+
+/// v7 根库中可用的作品 ID（排除迁移失败的作品）。
+///
+/// 跨作品流程用它枚举作品，不根据目录里是否存在 `artwork.sqlite3` 猜测：升级残留
+/// 也可能留下同名文件。回收站里的作品仍要参与清理、备份与空间统计，因此这里包含
+/// 它们；只处理作品树中作品的流程（调度、节点校验）用 [`active_artwork_ids`]。
+pub(crate) fn artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+    query_artwork_ids(root, false)
+}
+
+/// 仍在作品树中的作品 ID：回收站里的作品不参与自动备份调度与节点校验。
+pub(crate) fn active_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+    query_artwork_ids(root, true)
+}
+
+fn query_artwork_ids(root: &std::path::Path, active_only: bool) -> Result<Vec<String>, String> {
+    let sql = if active_only {
+        "SELECT a.id FROM artworks a JOIN library_nodes n ON n.id = a.id
+         WHERE a.migration_failed_reason IS NULL AND n.trashed_ms IS NULL
+         ORDER BY a.id"
+    } else {
+        "SELECT a.id FROM artworks a JOIN library_nodes n ON n.id = a.id
+         WHERE a.migration_failed_reason IS NULL
+         ORDER BY a.id"
+    };
+    let connection = crate::storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare(sql)
+        .map_err(crate::storage::database_error)?;
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(crate::storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::storage::database_error)?;
+    Ok(ids)
+}
 
 use crate::{app::command_runtime::OperationDomain, app::usecases, app::OperationCoordinator};
 

@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -14,8 +14,12 @@ use crate::platform::path::{
 pub(crate) const DATABASE_NAME: &str = "lilith-artworks.sqlite3";
 /// v7 起每个作品一个数据库，位于 `artworks/<artwork-id>/artwork.sqlite3`，
 /// 与该作品的分块、成品、认证副本和画板 DDS 同目录。
-#[allow(dead_code)] // 批 1 只定稿句柄与路径口径，作品库要到批 3 的拆库迁移才出现。
 pub(crate) const ARTWORK_DATABASE_NAME: &str = "artwork.sqlite3";
+/// 每作品一库的仓库版本。v6 及更早是单库仓库，作品级数据仍留在根库。
+///
+/// 与 `library::schema::v7::V7_SCHEMA_VERSION` 必须相等；`v7.rs` 的测试断言两者一致，
+/// 这里不反向导入 schema，避免存储层依赖领域建表模块。
+pub(crate) const SPLIT_SCHEMA_VERSION: i64 = 7;
 
 pub(crate) fn database_path(root: &Path) -> PathBuf {
     root.join(DATABASE_NAME)
@@ -25,9 +29,61 @@ pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
     root.join("artworks").join(artwork_id)
 }
 
-#[allow(dead_code)]
 pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> PathBuf {
     artwork_directory(root, artwork_id).join(ARTWORK_DATABASE_NAME)
+}
+
+/// 仓库相对路径 `artworks/<id>/...` 中的作品 ID；`artworks/<id>` 本身也算该作品的
+/// 目录。不是作品目录时返回 `None`，据此把清理队列、垃圾扫描与磁盘统计的条目归到
+/// 所属作品。
+pub(crate) fn artwork_id_in_relative_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("artworks/")?;
+    let (artwork_id, _) = rest.split_once('/').unwrap_or((rest, ""));
+    (!artwork_id.is_empty()).then_some(artwork_id)
+}
+
+/// 读取根库的 schema 版本，不迁移、不创建、不写内容。
+///
+/// 批 6 用它在运行期分流 v6 单库与 v7 每作品一库：只有版本号相同才走多库
+/// 路径，不根据 `artwork.sqlite3` 是否存在来猜（升级残留也会出现同名文件）。
+pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, String> {
+    open_database(&database_path(root))?
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database_error)
+}
+
+/// 当前仓库是否已经拆成 v7 每作品一库。
+pub(crate) fn is_split_repository(root: &Path) -> Result<bool, String> {
+    Ok(repository_schema_version(root)? == SPLIT_SCHEMA_VERSION)
+}
+
+/// 数据库主文件与它的 SQLite sidecar（`-wal` / `-shm`）。
+pub(crate) fn database_files(database: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![database.to_path_buf()];
+    for suffix in ["-wal", "-shm"] {
+        let mut value = database.as_os_str().to_os_string();
+        value.push(suffix);
+        paths.push(PathBuf::from(value));
+    }
+    paths
+}
+
+/// 删除数据库主文件与 sidecar；不存在的文件视为已清理。
+///
+/// `label` 只进错误文案（升级工作副本 / 升级暂存文件），让失败时能看出是哪一步。
+pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), String> {
+    for path in database_files(database) {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("无法清理{label} {}：{error}", display_path(&path))),
+        }
+    }
+    Ok(())
 }
 
 /// 打开仓库根库。根级仓储（作品树、根投影、根队列）只经这里取连接。
@@ -37,11 +93,21 @@ pub(crate) fn open_repository(root: &Path) -> Result<Connection, String> {
 
 /// 打开任意一个已存在的数据库文件并套用统一连接参数；不创建占位文件。
 ///
-/// 只由本模块的 [`open_repository`] 与 [`ArtworkHandle::open`] 使用：领域模块
-/// 不得自行拼作品库路径或直接 `Connection::open`。
-fn open_database(database: &Path) -> Result<Connection, String> {
+/// 由 [`open_repository`]、[`ArtworkHandle::open`] 与拆库升级路径（打开旧库、工作
+/// 副本与暂存作品库）使用：领域模块不得自行拼作品库路径或直接 `Connection::open`。
+pub(crate) fn open_database(database: &Path) -> Result<Connection, String> {
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(database_error)?;
+    configure(&connection)?;
+    Ok(connection)
+}
+
+/// 显式创建一个新的数据库文件并套用统一连接参数。
+///
+/// 只用于新仓库初始化与拆库暂存的空白根库/作品库；普通命令一律经
+/// [`open_repository`] 或 [`open_database`] 打开既有文件，不隐式创建。
+pub(crate) fn create_database(database: &Path) -> Result<Connection, String> {
+    let connection = Connection::open(database).map_err(database_error)?;
     configure(&connection)?;
     Ok(connection)
 }
@@ -89,15 +155,18 @@ impl ArtworkHandle {
 
     /// 打开该作品当前的数据连接。
     ///
-    /// 批 2 过渡：作品数据仍全部在根库，这里返回根库连接；批 3 拆库后改为打开
-    /// 作品库（[`Self::open`]），调用点不变。
+    /// v6 单库仓库的作品数据仍在根库；v7 拆库后由作品库承载。版本号是唯一判据：
+    /// 升级残留或未提交的作品库不会让旧仓库误走多库路径。
     pub(crate) fn open_data(&self) -> Result<Connection, String> {
-        open_repository(self.repository_root())
+        if is_split_repository(&self.repository_root)? {
+            self.open()
+        } else {
+            open_repository(&self.repository_root)
+        }
     }
 
     /// 打开该作品库并校验 `artwork_meta`。身份不一致或缺少身份记录一律按损坏
-    /// 处理，不猜测、不回落到「空作品」。批 3 拆库后由作品级仓储使用。
-    #[allow(dead_code)] // 批 2 尚未有作品库；批 3 拆库后取代 `open_data`。
+    /// 处理，不猜测、不回落到「空作品」。
     pub(crate) fn open(&self) -> Result<Connection, String> {
         let connection = open_database(&self.database_path())?;
         verify_artwork_meta(&connection, &self.artwork_id)?;
@@ -105,7 +174,7 @@ impl ArtworkHandle {
     }
 
     /// 在一次作品库事务里执行闭包：正常返回则提交，出错则回滚。
-    #[allow(dead_code)] // 批 2 尚未有作品库；批 3 拆库后启用。
+    #[allow(dead_code)] // 拆库后的跨领域编排入口；批 6 尚未有调用方。
     pub(crate) fn with_transaction<T>(
         &self,
         operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
@@ -118,8 +187,10 @@ impl ArtworkHandle {
     }
 }
 
-#[allow(dead_code)]
-fn verify_artwork_meta(connection: &Connection, expected_artwork_id: &str) -> Result<(), String> {
+pub(crate) fn verify_artwork_meta(
+    connection: &Connection,
+    expected_artwork_id: &str,
+) -> Result<(), String> {
     let identity: Option<String> = connection
         .query_row(
             "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",

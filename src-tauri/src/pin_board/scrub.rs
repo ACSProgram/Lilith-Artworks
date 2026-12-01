@@ -36,34 +36,28 @@ pub(crate) fn scrub_board_dds(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<BoardDdsReport, String> {
-    let connection = storage::open_repository(root)?;
-    let records = {
-        let mut statement = connection
-            .prepare(
-                "SELECT b.artwork_id, i.board_id, i.id, bm.file_path, bm.width, bm.height
-                   FROM pin_board_items i
-                   JOIN pin_board_bitmaps bm ON bm.item_id = i.id
-                   JOIN pin_boards b ON b.id = i.board_id
-                  ORDER BY b.artwork_id, i.board_id, i.id",
-            )
-            .map_err(storage::database_error)?;
-        let values = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(storage::database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage::database_error)?;
-        values
-    };
-    drop(connection);
+    let split = storage::is_split_repository(root)?;
+    let mut records = Vec::new();
+    let mut skipped_artworks = HashSet::new();
+    if split {
+        for artwork_id in crate::library::artwork_ids(root)? {
+            let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(error) => {
+                    log::warn!("作品 {artwork_id} 的作品库不可用，跳过画板 DDS 校验：{error}");
+                    skipped_artworks.insert(artwork_id);
+                    continue;
+                }
+            };
+            records.extend(load_board_records(&connection)?);
+        }
+    } else {
+        records = load_board_records(&storage::open_repository(root)?)?;
+    }
     let mut disk = Vec::new();
     collect_board_dds_files(root, &mut disk)?;
 
@@ -99,6 +93,13 @@ pub(crate) fn scrub_board_dds(
         if cancelled() {
             return Err("画板 DDS 完整性检查已取消".into());
         }
+        if storage::artwork_id_in_relative_path(&relative)
+            .is_some_and(|owner| skipped_artworks.contains(owner))
+        {
+            checked += 1;
+            progress(checked, total);
+            continue;
+        }
         if !referenced.contains(&relative) {
             report.orphans += 1;
         }
@@ -106,6 +107,36 @@ pub(crate) fn scrub_board_dds(
         progress(checked, total);
     }
     Ok(report)
+}
+
+/// 一个作品库里的画板位图记录清单。
+fn load_board_records(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<(String, i64, i64, String, i64, i64)>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT b.artwork_id, i.board_id, i.id, bm.file_path, bm.width, bm.height
+               FROM pin_board_items i
+               JOIN pin_board_bitmaps bm ON bm.item_id = i.id
+               JOIN pin_boards b ON b.id = i.board_id
+              ORDER BY b.artwork_id, i.board_id, i.id",
+        )
+        .map_err(storage::database_error)?;
+    let records = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(records)
 }
 
 fn board_dds_relative_path(artwork_id: &str, board_id: i64, image_id: i64) -> String {

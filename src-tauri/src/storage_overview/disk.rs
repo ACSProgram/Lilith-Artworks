@@ -26,10 +26,13 @@ pub(crate) fn scan_disk(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<RepositoryStorageDiskScan, String> {
-    let connection = storage::open_repository(root)?;
-    let plan = disk_plan(&connection)?;
+    let plan = if storage::is_split_repository(root)? {
+        split_disk_plan(root)?
+    } else {
+        let connection = storage::open_repository(root)?;
+        disk_plan(&connection)?
+    };
     // 目录遍历是长任务：先关掉数据库连接，扫描期间不再占用 SQLite 句柄。
-    drop(connection);
     scan_files(root, &plan, &cancelled, &progress)
 }
 
@@ -76,13 +79,38 @@ fn for_each_recorded_path(
 
 fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
     let mut plan = DiskPlan::default();
+    append_disk_plan(&mut plan, connection)?;
+    Ok(plan)
+}
 
+/// v7 磁盘计划：逐作品读取作品库声明的受管理文件；单个作品库不可用时跳过它，
+/// 不把它的文件误报成孤儿（由记录口径的 `unavailableArtworks` 说明）。
+fn split_disk_plan(root: &Path) -> Result<DiskPlan, String> {
+    let mut plan = DiskPlan::default();
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let connection = match handle.open_data() {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的作品库不可用，跳过磁盘计划：{error}");
+                continue;
+            }
+        };
+        append_disk_plan(&mut plan, &connection)?;
+    }
+    Ok(plan)
+}
+
+fn append_disk_plan(plan: &mut DiskPlan, connection: &Connection) -> Result<(), String> {
     for_each_recorded_path(
         connection,
         "SELECT artwork_id, snapshot_path
            FROM history_nodes
           WHERE snapshot_path IS NOT NULL AND TRIM(snapshot_path) <> ''",
-        |artwork_id, path| insert_recorded(&mut plan, StorageKind::Snapshot, &path, artwork_id),
+        |artwork_id, path| insert_recorded(plan, StorageKind::Snapshot, &path, artwork_id),
     )?;
     for_each_recorded_path(
         connection,
@@ -90,7 +118,7 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
            FROM history_edges e
            JOIN history_nodes n ON n.id = e.child_history_id
           WHERE TRIM(e.delta_path) <> ''",
-        |artwork_id, path| insert_recorded(&mut plan, StorageKind::Delta, &path, artwork_id),
+        |artwork_id, path| insert_recorded(plan, StorageKind::Delta, &path, artwork_id),
     )?;
     // 兼容列：历史根节点或旧仓库可能仍保存 delta_path；磁盘上它仍是受管理文件。
     for_each_recorded_path(
@@ -98,7 +126,7 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
         "SELECT artwork_id, delta_path
            FROM history_nodes
           WHERE delta_path IS NOT NULL AND TRIM(delta_path) <> ''",
-        |artwork_id, path| insert_recorded(&mut plan, StorageKind::Delta, &path, artwork_id),
+        |artwork_id, path| insert_recorded(plan, StorageKind::Delta, &path, artwork_id),
     )?;
     for_each_recorded_path(
         connection,
@@ -106,9 +134,7 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
            FROM final_artifacts f
            JOIN branches b ON b.id = f.branch_id
           WHERE TRIM(f.source_path) <> ''",
-        |artwork_id, path| {
-            insert_recorded(&mut plan, StorageKind::FinalArtifact, &path, artwork_id)
-        },
+        |artwork_id, path| insert_recorded(plan, StorageKind::FinalArtifact, &path, artwork_id),
     )?;
     for_each_recorded_path(
         connection,
@@ -116,9 +142,7 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
            FROM certification_records r
            JOIN branches b ON b.id = r.branch_id
           WHERE TRIM(r.stored_path) <> ''",
-        |artwork_id, path| {
-            insert_recorded(&mut plan, StorageKind::Certification, &path, artwork_id)
-        },
+        |artwork_id, path| insert_recorded(plan, StorageKind::Certification, &path, artwork_id),
     )?;
 
     let mut statement = connection
@@ -162,7 +186,7 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
             .insert(key);
     }
 
-    Ok(plan)
+    Ok(())
 }
 
 fn insert_recorded(plan: &mut DiskPlan, kind: StorageKind, path: &str, artwork_id: String) {
@@ -215,9 +239,12 @@ fn scan_files(
         file_count = file_count.saturating_add(1);
         seen.insert(key.clone());
 
-        // 数据库与暂存目录先归入「其它」：它们即使与受管理路径同名也不该被
-        // 当作受管理文件，因此判定顺序固定。
-        if is_database_file(&relative) {
+        // 数据库、升级暂存目录与临时目录先归入「其它」：它们即使与受管理路径同名
+        // 也不该被当作受管理文件，因此判定顺序固定。
+        if key.starts_with(".upgrade/") || key == ".upgrade" {
+            other.upgrade_residue_bytes = other.upgrade_residue_bytes.saturating_add(size);
+            other.upgrade_residue_files = other.upgrade_residue_files.saturating_add(1);
+        } else if is_database_file(&relative) {
             other.sqlite_bytes = other.sqlite_bytes.saturating_add(size);
             other.sqlite_files = other.sqlite_files.saturating_add(1);
         } else if is_temp_path(&key) {
@@ -239,11 +266,13 @@ fn scan_files(
     let other_bytes = other
         .sqlite_bytes
         .saturating_add(other.temp_bytes)
-        .saturating_add(other.unrecognized_bytes);
+        .saturating_add(other.unrecognized_bytes)
+        .saturating_add(other.upgrade_residue_bytes);
     let other_files = other
         .sqlite_files
         .saturating_add(other.temp_files)
-        .saturating_add(other.unrecognized_files);
+        .saturating_add(other.unrecognized_files)
+        .saturating_add(other.upgrade_residue_files);
     category_bytes.insert(StorageKind::Other, (other_bytes, other_files));
 
     let mut categories = [
@@ -390,13 +419,11 @@ fn collect_repository_files(
 }
 
 fn is_database_file(relative: &str) -> bool {
-    if relative.contains('/') {
-        return false;
-    }
-    relative.ends_with(".sqlite3")
-        || relative.ends_with(".sqlite3-wal")
-        || relative.ends_with(".sqlite3-shm")
-        || relative.ends_with(".sqlite3-journal")
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    name.ends_with(".sqlite3")
+        || name.ends_with(".sqlite3-wal")
+        || name.ends_with(".sqlite3-shm")
+        || name.ends_with(".sqlite3-journal")
 }
 
 /// 仓库 `temp/` 与作品 `artworks/<artwork>/temp/` 都是暂存区：备份、恢复与检查点

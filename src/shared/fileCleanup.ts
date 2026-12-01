@@ -28,12 +28,13 @@ export interface PendingCleanupEntry {
 }
 
 /**
- * 外部文件条目（`path_kind = 'external_file'`）保存仓库之外的绝对路径，删除它
- * 等于一条任意路径删除，因此**不参与自动重放**：应用启动与「全部重试」都只处理
- * 仓库内条目，外部条目必须在设置页逐条确认后凭显式 id 执行。
+ * 库外条目（`external_file`，以及为外置作品预留的 `external_directory`）保存仓库
+ * 之外的绝对路径，删除它等于一条任意路径删除，因此**不参与自动重放**：应用启动与
+ * 「全部重试」都只处理仓库内条目，库外条目必须在设置页逐条确认后凭显式 id 执行。
+ * 预留取值也算库外：以后开始写入这类条目时，默认就落在「要逐条确认」这一侧。
  */
 export function isExternalCleanupEntry(entry: PendingCleanupEntry): boolean {
-  return entry.pathKind === "external_file";
+  return entry.pathKind === "external_file" || entry.pathKind === "external_directory";
 }
 
 /** 垃圾文件扫描候选；与后端 `cleanup::ScanCandidate` 对齐，只报告不删除。 */

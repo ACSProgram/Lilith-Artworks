@@ -28,7 +28,7 @@
 - `src-tauri/src/backup/`：原始 ChunkFile、提交、checkpoint、恢复、取消与托盘调度。
 - `src-tauri/src/preview/`：历史节点派生缩略图。只读传入的文件、按格式分派（`.clip` 内嵌 SQLite、`.psd`/`.psb`、`.sai2` 画布内嵌缩略图、ZIP 容器内的预览条目、直接位图），任何失败只让该节点没有预览，不改提交或刷新结果；不参与 ChunkFile、摘要、scrub 与恢复。
 - `src-tauri/src/authenticity/`：认证聚合边界；内部的 `publish`、`rendition`、`preview`、`c2pa`、`trustmark` 和 `repository` 已实现，详细契约见 `docs/modules/authenticity.md`。
-- `src-tauri/src/cleanup.rs`：`pending_file_cleanup` 清理账本——事务内入队、提交后单遍重放、失败留队可重试。history/backup/library/pin_board 的「提交成功后才应发生的仓库文件删除」统一收敛到它；引用判定与垃圾文件扫描由中立契约 `contracts::ReferenceInventory` 的领域实现提供（history/authenticity/pin_board 各自实现，应用层注册），cleanup 不再导入画板路径常量。批量清理在连接内建立 `TEMP` 引用表并用 anti-join 一次判定未引用集合，按 512 条分批、每批可取消且幂等提交；`scan_unreferenced` 只报告，`cleanup_unreferenced` 登记摘要后入队重放，`list_pending` 提供只读队列。
+- `src-tauri/src/cleanup.rs`：`pending_file_cleanup` 清理账本——事务内入队、提交后单遍重放、失败留队可重试。history/backup/library/pin_board 的「提交成功后才应发生的仓库文件删除」统一收敛到它；引用判定与垃圾文件扫描由中立契约 `contracts::ReferenceInventory` 的领域实现提供（history/authenticity/pin_board 各自实现，应用层注册），cleanup 不再导入画板路径常量。批量清理在连接内建立 `TEMP` 引用表并用 anti-join 一次判定未引用集合，按 512 条分批、每批可取消且幂等提交；`scan_unreferenced` 只报告，`cleanup_unreferenced` 登记摘要后入队重放，`list_pending` 提供只读队列。v7 拆库后根队列与各作品库队列分开处理：作品内条目用该作品库的引用清单，根队列的 `artworks/<id>` 目录条目是永久删除写下的授权删除，不再被该作品库的记录引用阻止；`external_file` 条目固定留在根库，作品库队列也只接受两种仓库内取值。根队列另有 `external_directory`（外置作品的整个作品目录、库外绝对路径）是 v7 预留取值，清理执行随外置作品接线，当前没有写入方，自动重放按白名单只处理仓库内条目、显式 id 也会被拒绝。垃圾扫描逐作品打开作品库收集引用，作品库损坏或迁移失败时整块跳过，不把受管载荷误报成孤儿。
 - `src-tauri/src/storage.rs`：共享 SQLite 连接、ID、时间、路径与基本校验，不包含领域流程。
 
 `backup` 通过 `history` 切换分支 head，不直接操作作品树；`history` 不读取 ChunkFile；C2PA 与 TrustMark 实现彼此独立，只由认证流水线编排。
@@ -38,7 +38,10 @@
 `artwork_id`，并在函数内用两者解析句柄——它们同时要读写 `artworks/<id>/` 下的分块文件与作品库，
 产物路径比句柄更常用。跨作品查询（调度候选、整库扫描的作品枚举）一律以仓库根为入口。作品级
 Tauri 命令（节点格式/缩略图、恢复、精简、检查点、重新校验）与请求 DTO 显式携带 `artworkId`，
-不再由节点或分支 ID 反查作品。批 2 的句柄在过渡期仍打开根库，拆库后自然落到作品库。
+不再由节点或分支 ID 反查作品。批 6 起 `ArtworkHandle::open_data` 先读根库 schema 版本：v7
+打开作品库，v6 及更早仍打开根库。跨作品只读流程（调度候选、待校验节点、空间统计、备份校验）
+在 v7 从根库作品清单枚举，再逐个打开作品库；作品库不可用时该作品单独跳过或指名失败，不拖垮
+其它作品。alpha.1 仍是全仓单写者。
 
 ## ChunkFile
 
@@ -74,7 +77,7 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 作品级 `artworks/<artwork>/temp/` 同样自动清扫：`AppState::ready_repository_path` 首次成功校验一个仓库路径后执行一次 `cleanup::sweep_artwork_temp`（切换仓库后再次触发，执行前已释放校验缓存锁）。它只删除作品 `temp/` 顶层、修改时间早于同一 30 分钟宽限期的 `.tmp*` 普通文件，不递归、不跟随符号链接、不动目录和其它命名；删除失败只计数并写日志，不阻断仓库打开，缺失作品目录或 `temp/` 按空处理。垃圾扫描继续兜底非 `.tmp*` 孤儿与需要用户确认删除的条目。
 
-**空 id 不再等于「处理全部」**：`retry_pending_file_cleanup` 传空 id 时只重放**仓库内条目**（`repository_file` / `repository_directory`），`external_file` 条目一律跳过。外部条目保存的是仓库之外的绝对路径，删除它等于一条任意路径删除，唯一门槛只是攻击者需要知道目标文件的 SHA-256；若它随启动自动重放，被投毒的仓库就等于自带一条「自动、无确认的删除任意文件」原语。因此外部条目改为在队列里**逐条显式确认**：列表直接展示完整路径、所属作品与期望 SHA-256，点击「确认删除…」后由滑动确认控件（`ConfirmDialog` 的 `slideToConfirm`）承担最终动作，确认后以**显式 id** 调用同一命令执行；「全部重试」按钮在只剩外部条目时禁用，并注明它只重放仓库内条目。既有的「摘要不匹配即不删」约束不变（`cleanup::remove_external_file` 仍只在 SHA-256 相等时删除）。首次启动时应用仍会自动重放一次仓库内条目，队列中的残留仓库内条目即上次未清干净的文件。
+**空 id 不再等于「处理全部」**：`retry_pending_file_cleanup` 传空 id 时只重放**仓库内条目**（`repository_file` / `repository_directory`），`external_file` 条目一律跳过。外部条目保存的是仓库之外的绝对路径，删除它等于一条任意路径删除，唯一门槛只是攻击者需要知道目标文件的 SHA-256；若它随启动自动重放，被投毒的仓库就等于自带一条「自动、无确认的删除任意文件」原语。因此库外条目（`external_file` 与预留的 `external_directory`）改为在队列里**逐条显式确认**：列表直接展示完整路径、所属作品与期望 SHA-256，点击「确认删除…」后由滑动确认控件（`ConfirmDialog` 的 `slideToConfirm`）承担最终动作，确认后以**显式 id** 调用同一命令执行；「全部重试」按钮在只剩外部条目时禁用，并注明它只重放仓库内条目。既有的「摘要不匹配即不删」约束不变（`cleanup::remove_external_file` 仍只在 SHA-256 相等时删除）。首次启动时应用仍会自动重放一次仓库内条目，队列中的残留仓库内条目即上次未清干净的文件。
 
 ## 节点缩略图
 
@@ -129,7 +132,7 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 - 当前 `SCHEMA_VERSION = 6`，新建仓库直接以 v6 落库。打开旧仓库时沿 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级。
 - **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量版本检查同样要求精确匹配当前版本。
-- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；句柄在过渡期仍打开根库，当前仍为 v6 单库。升级协议与批次见
+- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；批 3 已实现拆库迁移底座（只读探测、v1–v5 在线备份工作副本、v6 → v7 逐作品搬运与投影初建），历史表随作品搬入作品库并按源数据初建 `branch_index`。句柄在过渡期仍打开根库，当前仍为 v6 单库。升级协议与批次见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `v4 → v5` 是 0.3 的第一次表重建：画板改为 `pin_board_items` + `pin_board_bitmaps` / `pin_board_texts` 多态结构，旧 `pin_board_images` 与 `image_id` 历史原位迁移；`history_nodes` 追加 `thumbnail`、`thumbnail_version`、`verified_ms`、`verify_error`；删除 `branches` 上 0.2 遗留的 `verified_history_id` / `verified_ms` / `verify_error`；建立 snapshot/delta/认证路径索引与 `repository_backup_runs`。
 - `v5 → v6` 是第二次，一次完成两组互不相关的改动：素材板加入笔迹条目（重建 `pin_board_items` 放开 `kind IN (0,1,2)`、重建 `pin_board_history` 放开 `layer BETWEEN 0 AND 3`，新建 `pin_board_strokes`，见 `docs/modules/pin-board.md`）；`branches` 追加 `last_check_elapsed_ms` / `last_check_mode`（`quick` / `full` / `fallback`）/ `quick_hit_count` 三列，旧行不必回填（两列取 NULL、计数取默认 0）。四张画板表必须一起重建：它们的外键指向 `pin_board_items`，只重建父表会留下指向已删除表的悬空引用。素材板结构口径见 `docs/modules/pin-board.md` 的「存储布局」。
@@ -144,11 +147,13 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 仓储页提供可取消的全库完整性扫描。扫描在共享运行锁、跨进程 owner lock 和仓库 lease 内逐个物化全部历史节点（按链走，见「空闲完整性检查」的「全库扫描按链走」），因此同时覆盖 snapshot 缺失、格式/块损坏、delta 损坏以及数据库摘要不匹配；它同时重写各节点的 `verified_ms` / `verify_error`，单节点失败不中止其余节点，最终以汇总错误返回。设置弹窗打开或操作运行期间由应用层轮询共享备份运行状态，显示当前阶段、确定/不确定进度和统一取消入口；状态预检会阻止把新的设置页长任务排在已有备份操作之后。
 
-备份视图也提供在线整仓备份，用户可见命名统一为“创建备份”。命令在共享运行锁和仓库 lease 内先 checkpoint SQLite WAL，再按扫描、复制、校验、发布阶段把数据库和仓库内全部普通文件逐块复制到同一目标卷的临时 bundle；符号链接、仓库内部输出目录和复制期间变化的文件会被拒绝。复制阶段边复制边计算每个文件的完整 SHA-256 与首尾各 64 KiB 的抽样摘要（整文件摘要与采样算法集中在 `src-tauri/src/digest.rs`，认证、清理与模型校验共用同一份实现），写入 v2 `manifest.json`，生成清单时不再完整重读这些文件；只有副本校验与 checkpoint 会改写的数据库主文件重新取摘要。副本的领域校验由应用层注入的 `contracts::RepositoryIntegrityProvider` 完成（打开副本、历史链 scrub、受控发布文件 scrub），灾备核心不再直接导入 library/authenticity；计数随报告返回。发布前先复核清单：`Sample` 模式只重读每个文件首尾各 64 KiB 的抽样摘要，`Full` 模式完整重读（内部保留的强校验选项），两者都同时核对文件集合与大小；复核通过后才以目录重命名发布。取消或失败会显式清理未发布的临时 bundle，并把清理成功或失败附加到返回错误。命令在复制开始之前（校验目标目录之后）还会清扫目标目录**顶层**残留的未发布暂存目录：只处理名字为 `.lilith-artworks-<32 位十六进制>.tmp`、确实是目录（用 `symlink_metadata` 判断，不跟随符号链接）且修改时间早于 30 分钟宽限期的项，逐个删除并把回收数量与失败数写入返回报告（`reclaimedStagingDirectories` / `failedStagingDirectories`）。宽限期避免误删正在进行（本进程或另一进程）的灾备暂存目录，删除失败只计数、不阻断本次备份；只碰顶层、不递归匹配。应用不持久化上一次的目标目录，因此不提供针对旧目标的独立清扫入口。bundle 内的 `repository/` 是可直接打开的恢复副本，`manifest.json` 位于其外层。分支工作文件是仓库外部输入，不属于整仓备份；恢复后仍需保证相应外部工作文件可用，或为分支重新选择工作文件。备份成功后会把本次结果写入 `repository_backup_runs`（文件数、总字节、历史节点/成品/认证计数、恢复路径与完成时间）；设置页重启后读取最新一行显示最近一次备份，失败写入只记警告，不改变已经成功的备份结果。
+备份视图也提供在线整仓备份，用户可见命名统一为“创建备份”。命令在共享运行锁和仓库 lease 内先 checkpoint SQLite WAL（v7 为根库与全部作品库逐个 checkpoint），再按扫描、复制、校验、发布阶段把数据库和仓库内全部普通文件逐块复制到同一目标卷的临时 bundle；符号链接、仓库内部输出目录和复制期间变化的文件会被拒绝，`.upgrade/` 升级暂存与自检窗口整体排除。复制阶段边复制边计算每个文件的完整 SHA-256 与首尾各 64 KiB 的抽样摘要（整文件摘要与采样算法集中在 `src-tauri/src/digest.rs`，认证、清理与模型校验共用同一份实现），写入 v2 `manifest.json`，生成清单时不再完整重读这些文件；只有副本校验与 checkpoint 会改写的根库与作品库主文件重新取摘要，v7 清单同时记录仍有待投影变更的作品（恢复后启动重放收敛）。副本的领域校验由应用层注入的 `contracts::RepositoryIntegrityProvider` 完成（v7 用 `validate_v7_repository` 校验根库与每个作品库，历史链 scrub 与受控发布文件 scrub 逐作品执行），灾备核心不再直接导入 library/authenticity；计数随报告返回。发布前先复核清单：`Sample` 模式只重读每个文件首尾各 64 KiB 的抽样摘要，`Full` 模式完整重读（内部保留的强校验选项），两者都同时核对文件集合与大小；复核通过后才以目录重命名发布。取消或失败会显式清理未发布的临时 bundle，并把清理成功或失败附加到返回错误。命令在复制开始之前（校验目标目录之后）还会清扫目标目录**顶层**残留的未发布暂存目录：只处理名字为 `.lilith-artworks-<32 位十六进制>.tmp`、确实是目录（用 `symlink_metadata` 判断，不跟随符号链接）且修改时间早于 30 分钟宽限期的项，逐个删除并把回收数量与失败数写入返回报告（`reclaimedStagingDirectories` / `failedStagingDirectories`）。宽限期避免误删正在进行（本进程或另一进程）的灾备暂存目录，删除失败只计数、不阻断本次备份；只碰顶层、不递归匹配。应用不持久化上一次的目标目录，因此不提供针对旧目标的独立清扫入口。bundle 内的 `repository/` 是可直接打开的恢复副本，`manifest.json` 位于其外层。分支工作文件是仓库外部输入，不属于整仓备份；恢复后仍需保证相应外部工作文件可用，或为分支重新选择工作文件。整仓备份遇到单个作品库损坏时整次失败并指名作品，不静默跳过。备份成功后会把本次结果写入 `repository_backup_runs`（文件数、总字节、历史节点/成品/认证计数、恢复路径与完成时间）；设置页重启后读取最新一行显示最近一次备份，失败写入只记警告，不改变已经成功的备份结果。
 
 ## 调度
 
 每个分支保存独立开关与 1 到 10080 分钟的检查间隔。调度线程随 Tauri 应用启动，主窗口隐藏到托盘时继续运行；显式退出时先进入 `shutting_down`、请求取消，再等待调度线程和共享操作锁结束。已经排队但尚未取得锁的任务不会在退出过程中重新清除取消标志或开始备份。分支绑定最终成品后会自动从调度查询排除。分支起点、分支 head 和显式设置的节点会保留完整 snapshot 作为 checkpoint。调度优先级固定为前台等待 > 手动提交 > 到期自动备份 > 空闲完整性检查；候选按 `due_at`、上次检查时间与分支 ID 组成最小堆，`due_at` 已把失败退避写入分支自己的 `retry_at_ms`，因此一条分支失败不会把整支队列停 60 秒。
+
+v7 的调度候选只读根库 `branch_index`：`source_path` / `source_path_key`、检查间隔、重试时间、上次检查与成功、耗时、快速命中计数、工作文件大小与 `final_artifact_locked` 都在投影里，轮询不再逐个打开作品库。分支状态写入仍落在作品库，提交后立即重放投影；投影最多滞后一次重放窗口，只会让到期判断晚一轮，不会丢数据。真实执行前仍由作品库重新读取分支并复查资格。`latest_history_write_ms` 与待校验节点在 v7 逐个作品库统计后合并；单个作品库不可用时跳过它并继续其它作品。待校验节点与 v6 同口径只统计仍在作品树中的作品（回收站里的作品不参与），每个作品库最多取一个批次上限再合并截断。alpha.1 保持仓库级静默门控；作品级让位与轮转随批 7 的锁作用域一起做。
 
 自动备份支持快速检查与全量检查两种方式，由分支级 `backup_quick_enabled` 逐分支决定，调度器只读该标志。全局设置 `automaticBackupCheckMode`（`quick` / `full`，默认 `quick`）只是"默认检查方式"：在创建 Artwork 与创建分支时写入 `backup_quick_enabled` 作为初始值，此后不参与运行时判定，用户可在分支设置里独立开关。快速检查比较工作文件的大小与上次全量检查成功后记录的 cheap fingerprint（`last_source_size` / `last_source_modified_ms`，由 `run_backup` 在提交或确认内容未变化时写入）：指纹算法版本为 2，内容是 SHA-256 覆盖版本字节、大小、修改时间（按文件系统实际精度参与，只有整秒也接受）、首 64 KiB 与尾 64 KiB 采样，取摘要前 8 字节并把最高位清零后复用 `last_source_modified_ms` 的整数列存储（不新增 schema）。一致时直接记为内容未变化并推进检查时间，不打开工作文件（主动审计轮次例外，见下段）；缺少基线（如尚无任何提交）、旧数据里保存的是裸 mtime（与新指纹必然不等，因此自然退回一次全量并重写基线）、源文件元数据不可用或不是普通文件、首尾采样读取失败、大小或指纹不一致时，退回完整流程。退化原因按分支去重记录：缺少基线、元数据不可用、不是普通文件、采样读取失败是 `warn`（快速检查在这些分支上系统性不可用）；大小或指纹不一致是 `info`（保存文件本来就会改变它们）；快速检查恢复命中后清空记录。手动提交始终走全量检查。快速检查不校验 head snapshot 的完整性；提交路径也不再复检旧 snapshot，损坏由恢复拒绝、全库扫描与空闲完整性检查（默认关闭）暴露。
 
@@ -197,7 +202,7 @@ History 公开只读的 `next_backup_disable_notice_target` 查询，按分支�
 
 **三态与标记**：`verify_error` 一列承载三态，靠文案前缀分类（`history::classify_verify_failure`），不另建列。链上的受控文件打不开且 `ErrorKind::NotFound` 时写 `文件缺失：`（`VERIFY_MISSING_MARKER`）→ 文件丢失；其余读不出来、摘要不符的情形没有标记 → 文件损坏；目标被别人挡住时写 `无法检查：`（`VERIFY_UNVERIFIABLE_MARKER`）→ 没有结论，文案里点名挡住它的节点及其原因（不再叠加归类标记，避免一句话里出现两个前缀），用户据此知道先修哪一个。判定顺序必须是「无法检查」优先：被挡住的文案会引用原始原因，可能连 `os error 2` 一起带上，否则会被误判成「文件丢失」。旧记录（没有标记）按 `os error 2` 兜底，重查一次后即换用新文案。通过则写 `verified_ms` 并清空错误。
 
-**全库扫描按链走**：`scrub_history` 不再逐节点各自回到 snapshot，而是按作品逐个读出链元数据（`history::artwork_verification_inventory`，作品清单在拆库前取自根库），从每个持有 snapshot 的节点出发沿父链往上走一趟，走过的节点顺带拿到结论。结论经 `history::VerificationWriter` 每 128 条批量提交一次，每个作品一个写入器，作品扫完即提交；扫描取消时未提交的一批丢弃，已提交批次保留。一个节点的内容本来就是由「更新版本的快照 + 一路反向增量」还原出来的，所以这趟遍历与逐节点校验等价，但共享前缀只解析一次：分叉后的共同祖先在一条分支上走过之后，另一条分支到那里就停下，不必每个节点都从 snapshot 重新回溯。走到已有确定结论的节点、或走到自带 snapshot 的祖先（它有独立的物化起点）就停。单步失败时只有那一步的父节点被标成丢失/损坏，它更早的祖先先记「无法检查」；若某个祖先还能经另一条分支到达，那条链会把它校验通过并覆盖掉灰色。块表与载荷分开判断：块表/摘要对不上才终止回溯，单块载荷损坏只影响该节点自己——祖先可能根本不引用那个坏块。没有可达 snapshot 的孤立节点退回单节点内核，归因仍然准确。手动重查复用同一个遍历内核（`walk_verification_inventory`），只是元数据换成分支范围的 `history::branch_verification_inventory`：分支内每个 head、检查点与分支起点都是独立起点，走到下一个 snapshot 或根节点为止，因此一条长链也只需把共享前缀解析一次。
+**全库扫描按链走**：`scrub_history` 不再逐节点各自回到 snapshot，而是按作品逐个读出链元数据（`history::artwork_verification_inventory`；v7 的作品清单取自根库 `artworks`，v6 取自历史表的 `DISTINCT artwork_id`），从每个持有 snapshot 的节点出发沿父链往上走一趟，走过的节点顺带拿到结论。结论经 `history::VerificationWriter` 每 128 条批量提交一次，每个作品一个写入器，作品扫完即提交；扫描取消时未提交的一批丢弃，已提交批次保留。一个节点的内容本来就是由「更新版本的快照 + 一路反向增量」还原出来的，所以这趟遍历与逐节点校验等价，但共享前缀只解析一次：分叉后的共同祖先在一条分支上走过之后，另一条分支到那里就停下，不必每个节点都从 snapshot 重新回溯。走到已有确定结论的节点、或走到自带 snapshot 的祖先（它有独立的物化起点）就停。单步失败时只有那一步的父节点被标成丢失/损坏，它更早的祖先先记「无法检查」；若某个祖先还能经另一条分支到达，那条链会把它校验通过并覆盖掉灰色。块表与载荷分开判断：块表/摘要对不上才终止回溯，单块载荷损坏只影响该节点自己——祖先可能根本不引用那个坏块。没有可达 snapshot 的孤立节点退回单节点内核，归因仍然准确。手动重查复用同一个遍历内核（`walk_verification_inventory`），只是元数据换成分支范围的 `history::branch_verification_inventory`：分支内每个 head、检查点与分支起点都是独立起点，走到下一个 snapshot 或根节点为止，因此一条长链也只需把共享前缀解析一次。
 
 **失效规则**：新提交的节点天然未验证；精简、检查点建立/取消与 snapshot 替换会改写链文件，在同一事务内按作品粗粒度清空 `verified_ms` 与 `verify_error`，受影响节点重新进入待查集合。粗清的代价只是部分节点被重查，正确性无损。
 

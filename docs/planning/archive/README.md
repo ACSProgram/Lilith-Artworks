@@ -91,3 +91,5 @@
 | [2026-12-01-0.3.0-release-and-0.4-baseline.md](records/2026-12-01-0.3.0-release-and-0.4-baseline.md) | 0.3.0 切分与标签事实、维护者 0.4 范围与分支模型决策、表层文档与发行政策同步项。 |
 | [2026-12-01-0.4-batch-1-v7-schema-layout.md](records/2026-12-01-0.4-batch-1-v7-schema-layout.md) | 0.4 批 1：v7 双库建表与表归属清单、`artwork_meta`、作品库句柄、开库作用域改造与验证结论。 |
 | [2026-12-01-0.4-batch-2-artwork-scope-commands.md](records/2026-12-01-0.4-batch-2-artwork-scope-commands.md) | 0.4 批 2：作品级命令与 DTO 带作品 ID、仓储切到 `ArtworkHandle`、前端 `api.ts` / `types.ts` 同步、素材板回收站按作品，以及验证结论。 |
+| [2026-12-01-0.4-batch-3-split-migration.md](records/2026-12-01-0.4-batch-3-split-migration.md) | 0.4 批 3：只读探测、v1–v5 在线备份与冻结链、v6 → v7 拆库搬运与投影初建、单作品失败标记、迁移夹具与验证结论。 |
+| [2026-12-01-0.4-batch-6-cross-artwork-multi-db.md](records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md) | 0.4 批 6：投影 outbox 应用与重放、v7 作品树/搜索/删除/清理/空间统计/整仓备份/调度候选的多库口径、决策、未覆盖项与验证结论。 |

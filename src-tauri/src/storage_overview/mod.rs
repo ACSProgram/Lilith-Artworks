@@ -184,6 +184,8 @@ pub(crate) struct RepositoryStorageOverview {
     pub(crate) compression: StorageCompression,
     pub(crate) artworks: Vec<StorageArtwork>,
     pub(crate) unassigned: Vec<StorageUnassigned>,
+    /// v7 拆库后，作品库不可用而无法统计的作品 ID。单个作品库损坏不拖垮整页。
+    pub(crate) unavailable_artworks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -192,9 +194,12 @@ pub(crate) struct StorageOtherBreakdown {
     pub(crate) sqlite_bytes: u64,
     pub(crate) temp_bytes: u64,
     pub(crate) unrecognized_bytes: u64,
+    /// `.upgrade/` 下的升级暂存与自检窗口残留；单独列出，不混进用户文件。
+    pub(crate) upgrade_residue_bytes: u64,
     pub(crate) sqlite_files: u64,
     pub(crate) temp_files: u64,
     pub(crate) unrecognized_files: u64,
+    pub(crate) upgrade_residue_files: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -232,6 +237,9 @@ pub(crate) struct RepositoryStorageDiskScan {
 }
 
 pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
+    if storage::is_split_repository(root)? {
+        return overview_split(root);
+    }
     let connection = storage::open_repository(root)?;
     overview_from_connection(&connection)
 }
@@ -329,14 +337,101 @@ struct ArtworkAgg {
 /// 数据库记录口径的聚合入口：固定八条批量查询读完全部输入，再在内存里按
 /// 作品 / 分支 / 节点组装，不按行回查数据库。
 fn overview_from_connection(connection: &Connection) -> Result<RepositoryStorageOverview, String> {
-    let library_nodes = load_library_nodes(connection)?;
-    let branches = load_branches(connection)?;
-    let history_nodes = load_history_nodes(connection)?;
-    let edges = load_edges(connection)?;
-    let artifacts = load_artifacts(connection)?;
-    let certifications = load_certifications(connection)?;
-    let boards = load_boards(connection)?;
-    let board_images = load_board_images(connection)?;
+    overview_from_inputs(load_inputs(connection)?)
+}
+
+#[derive(Default)]
+struct OverviewInputs {
+    library_nodes: HashMap<String, LibraryNode>,
+    branches: Vec<BranchInfo>,
+    history_nodes: Vec<HistoryInfo>,
+    edges: Vec<EdgeInfo>,
+    artifacts: Vec<ArtifactInfo>,
+    certifications: Vec<CertificationInfo>,
+    boards: Vec<BoardInfo>,
+    board_images: Vec<BoardImageInfo>,
+}
+
+fn load_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
+    Ok(OverviewInputs {
+        library_nodes: load_library_nodes(connection)?,
+        branches: load_branches(connection)?,
+        history_nodes: load_history_nodes(connection)?,
+        edges: load_edges(connection)?,
+        artifacts: load_artifacts(connection)?,
+        certifications: load_certifications(connection)?,
+        boards: load_boards(connection)?,
+        board_images: load_board_images(connection)?,
+    })
+}
+
+/// 作品库没有作品树：只读取该库自有的历史、认证与素材板数据。
+fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
+    Ok(OverviewInputs {
+        library_nodes: HashMap::new(),
+        branches: load_branches(connection)?,
+        history_nodes: load_history_nodes(connection)?,
+        edges: load_edges(connection)?,
+        artifacts: load_artifacts(connection)?,
+        certifications: load_certifications(connection)?,
+        boards: load_boards(connection)?,
+        board_images: load_board_images(connection)?,
+    })
+}
+
+/// v7 记录口径：作品树与分组来自根库，领域数据逐作品从作品库读取并在内存合并。
+/// 单个作品库损坏只跳过该作品，列入 `unavailable_artworks`，不让整页失败。
+fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
+    let mut inputs = OverviewInputs {
+        library_nodes: load_library_nodes(&storage::open_repository(root)?)?,
+        ..OverviewInputs::default()
+    };
+    let mut unavailable_artworks = Vec::new();
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let connection = match handle.open_data() {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的作品库不可用，跳过空间统计：{error}");
+                unavailable_artworks.push(artwork_id);
+                continue;
+            }
+        };
+        let artwork_inputs = match load_artwork_inputs(&connection) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的空间统计读取失败，已跳过：{error}");
+                unavailable_artworks.push(artwork_id);
+                continue;
+            }
+        };
+        inputs.branches.extend(artwork_inputs.branches);
+        inputs.history_nodes.extend(artwork_inputs.history_nodes);
+        inputs.edges.extend(artwork_inputs.edges);
+        inputs.artifacts.extend(artwork_inputs.artifacts);
+        inputs.certifications.extend(artwork_inputs.certifications);
+        inputs.boards.extend(artwork_inputs.boards);
+        inputs.board_images.extend(artwork_inputs.board_images);
+    }
+    let mut overview = overview_from_inputs(inputs)?;
+    overview.unavailable_artworks = unavailable_artworks;
+    Ok(overview)
+}
+
+fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverview, String> {
+    let OverviewInputs {
+        library_nodes,
+        branches,
+        history_nodes,
+        edges,
+        artifacts,
+        certifications,
+        boards,
+        board_images,
+    } = inputs;
 
     // 归属骨架：library_nodes 提供作品与分组路径，branches 提供作品下的分支。
     let mut artworks: HashMap<String, ArtworkAgg> = HashMap::new();
@@ -670,6 +765,7 @@ fn overview_from_connection(connection: &Connection) -> Result<RepositoryStorage
         },
         artworks: artwork_values,
         unassigned,
+        unavailable_artworks: Vec::new(),
     })
 }
 

@@ -26,7 +26,8 @@ src-tauri/src/app/command_registry.rs  全部 Tauri 命令的注册表（按领�
 src-tauri/src/storage.rs               SQLite 连接配置、仓库/作品库路径、作品库句柄、ID、时间与基础校验，不含领域流程
 src-tauri/src/platform/                跨平台差异唯一入口：路径表示、文件管理器、剪贴板与进程信息（规范见 docs/guides/platform.md）
 src-tauri/src/library/mod.rs           作品树 Tauri 命令边界
-src-tauri/src/library/schema/         仓库格式与建表（`mod.rs`）、v7 双库建表与表归属（`v7.rs`）、迁移（`migrate.rs`）、校验（`validate.rs`）
+src-tauri/src/library/schema/         仓库格式与建表（`mod.rs`）、v7 双库建表与表归属（`v7.rs`）、迁移（`migrate.rs`）、校验（`validate.rs`）、拆库升级（`probe.rs` 只读探测、`source.rs` 旧库工作副本、`split.rs` v6 → v7 搬运与投影初建）
+src-tauri/src/projection.rs           根库投影 outbox 的幂等应用与重放（`branch_index` / `certification_index`）
 src-tauri/src/library/repository/     仓库定位（`discovery.rs`）、作品树（`tree.rs`）、回收站（`trash.rs`）
 src-tauri/src/history/repository/     分支读写（`branches.rs`）、提交/链/检查点/精简（`graph.rs`）、存储元数据与缩略图（`storage.rs`）
 src-tauri/src/history/                 分支、历史节点、创建分支、裁剪和历史图契约
@@ -293,8 +294,11 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 > 建表 SQL、表归属清单与作品库句柄（`storage::ArtworkHandle`）定稿，并把全部开库调用点改成
 > 显式的 `storage::open_repository`；批 2 已让历史、认证与素材板的作品级仓储统一收
 > `&ArtworkHandle`（`backup` 以 root + 作品 ID 自行解析句柄），作品级命令与 DTO 显式携带
-> 作品 ID。运行期仍是下面的单库布局
-> （schema v6），句柄在过渡期打开根库，作品库要到批 3 的拆库迁移才出现。计划正文见
+> 作品 ID；批 3 已实现拆库迁移机制（只读探测、v1–v6 工作副本、v6 → v7 逐作品搬运与投影
+> 初建、单作品失败跳过与迁移夹具）；批 6 已把作品树、搜索、删除与清理、空间统计、整仓备份
+> 与调度候选改成多库口径，并加入投影 outbox 的应用与重放。运行期仍是下面的单库布局
+> （schema v6），句柄只在根库版本为 v7 时打开作品库，拆库执行器与开始界面分别留到批 4、5。
+> 计划正文见
 > `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 - **开库按作用域显式区分**：根级仓储（作品树、根投影、根队列）只经 `storage::open_repository(root)`
@@ -307,7 +311,16 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   `artwork_meta`、`pending_projection`、作品内清理队列）的建表 SQL。`TABLE_OWNERSHIP` 登记
   每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup`
   在两库各有一份，按「数据库 + 表名」判定归属。`pin_board_texts` 的 `bold` / `italic` /
-  `underline` 三列属于 v7 初始形状。
+  `underline` 三列属于 v7 初始形状。根库 `artworks.storage_root` 为外置作品预留
+  （`NULL` 表示库内 `artworks/<id>/`），当前无读写；设计见计划 §15，功能排在批 7 之后。
+  `branch_index` 额外保存调度候选需要的
+  `source_path_key`、创建时间、快速检查计数、上次耗时与工作文件大小，以及
+  `final_artifact_locked`；作品库的 `branches`、`final_artifacts` 与
+  `certification_records` 触发器在同一写事务里写入 `pending_projection`。
+- **投影 outbox**：`src-tauri/src/projection.rs` 是根库投影的唯一应用入口。作品库业务写提交
+  后立即按序号把待处理行幂等 upsert / delete 到 `branch_index` / `certification_index`，
+  成功后再删除待处理行；失败只留下 outbox，由打开作品、启动全量重放（批 4/5 接线）或后台
+  修复继续收敛。树、搜索、调度候选与备份清单读投影或逐作品库汇总，不把领域详情复制进根库。
 
 ```text
 <repository>/

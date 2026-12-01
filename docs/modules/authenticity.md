@@ -75,10 +75,20 @@ RFC 3161 时间戳请求使用无重定向客户端，单次硬超时为 30 秒�
 
 `src-tauri/tests/fixtures/authenticity/` 保存约 40 KB 的公开测试专用 ES256 凭据、128 x 128 源图、真实 C2PA/TrustMark 签名图、覆盖字节被篡改的签名图，以及一份冻结的 `legacy-0.90-trustmark.jpg`（0.90 写出的 tstr 软绑定）。定向 Rust 测试使用生产回读、TrustMark 模型解码与发布校验函数，固定覆盖合格状态、像素水印与 C2PA 中的 record ID/TrustMark ID/全部声明匹配，以及文件替换、C2PA 无效状态和声明不匹配的 fail-closed 行为；旧格式夹具另有独立测试覆盖字段读取、缺断言、字节串（新格式）、CBOR 炸弹与畸形盒。`legacy-0.90-trustmark.jpg` 不得用 `regenerate_c2pa_fixtures` 重签，否则旧格式回归会失去样本；fixture 私钥不得用于生产。
 
-**0.4 计划（进行中）**：发布记录与认证表将随作品库搬进 `artworks/<id>/artwork.sqlite3`，识别搜索改用根库 `certification_index` 投影；当前仍是单库直查。批 2 已让发布页命令与请求 DTO 显式携带 `artworkId`，`publication_target` 会校验分支确实属于该作品，成品预览、记录预览/导出/删除、大小估算与局部图都按同一作品打开；识别搜索与解码保持跨作品，只带查询或标识符。识别算法、C2PA/TrustMark 校验口径与外部图片授权规则不变，计划正文见
+**0.4 计划（进行中）**：发布记录与认证表将随作品库搬进 `artworks/<id>/artwork.sqlite3`，识别搜索改用根库 `certification_index` 投影；当前仍是单库直查。批 2 已让发布页命令与请求 DTO 显式携带 `artworkId`，`publication_target` 会校验分支确实属于该作品，成品预览、记录预览/导出/删除、大小估算与局部图都按同一作品打开；批 3 的拆库迁移已把认证配置、记录与成品搬进作品库，并由源数据初建 `certification_index`。识别搜索与解码保持跨作品，只带查询或标识符。识别算法、C2PA/TrustMark 校验口径与外部图片授权规则不变，计划正文见
 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 识别始终读取 C2PA；严格读取器读不出、或把旧软绑定判为 `claim.malformed` 且确认是本应用旧格式时，回退到只读兼容解析（见上），结果状态明确标为 `LegacyUnverified` 而不是「已验证」。模型不可用时只读取 C2PA 清单，不打开整图，模型可用时还会对整图或用户框选区域解码 TrustMark（区域解码接收拥有的解码图，裁剪后释放原图，不再复制整幅图）。整图解码对小区域水印可能检不出，框选与嵌入区域一致时命中率更高；识别页空状态也写明这一限制，不承诺整图必检出。候选匹配分别使用 C2PA `recordId` 与解码出的 TrustMark ID 查询全库索引；旧 C2PA 记录没有 `recordId` 时回退使用声明中的 TrustMark ID。两组结果按记录 ID 去重并保留 `c2pa` / `trustmark` 证据来源，冲突时同时显示两个通道的候选，不把任一候选自动判为可信。点击候选会切换到所属 Artwork、发布分支并高亮具体导出记录。模型解码本身不等于真实性认证，必须结合 C2PA 验证状态和本地记录判断。
+
+## v7 投影索引
+
+拆库后 `final_artifacts` 与 `certification_records` 留在作品库，根库只保留可重建的
+`certification_index`（记录 ID、作品/分支 ID、水印 ID、记录标题、创建者、输出路径、输出字节、
+校验状态与创建时间）。发布、删除记录或删除/替换成品时，作品库在同一事务里由触发器写入
+`pending_projection`；`src-tauri/src/projection.rs` 按序号幂等地 upsert 或删除根库投影，
+成功后清除待处理行。投影失败不影响发布事务，待处理行保留到下次打开作品、启动重放或后台修复。
+完整记录、C2PA manifest、区域与认证副本路径仍回作品库读取；记录搜索改用全局索引与识别页去
+作品化属于批 8，本批只保证索引随作品库变更收敛。
 
 ## 命令
 

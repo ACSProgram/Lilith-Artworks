@@ -357,6 +357,7 @@ pub(crate) fn commit(
         return Err("提交已取消".into());
     }
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(cleanup_ids)
 }
 
@@ -406,6 +407,7 @@ pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Resul
     // 检查点改变链的物化与释放语义，与下面两个入口一样按作品粗粒度失效。
     clear_artwork_verification(&transaction, &artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(())
 }
 
@@ -606,6 +608,7 @@ pub(crate) fn unmark_checkpoint(
     // 取消检查点把 snapshot 换回反向增量，按作品粗粒度失效校验状态。
     clear_artwork_verification(&transaction, &artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(Some(cleanup_ids))
 }
 
@@ -725,6 +728,7 @@ pub(crate) fn apply_compaction(
     // 改接后子节点及其后续节点都通过新的反向 delta 物化，按作品粗粒度失效。
     clear_artwork_verification(&transaction, &target.artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(cleanup_ids)
 }
 

@@ -170,6 +170,7 @@ pub(crate) fn insert_record(
     .next()
     .ok_or_else(|| "发布记录写入后无法回读".to_owned())?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(inserted)
 }
 
@@ -334,6 +335,7 @@ pub(crate) fn remove_record(
         return Err("找不到发布记录".into());
     }
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(vec![cleanup_id])
 }
 

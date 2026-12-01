@@ -20,47 +20,23 @@ pub(crate) fn scrub_controlled_files(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(u64, u64), String> {
-    let connection = storage::open_repository(root)?;
-    let artifacts = {
-        let mut statement = connection
-            .prepare("SELECT source_path, source_sha256 FROM final_artifacts ORDER BY id")
-            .map_err(storage::database_error)?;
-        let values = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(storage::database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage::database_error)?;
-        values
+    let (artifacts, records) = if storage::is_split_repository(root)? {
+        let mut artifacts = Vec::new();
+        let mut records = Vec::new();
+        for artwork_id in crate::library::artwork_ids(root)? {
+            let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+            let connection = handle.open().map_err(|error| {
+                format!("作品 {artwork_id} 的作品库不可用，无法校验发布文件：{error}")
+            })?;
+            let (mut artwork_artifacts, mut artwork_records) =
+                load_controlled_expectations(&connection)?;
+            artifacts.append(&mut artwork_artifacts);
+            records.append(&mut artwork_records);
+        }
+        (artifacts, records)
+    } else {
+        load_controlled_expectations(&storage::open_repository(root)?)?
     };
-    let records = {
-        let mut statement = connection
-            .prepare(
-                "SELECT id, stored_path, output_sha256, watermark_id, title, creator,
-                        rights_statement, authentication_content
-                 FROM certification_records ORDER BY id",
-            )
-            .map_err(storage::database_error)?;
-        let values = statement
-            .query_map([], |row| {
-                Ok(CertificationExpectation {
-                    id: row.get(0)?,
-                    stored_path: row.get(1)?,
-                    output_sha256: row.get(2)?,
-                    watermark_id: row.get(3)?,
-                    title: row.get(4)?,
-                    creator: row.get(5)?,
-                    rights_statement: row.get(6)?,
-                    authentication_content: row.get(7)?,
-                })
-            })
-            .map_err(storage::database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage::database_error)?;
-        values
-    };
-    drop(connection);
 
     let total = (artifacts.len() + records.len()) as u64;
     let mut checked = 0_u64;
@@ -100,6 +76,51 @@ pub(crate) fn scrub_controlled_files(
         progress(checked, total);
     }
     Ok((artifacts.len() as u64, records.len() as u64))
+}
+
+fn load_controlled_expectations(
+    connection: &rusqlite::Connection,
+) -> Result<(Vec<(String, String)>, Vec<CertificationExpectation>), String> {
+    let artifacts = {
+        let mut statement = connection
+            .prepare("SELECT source_path, source_sha256 FROM final_artifacts ORDER BY id")
+            .map_err(storage::database_error)?;
+        let values = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage::database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?;
+        values
+    };
+    let records = {
+        let mut statement = connection
+            .prepare(
+                "SELECT id, stored_path, output_sha256, watermark_id, title, creator,
+                        rights_statement, authentication_content
+                 FROM certification_records ORDER BY id",
+            )
+            .map_err(storage::database_error)?;
+        let values = statement
+            .query_map([], |row| {
+                Ok(CertificationExpectation {
+                    id: row.get(0)?,
+                    stored_path: row.get(1)?,
+                    output_sha256: row.get(2)?,
+                    watermark_id: row.get(3)?,
+                    title: row.get(4)?,
+                    creator: row.get(5)?,
+                    rights_statement: row.get(6)?,
+                    authentication_content: row.get(7)?,
+                })
+            })
+            .map_err(storage::database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?;
+        values
+    };
+    Ok((artifacts, records))
 }
 
 fn ensure_not_cancelled(cancelled: &impl Fn() -> bool) -> Result<(), String> {

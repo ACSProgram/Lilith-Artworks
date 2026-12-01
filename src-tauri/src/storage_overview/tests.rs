@@ -791,3 +791,58 @@ fn large_repository_aggregation_is_bounded() {
         "聚合耗时 {elapsed:?}，超过灾难性上界"
     );
 }
+
+#[test]
+fn split_repository_aggregates_each_artwork_database() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let relative = format!("artworks/{}/snapshots/node.lbc", fixture.artwork_id);
+    let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, vec![0_u8; 100]).unwrap();
+    let artwork = fixture.artwork_connection(&fixture.artwork_id);
+    artwork
+        .execute(
+            "INSERT INTO history_nodes
+               (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                chunk_file_size, sha256, chunk_count, snapshot_path)
+             VALUES (?1, ?2, ?3, 'Node', 1, 100, 100, ?4, 1, ?5)",
+            params![
+                storage::new_id(),
+                fixture.artwork_id,
+                fixture.branch_id,
+                "a".repeat(64),
+                relative
+            ],
+        )
+        .unwrap();
+    drop(artwork);
+
+    let overview = overview(&fixture.root).unwrap();
+    assert_eq!(overview.artworks.len(), 1);
+    assert_eq!(overview.artworks[0].snapshot_bytes, 100);
+    assert_eq!(overview.artworks[0].branch_count, 1);
+    assert!(overview.unavailable_artworks.is_empty());
+
+    let scan = scan_disk(&fixture.root, || false, |_, _| {}).unwrap();
+    let snapshots = scan
+        .categories
+        .iter()
+        .find(|category| category.kind == StorageKind::Snapshot)
+        .unwrap();
+    assert_eq!(snapshots.bytes, 100);
+    assert!(
+        scan.other_breakdown.sqlite_files >= 2,
+        "根库与作品库都应计入 SQLite 分类：{:?}",
+        scan.other_breakdown
+    );
+}
+
+#[test]
+fn split_overview_reports_an_unavailable_artwork_database() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let database = storage::artwork_database_path(&fixture.root, &fixture.artwork_id);
+    fs::write(&database, b"not a database").unwrap();
+
+    let overview = overview(&fixture.root).unwrap();
+    assert_eq!(overview.unavailable_artworks, vec![fixture.artwork_id]);
+}

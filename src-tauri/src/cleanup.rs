@@ -17,6 +17,13 @@ use crate::{
 const REPOSITORY_FILE: &str = "repository_file";
 const REPOSITORY_DIRECTORY: &str = "repository_directory";
 const EXTERNAL_FILE: &str = "external_file";
+/// 库外目录（外置作品整个作品目录的删除）。
+///
+/// 取值已在 v7 根队列的 CHECK 里预留：`repository_directory` 会被按仓库根解析到
+/// 错误位置，`external_file` 又是「用户导出物」的语义，两者都表达不了库外目录。
+/// 清理执行随外置作品（批 10）接线；在此之前没有写入方，自动重放只认仓库内的
+/// 两种类型，`remove_entry` 对这个取值明确拒绝，不会按仓库相对路径去解析它。
+const EXTERNAL_DIRECTORY: &str = "external_directory";
 
 /// 每批清理的条目数。256–1000 是计划允许的区间；512 在「每批一次事务」与
 /// 「单个文件删除失败的可重试粒度」之间取中，也远低于 SQLite 的绑定参数上限
@@ -227,6 +234,45 @@ pub(crate) fn complete(
 }
 
 pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String> {
+    if storage::is_split_repository(root)? {
+        let requested = cleanup_ids.iter().cloned().collect::<HashSet<_>>();
+        let mut removed = HashSet::new();
+        let mut connection = storage::open_repository(root)?;
+        let transaction = connection.transaction().map_err(storage::database_error)?;
+        for id in &requested {
+            let deleted = transaction
+                .execute("DELETE FROM pending_file_cleanup WHERE id = ?1", [id])
+                .map_err(storage::database_error)?;
+            if deleted > 0 {
+                removed.insert(id.clone());
+            }
+        }
+        transaction.commit().map_err(storage::database_error)?;
+        for artwork_id in crate::library::artwork_ids(root)? {
+            let Ok(handle) = storage::ArtworkHandle::new(root, &artwork_id) else {
+                continue;
+            };
+            let Ok(mut connection) = handle.open_data() else {
+                continue;
+            };
+            let transaction = connection.transaction().map_err(storage::database_error)?;
+            let remaining = requested
+                .iter()
+                .filter(|id| !removed.contains(*id))
+                .cloned()
+                .collect::<Vec<_>>();
+            for id in remaining {
+                let deleted = transaction
+                    .execute("DELETE FROM pending_file_cleanup WHERE id = ?1", [&id])
+                    .map_err(storage::database_error)?;
+                if deleted > 0 {
+                    removed.insert(id);
+                }
+            }
+            transaction.commit().map_err(storage::database_error)?;
+        }
+        return Ok(());
+    }
     let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     complete(&transaction, cleanup_ids)?;
@@ -236,6 +282,9 @@ pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String>
 /// 列出待清理队列（按入队顺序）。只读，不执行任何删除，也不写 `last_attempt_ms`
 /// 或 `last_error`；设置页据此展示路径、原因与上次失败信息，再决定是否重试。
 pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
+    if storage::is_split_repository(root)? {
+        return list_pending_split(root);
+    }
     let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
@@ -270,6 +319,101 @@ pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, Stri
     Ok(entries)
 }
 
+/// v7 待清理队列：根队列与各作品库队列聚合，作品内条目按作品标题标注。
+fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
+    let connection = storage::open_repository(root)?;
+    let mut entries = load_pending_scope(&connection)?;
+    let titles = load_artwork_titles(&connection)?;
+    // 根队列的外部文件条目按导出路径回查认证投影，补上所属作品标题。
+    let mut statement = connection
+        .prepare(
+            "SELECT record.output_path, artwork.title
+               FROM certification_index record
+               JOIN library_nodes artwork ON artwork.id = record.artwork_id",
+        )
+        .map_err(storage::database_error)?;
+    let owners_by_output = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(storage::database_error)?;
+    for entry in &mut entries {
+        entry.artwork_title = owners_by_output.get(&entry.path).cloned();
+    }
+    drop(statement);
+    drop(connection);
+
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let connection = match handle.open_data() {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的作品库不可用，跳过其清理队列：{error}");
+                continue;
+            }
+        };
+        let mut artwork_entries = load_pending_scope(&connection)?;
+        let title = titles.get(&artwork_id).cloned();
+        for entry in &mut artwork_entries {
+            entry.artwork_title = title.clone();
+        }
+        entries.extend(artwork_entries);
+    }
+    entries.sort_by(|left, right| {
+        left.created_ms
+            .cmp(&right.created_ms)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(entries)
+}
+
+fn load_pending_scope(connection: &Connection) -> Result<Vec<PendingCleanupEntry>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, path, path_kind, reason, created_ms, last_attempt_ms,
+                    last_error, expected_sha256
+               FROM pending_file_cleanup ORDER BY created_ms, id",
+        )
+        .map_err(storage::database_error)?;
+    let entries = statement
+        .query_map([], |row| {
+            Ok(PendingCleanupEntry {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                path_kind: row.get(2)?,
+                reason: row.get(3)?,
+                created_ms: row.get(4)?,
+                last_attempt_ms: row.get(5)?,
+                last_error: row.get(6)?,
+                expected_sha256: row.get(7)?,
+                // 所属作品由调用方按队列归属补上：根队列回查认证投影，作品队列
+                // 直接用该作品的标题。
+                artwork_title: None,
+            })
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(entries)
+}
+
+fn load_artwork_titles(connection: &Connection) -> Result<HashMap<String, String>, String> {
+    let mut statement = connection
+        .prepare("SELECT id, title FROM library_nodes WHERE kind = 'artwork'")
+        .map_err(storage::database_error)?;
+    let titles = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(storage::database_error)?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(titles)
+}
+
 /// 执行待清理队列。
 ///
 /// `requested_ids` 为空表示「重放仓库内条目」：仓库文件与仓库目录会被处理，
@@ -300,6 +444,9 @@ fn run_internal(
     requested_ids: &[String],
     cancel: &CancelToken,
 ) -> Result<CleanupReport, String> {
+    if storage::is_split_repository(root)? {
+        return run_split(root, requested_ids, cancel);
+    }
     let requested = requested_ids.iter().cloned().collect::<HashSet<_>>();
     let explicit = !requested.is_empty();
     let mut connection = storage::open_repository(root)?;
@@ -313,46 +460,17 @@ fn run_internal(
             failures: Vec::new(),
         });
     }
-    populate_reference_table(&mut connection)?;
-
     let mut cleaned_count = 0;
     let mut failures = Vec::new();
-    let mut cancelled = false;
-    for batch in entries.chunks(CLEANUP_BATCH_SIZE) {
-        let exact_paths = batch
-            .iter()
-            .filter(|entry| entry.path_kind != REPOSITORY_DIRECTORY)
-            .map(|entry| entry.path.trim())
-            .collect::<Vec<_>>();
-        let referenced = referenced_exact_batch(&connection, &exact_paths)?;
-        let mut outcomes = Vec::with_capacity(batch.len());
-        for entry in batch {
-            if cancel.is_cancelled() {
-                cancelled = true;
-                break;
-            }
-            let reference = if entry.path_kind == REPOSITORY_DIRECTORY {
-                referenced_directory(&connection, &entry.path)?
-            } else {
-                referenced.get(entry.path.trim()).cloned()
-            };
-            let result = match reference {
-                Some(owner) => Err(format!("文件仍被 {owner} 引用，已保留")),
-                None => remove_entry(root, entry),
-            };
-            outcomes.push((entry.id.clone(), entry.path.clone(), result));
-        }
-        commit_batch(
-            &mut connection,
-            &outcomes,
-            &mut cleaned_count,
-            &mut failures,
-        )?;
-        if cancelled {
-            break;
-        }
-    }
-
+    let cancelled = run_scope(
+        &mut connection,
+        root,
+        entries,
+        cancel,
+        false,
+        &mut cleaned_count,
+        &mut failures,
+    )?;
     let pending_count = pending_count_with_connection(&connection)?;
     log::info!(
         "file cleanup finished: cleaned={cleaned_count}, failed={}, pending={pending_count}, cancelled={cancelled}",
@@ -369,6 +487,156 @@ fn run_internal(
         pending_count,
         failures,
     })
+}
+
+/// v7 清理：根队列与各作品库队列分别在自己的连接与事务里处理。
+///
+/// 根队列的作品目录条目是「永久删除作品」写下的授权删除，不再拿引用清单复查：
+/// 作品库里的历史记录仍指向该目录，但那正是随目录一起消失的一方。作品内条目
+/// 仍按该作品库的引用清单复查，不会误删仍被同作品节点引用的文件。
+fn run_split(
+    root: &Path,
+    requested_ids: &[String],
+    cancel: &CancelToken,
+) -> Result<CleanupReport, String> {
+    let requested = requested_ids.iter().cloned().collect::<HashSet<_>>();
+    let explicit = !requested.is_empty();
+    let mut cleaned_count = 0;
+    let mut failures = Vec::new();
+    let mut cancelled = false;
+
+    let mut root_connection = storage::open_repository(root)?;
+    let root_entries = load_pending_entries(&root_connection, &requested, explicit)?;
+    if !root_entries.is_empty() {
+        cancelled = run_scope(
+            &mut root_connection,
+            root,
+            root_entries,
+            cancel,
+            true,
+            &mut cleaned_count,
+            &mut failures,
+        )?;
+    }
+
+    if !cancelled {
+        for artwork_id in crate::library::artwork_ids(root)? {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let mut connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(error) => {
+                    log::warn!("作品 {artwork_id} 的作品库不可用，跳过其清理队列：{error}");
+                    continue;
+                }
+            };
+            let entries = load_pending_entries(&connection, &requested, explicit)?;
+            if entries.is_empty() {
+                continue;
+            }
+            cancelled = run_scope(
+                &mut connection,
+                root,
+                entries,
+                cancel,
+                false,
+                &mut cleaned_count,
+                &mut failures,
+            )?;
+            if cancelled {
+                break;
+            }
+        }
+    }
+
+    let pending_count = pending_count_split(root, &root_connection)?;
+    log::info!(
+        "file cleanup finished (split repository): cleaned={cleaned_count}, failed={}, pending={pending_count}, cancelled={cancelled}",
+        failures.len(),
+    );
+    if cancelled {
+        return Err(format!(
+            "清理已取消（本次已清理 {cleaned_count} 条，队列剩余 {pending_count} 条）"
+        ));
+    }
+    Ok(CleanupReport {
+        cleaned_count,
+        pending_count,
+        failures,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_scope(
+    connection: &mut Connection,
+    root: &Path,
+    entries: Vec<PendingCleanup>,
+    cancel: &CancelToken,
+    skip_references: bool,
+    cleaned_count: &mut usize,
+    failures: &mut Vec<CleanupFailure>,
+) -> Result<bool, String> {
+    if !skip_references {
+        populate_reference_table(connection)?;
+    }
+    let mut cancelled = false;
+    for batch in entries.chunks(CLEANUP_BATCH_SIZE) {
+        let exact_paths = batch
+            .iter()
+            .filter(|entry| entry.path_kind != REPOSITORY_DIRECTORY)
+            .map(|entry| entry.path.trim())
+            .collect::<Vec<_>>();
+        let referenced = if skip_references {
+            HashMap::new()
+        } else {
+            referenced_exact_batch(connection, &exact_paths)?
+        };
+        let mut outcomes = Vec::with_capacity(batch.len());
+        for entry in batch {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let reference = if skip_references {
+                None
+            } else if entry.path_kind == REPOSITORY_DIRECTORY {
+                referenced_directory(connection, &entry.path)?
+            } else {
+                referenced.get(entry.path.trim()).cloned()
+            };
+            let result = match reference {
+                Some(owner) => Err(format!("文件仍被 {owner} 引用，已保留")),
+                None => remove_entry(root, entry),
+            };
+            outcomes.push((entry.id.clone(), entry.path.clone(), result));
+        }
+        commit_batch(connection, &outcomes, cleaned_count, failures)?;
+        if cancelled {
+            break;
+        }
+    }
+    Ok(cancelled)
+}
+
+/// v7 队列总量：根队列 + 每个可用作品库的队列。作品库不可用时只跳过该作品。
+fn pending_count_split(root: &Path, root_connection: &Connection) -> Result<usize, String> {
+    let mut total = pending_count_with_connection(root_connection)?;
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let Ok(handle) = storage::ArtworkHandle::new(root, &artwork_id) else {
+            continue;
+        };
+        let Ok(connection) = handle.open_data() else {
+            continue;
+        };
+        total = total.saturating_add(pending_count_with_connection(&connection)?);
+    }
+    Ok(total)
 }
 
 fn load_pending_entries(
@@ -400,7 +668,11 @@ fn load_pending_entries(
             if explicit {
                 requested.contains(&entry.id)
             } else {
-                entry.path_kind != EXTERNAL_FILE
+                // 白名单而非「非外部文件」：新增的库外取值默认不参与自动重放。
+                matches!(
+                    entry.path_kind.as_str(),
+                    REPOSITORY_FILE | REPOSITORY_DIRECTORY
+                )
             }
         })
         .collect())
@@ -784,17 +1056,23 @@ pub(crate) fn scan_unreferenced(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<Vec<ScanCandidate>, String> {
-    let connection = storage::open_repository(root)?;
+    let split = storage::is_split_repository(root)?;
     let cutoff = storage::now_ms()?.saturating_sub(SCAN_GRACE_MS);
-    let referenced = reference_inventories()
-        .collect_paths(&connection)
-        .map_err(|error| format!("无法读取仓库引用清单：{error}"))?;
-    // 已多余但仍留在数据库里的路径：扫描用领域给出的具体原因，而不是「未被引用」。
-    let redundant = reference_inventories()
-        .collect_redundant(&connection)
-        .map_err(|error| format!("无法读取仓库遗留文件清单：{error}"))?;
-    let mut files = Vec::new();
-    collect_scan_files(root, &mut files)?;
+    let (referenced, redundant, mut files) = if split {
+        collect_split_scan_inputs(root)?
+    } else {
+        let connection = storage::open_repository(root)?;
+        let referenced = reference_inventories()
+            .collect_paths(&connection)
+            .map_err(|error| format!("无法读取仓库引用清单：{error}"))?;
+        // 已多余但仍留在数据库里的路径：扫描用领域给出的具体原因，而不是「未被引用」。
+        let redundant = reference_inventories()
+            .collect_redundant(&connection)
+            .map_err(|error| format!("无法读取仓库遗留文件清单：{error}"))?;
+        let mut files = Vec::new();
+        collect_scan_files(root, &mut files)?;
+        (referenced, redundant, files)
+    };
     files.sort_by(|left, right| left.path.cmp(&right.path));
 
     let total = files.len() as u64;
@@ -848,6 +1126,9 @@ pub(crate) fn cleanup_unreferenced_cancellable(
     paths: &[String],
     cancel: &CancelToken,
 ) -> Result<CleanupReport, String> {
+    if storage::is_split_repository(root)? {
+        return cleanup_unreferenced_split(root, paths, cancel);
+    }
     let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     // 候选里可能包含「记录还在、但已经多余」的文件（检查点冗余增量、兼容列遗留）。
@@ -883,6 +1164,79 @@ pub(crate) fn cleanup_unreferenced_cancellable(
     run_cancellable(root, &cleanup_ids, cancel)
 }
 
+/// v7 垃圾扫描确认：候选按所属作品路由到作品库队列，根目录下的条目进根队列。
+fn cleanup_unreferenced_split(
+    root: &Path,
+    paths: &[String],
+    cancel: &CancelToken,
+) -> Result<CleanupReport, String> {
+    let mut root_paths = Vec::new();
+    let mut artwork_paths: HashMap<String, Vec<String>> = HashMap::new();
+    let known_artworks = crate::library::artwork_ids(root)?
+        .into_iter()
+        .collect::<HashSet<_>>();
+    for path in paths {
+        let absolute = safe_repository_path(root, path)?;
+        if !absolute.is_file() {
+            continue;
+        }
+        match storage::artwork_id_in_relative_path(path) {
+            Some(owner) if known_artworks.contains(owner) => {
+                artwork_paths
+                    .entry(owner.to_owned())
+                    .or_default()
+                    .push(path.clone());
+            }
+            _ => root_paths.push(path.clone()),
+        }
+    }
+
+    let mut cleanup_ids = Vec::new();
+    if !root_paths.is_empty() {
+        let mut connection = storage::open_repository(root)?;
+        let transaction = connection.transaction().map_err(storage::database_error)?;
+        for path in &root_paths {
+            let absolute = safe_repository_path(root, path)?;
+            let expected = sha256_file(&absolute)?;
+            cleanup_ids.push(enqueue_repository_file_with_hash(
+                &transaction,
+                path,
+                &expected,
+                "unreferenced_scan",
+            )?);
+        }
+        transaction.commit().map_err(storage::database_error)?;
+    }
+    for (artwork_id, paths) in artwork_paths {
+        let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+        let mut connection = handle.open_data()?;
+        let transaction = connection.transaction().map_err(storage::database_error)?;
+        reference_inventories()
+            .forget_deleted(&transaction, &paths)
+            .map_err(|error| format!("无法清除作品 {artwork_id} 已删除文件的记录：{error}"))?;
+        for path in &paths {
+            let absolute = safe_repository_path(root, path)?;
+            let expected = sha256_file(&absolute)?;
+            cleanup_ids.push(enqueue_repository_file_with_hash(
+                &transaction,
+                path,
+                &expected,
+                "unreferenced_scan",
+            )?);
+        }
+        transaction.commit().map_err(storage::database_error)?;
+    }
+    if cleanup_ids.is_empty() {
+        let connection = storage::open_repository(root)?;
+        return Ok(CleanupReport {
+            cleaned_count: 0,
+            pending_count: pending_count_split(root, &connection)?,
+            failures: Vec::new(),
+        });
+    }
+    run_cancellable(root, &cleanup_ids, cancel)
+}
+
 /// 收集扫描范围内的候选文件。每个 Artwork 的实际布局由领域 provider 自己解释，
 /// 本模块只负责遍历作品目录与统一宽限期/引用判定。目录缺失（如新仓库尚无任何
 /// 作品）按空处理。
@@ -907,6 +1261,51 @@ fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result
     Ok(())
 }
 
+/// v7 垃圾扫描输入：按作品逐个打开作品库收集引用清单，并只扫描该作品目录。
+///
+/// 作品库不可用时整块跳过该作品，既不报告它的文件，也不让单个损坏作品把整次
+/// 扫描变成错误。迁移失败的作品没有作品库，其目录连同载荷是受管数据，同样跳过。
+fn collect_split_scan_inputs(
+    root: &Path,
+) -> Result<
+    (
+        HashMap<String, crate::contracts::ManagedFileOwner>,
+        HashMap<String, &'static str>,
+        Vec<ScanCandidateFile>,
+    ),
+    String,
+> {
+    let mut referenced = HashMap::new();
+    let mut redundant = HashMap::new();
+    let mut files = Vec::new();
+    let inventories = reference_inventories();
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let connection = match handle.open_data() {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的作品库不可用，跳过垃圾扫描：{error}");
+                continue;
+            }
+        };
+        referenced.extend(
+            inventories
+                .collect_paths(&connection)
+                .map_err(|error| format!("无法读取作品 {artwork_id} 的引用清单：{error}"))?,
+        );
+        redundant.extend(
+            inventories
+                .collect_redundant(&connection)
+                .map_err(|error| format!("无法读取作品 {artwork_id} 的遗留文件清单：{error}"))?,
+        );
+        inventories.scan_candidates(&storage::artwork_directory(root, &artwork_id), &mut files)?;
+    }
+    Ok((referenced, redundant, files))
+}
+
 fn system_time_ms(time: std::time::SystemTime) -> Result<i64, String> {
     let duration = time
         .duration_since(std::time::UNIX_EPOCH)
@@ -921,6 +1320,8 @@ fn remove_entry(root: &Path, entry: &PendingCleanup) -> Result<(), String> {
         }
         REPOSITORY_DIRECTORY => remove_repository_directory(root, &entry.path),
         EXTERNAL_FILE => remove_external_file(&entry.path, entry.expected_sha256.as_deref()),
+        // 库外目录的删除语义（只移出库 / 真删）随外置作品一起定义，见常量说明。
+        EXTERNAL_DIRECTORY => Err("库外目录的清理要到外置作品支持后才可用".into()),
         _ => Err("待清理条目的路径类型无效".into()),
     }
 }
@@ -2066,5 +2467,120 @@ mod tests {
         .unwrap()
         .expect("仍是检查点");
         assert!(plan.existing_delta.is_none(), "清理后必须按需重建增量");
+    }
+
+    #[test]
+    fn split_queues_are_aggregated_with_artwork_titles() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+        let transaction = connection.transaction().unwrap();
+        enqueue_repository_file(
+            &transaction,
+            &format!("artworks/{}/snapshots/orphan.lbc", fixture.artwork_id),
+            "history_branch_deletion",
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+
+        let entries = list_pending(&fixture.root).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].artwork_title.as_deref(), Some("Artwork"));
+    }
+
+    #[test]
+    fn split_artwork_queue_entries_are_deleted_from_the_artwork_database() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let relative = format!("artworks/{}/snapshots/orphan.lbc", fixture.artwork_id);
+        let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"orphan").unwrap();
+
+        let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+        let transaction = connection.transaction().unwrap();
+        let id =
+            enqueue_repository_file(&transaction, &relative, "history_branch_deletion").unwrap();
+        transaction.commit().unwrap();
+
+        let report = run(&fixture.root, &[id]).unwrap();
+        assert_eq!(report.cleaned_count, 1);
+        assert!(!path.exists());
+        let remaining: i64 = fixture
+            .artwork_connection(&fixture.artwork_id)
+            .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    /// `external_directory` 只在 v7 根队列里放开，清理执行尚未接线：自动重放必须
+    /// 跳过它，显式 id 也要明确拒绝，而不是按仓库相对路径去删一个库外目录。
+    #[test]
+    fn reserved_external_directory_entries_are_never_replayed_automatically() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let id = "reserved-external-directory";
+        fixture
+            .root_connection()
+            .execute(
+                "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+                 VALUES (?1, 'external_directory', 'E:/external/artwork', 'test', 0)",
+                [id],
+            )
+            .unwrap();
+
+        let report = run(&fixture.root, &[]).unwrap();
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.pending_count, 1);
+        assert_eq!(list_pending(&fixture.root).unwrap().len(), 1);
+
+        let report = run(&fixture.root, &[id.to_owned()]).unwrap();
+        assert_eq!(report.pending_count, 1);
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(report.failures[0].error.contains("外置作品"), "{report:?}");
+    }
+
+    #[test]
+    fn split_scan_and_cleanup_use_the_owning_artwork_references() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let snapshots =
+            crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id).join("snapshots");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        let referenced = snapshots.join(format!("{}.lbc", storage::new_id()));
+        let orphan = snapshots.join(format!("{}.lbc", storage::new_id()));
+        std::fs::write(&referenced, b"referenced").unwrap();
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 60);
+        filetime::set_file_mtime(&referenced, filetime::FileTime::from_system_time(old)).unwrap();
+        filetime::set_file_mtime(&orphan, filetime::FileTime::from_system_time(old)).unwrap();
+
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        artwork
+            .execute(
+                "INSERT INTO history_nodes
+                   (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                    chunk_file_size, sha256, chunk_count, snapshot_path)
+                 VALUES (?1, ?2, ?3, 'Node', 1, 10, 10, ?4, 1, ?5)",
+                rusqlite::params![
+                    storage::new_id(),
+                    fixture.artwork_id,
+                    fixture.branch_id,
+                    "a".repeat(64),
+                    storage::relative_path(&fixture.root, &referenced).unwrap()
+                ],
+            )
+            .unwrap();
+        drop(artwork);
+
+        let candidates = scan_unreferenced(&fixture.root, || false, |_, _| {}).unwrap();
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(
+            candidates[0].path,
+            storage::relative_path(&fixture.root, &orphan).unwrap()
+        );
+
+        let report = cleanup_unreferenced(&fixture.root, &[candidates[0].path.clone()]).unwrap();
+        assert!(report.failures.is_empty());
+        assert!(!orphan.exists());
+        assert!(referenced.exists(), "仍被历史节点引用的快照不能被清理");
     }
 }

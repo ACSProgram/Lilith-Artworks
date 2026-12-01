@@ -1,7 +1,10 @@
 //! v7 双库 schema：根库（目录、投影、队列）与作品库（历史、认证、素材板、outbox）。
 //!
-//! 批 1 只把 v7 建表 SQL 一次定稿并登记表归属；生产仍按 v6 建库，拆库迁移（批 3）
-//! 才使用这里的建表函数。v7 DDL 随 alpha.1 冻结，alpha.2 不新增表、不补列。
+//! 批 1 把 v7 建表 SQL 一次定稿并登记表归属；批 3 的拆库迁移开始使用这里的建表
+//! 函数。v7 DDL 随 alpha.1 冻结，alpha.2 不新增表、不补列。
+//!
+//! 根库 `artworks.migration_failed_reason` 是拆库升级的失败标记：单个作品迁移失败时
+//! 根库仍保留它的作品行，选中时据此说明「历史记录未迁移，图片与成品文件仍在」。
 //!
 //! 两套建表都从空白开始：迁移只做数据搬运，不复用旧版本的建表步骤，也不把旧单库
 //! 指向 `artworks(id)` 的外键与触发器原样复制到作品库。作品库用 `artwork_meta`
@@ -188,11 +191,16 @@ const ROOT_TABLES_SQL: &str = "
              CREATE INDEX library_nodes_trash
                ON library_nodes(trashed_ms, trash_root_id);
 
+             -- storage_root：作品库与载荷的位置。NULL 表示库内（artworks/<id>/），
+             -- 非空是该作品外部根的绝对路径。外置作品功能尚未接线，本列在 v7 先行预留：
+             -- alpha.1 发布即冻结 v7 表结构，事后补列只能等 v8 迁移。
              CREATE TABLE artworks (
                id TEXT PRIMARY KEY REFERENCES library_nodes(id) ON DELETE CASCADE,
                description TEXT NOT NULL DEFAULT '',
                created_ms INTEGER NOT NULL,
-               updated_ms INTEGER NOT NULL
+               updated_ms INTEGER NOT NULL,
+               migration_failed_reason TEXT,
+               storage_root TEXT CHECK (storage_root IS NULL OR length(storage_root) > 0)
              );
 
              CREATE TABLE branch_index (
@@ -200,6 +208,8 @@ const ROOT_TABLES_SQL: &str = "
                artwork_id TEXT NOT NULL,
                title TEXT NOT NULL,
                source_path TEXT NOT NULL,
+               source_path_key TEXT NOT NULL,
+               created_ms INTEGER NOT NULL,
                backup_enabled INTEGER NOT NULL CHECK (backup_enabled IN (0, 1)),
                backup_interval_minutes INTEGER NOT NULL
                  CHECK (backup_interval_minutes BETWEEN 1 AND 10080),
@@ -207,10 +217,17 @@ const ROOT_TABLES_SQL: &str = "
                last_check_ms INTEGER,
                last_success_ms INTEGER,
                last_error TEXT,
+               last_check_elapsed_ms INTEGER,
                consecutive_backup_failures INTEGER NOT NULL DEFAULT 0
                  CHECK (consecutive_backup_failures >= 0),
                backup_disable_notice_pending INTEGER NOT NULL DEFAULT 0
                  CHECK (backup_disable_notice_pending IN (0, 1)),
+               backup_quick_enabled INTEGER NOT NULL DEFAULT 0
+                 CHECK (backup_quick_enabled IN (0, 1)),
+               quick_hit_count INTEGER NOT NULL DEFAULT 0 CHECK (quick_hit_count >= 0),
+               last_source_size INTEGER,
+               final_artifact_locked INTEGER NOT NULL DEFAULT 0
+                 CHECK (final_artifact_locked IN (0, 1)),
                updated_ms INTEGER NOT NULL
              );
              CREATE INDEX branch_index_artwork ON branch_index(artwork_id);
@@ -236,9 +253,13 @@ const ROOT_TABLES_SQL: &str = "
              CREATE INDEX certification_index_created
                ON certification_index(created_ms DESC, record_id);
 
+             -- external_directory 为外置作品预留：作品库与载荷在仓库之外时，删除整个作品
+             -- 目录发生在仓库外，repository_directory 会被按仓库根解析到错误位置。取值
+             -- 现在只放开校验，清理器尚未接线（外置作品排在 alpha.2 之后）；v7 CHECK 冻结
+             -- 后补取值要重建表，所以与 storage_root 一样先行预留。
              CREATE TABLE pending_file_cleanup (
                id TEXT PRIMARY KEY,
-               path_kind TEXT NOT NULL CHECK (path_kind IN ('repository_file', 'repository_directory', 'external_file')),
+               path_kind TEXT NOT NULL CHECK (path_kind IN ('repository_file', 'repository_directory', 'external_file', 'external_directory')),
                path TEXT NOT NULL,
                expected_sha256 TEXT CHECK (expected_sha256 IS NULL OR length(expected_sha256) = 64),
                reason TEXT NOT NULL,
@@ -512,6 +533,102 @@ const ARTWORK_TABLES_SQL: &str = "
              CREATE INDEX pending_projection_artwork
                ON pending_projection(artwork_id, seq);
 
+             -- 投影 outbox 由作品库触发器写入：写业务数据的事务同时也是写待投影行的事务，
+             -- 不存在「业务成功但没记待投影」。同一键只保留最新一条，重放按序号顺序执行，
+             -- 应用层用幂等 upsert / delete 收敛根库投影。
+             CREATE TRIGGER branches_projection_insert
+             AFTER INSERT ON branches
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'branch' AND change_key = NEW.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               VALUES (NEW.artwork_id, 'branch', NEW.id, 'upsert',
+                       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
+             END;
+
+             CREATE TRIGGER branches_projection_update
+             AFTER UPDATE ON branches
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'branch' AND change_key = NEW.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               VALUES (NEW.artwork_id, 'branch', NEW.id, 'upsert',
+                       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
+             END;
+
+             CREATE TRIGGER branches_projection_delete
+             AFTER DELETE ON branches
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'branch' AND change_key = OLD.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               VALUES (OLD.artwork_id, 'branch', OLD.id, 'delete',
+                       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
+             END;
+
+             CREATE TRIGGER final_artifacts_projection_insert
+             AFTER INSERT ON final_artifacts
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'branch' AND change_key = NEW.branch_id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               SELECT artwork_id, 'branch', NEW.branch_id, 'upsert',
+                      CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 FROM branches WHERE id = NEW.branch_id;
+             END;
+
+             CREATE TRIGGER final_artifacts_projection_delete
+             AFTER DELETE ON final_artifacts
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'branch' AND change_key = OLD.branch_id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               SELECT artwork_id, 'branch', OLD.branch_id, 'upsert',
+                      CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 FROM branches WHERE id = OLD.branch_id;
+             END;
+
+             CREATE TRIGGER certification_projection_insert
+             AFTER INSERT ON certification_records
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'certification' AND change_key = NEW.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               SELECT artwork_id, 'certification', NEW.id, 'upsert',
+                      CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 FROM branches WHERE id = NEW.branch_id;
+             END;
+
+             CREATE TRIGGER certification_projection_update
+             AFTER UPDATE ON certification_records
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'certification' AND change_key = NEW.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               SELECT artwork_id, 'certification', NEW.id, 'upsert',
+                      CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 FROM branches WHERE id = NEW.branch_id;
+             END;
+
+             CREATE TRIGGER certification_projection_delete
+             AFTER DELETE ON certification_records
+             BEGIN
+               DELETE FROM pending_projection
+                WHERE change_kind = 'certification' AND change_key = OLD.id;
+               INSERT INTO pending_projection
+                 (artwork_id, change_kind, change_key, payload, created_ms)
+               SELECT artwork_id, 'certification', OLD.id, 'delete',
+                      CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 FROM branches WHERE id = OLD.branch_id;
+             END;
+
              CREATE INDEX history_nodes_snapshot_path
                ON history_nodes(snapshot_path) WHERE snapshot_path IS NOT NULL;
              CREATE INDEX history_nodes_delta_path
@@ -619,6 +736,17 @@ mod tests {
             .collect()
     }
 
+    fn columns(connection: &Connection, table: &str) -> BTreeSet<String> {
+        let mut statement = connection
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect()
+    }
+
     #[test]
     fn root_database_tables_match_the_ownership_manifest() {
         let connection = Connection::open_in_memory().unwrap();
@@ -631,6 +759,100 @@ mod tests {
         let connection = Connection::open_in_memory().unwrap();
         create_artwork(&connection, ARTWORK_ID).unwrap();
         assert_eq!(table_names(&connection), declared_tables(DbKind::Artwork));
+    }
+
+    #[test]
+    fn root_artworks_carry_a_migration_failure_marker() {
+        let connection = Connection::open_in_memory().unwrap();
+        create_root(&connection).unwrap();
+        assert!(columns(&connection, "artworks").contains("migration_failed_reason"));
+    }
+
+    /// 外置作品功能未接线，但列必须在 v7 就位：v7 DDL 随首个 v7 版本冻结，
+    /// 事后补列只能走 v8 迁移。
+    #[test]
+    fn root_artworks_reserve_the_external_storage_root() {
+        let connection = Connection::open_in_memory().unwrap();
+        create_root(&connection).unwrap();
+        assert!(columns(&connection, "artworks").contains("storage_root"));
+        connection
+            .execute(
+                "INSERT INTO library_nodes (id, parent_id, kind, title, position, created_ms, updated_ms)
+                 VALUES ('n1', NULL, 'artwork', 'A', 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+        // 空串不是合法位置：库内统一用 NULL 表示。
+        let inserted = connection.execute(
+            "INSERT INTO artworks (id, created_ms, updated_ms, storage_root)
+             VALUES ('n1', 0, 0, '')",
+            [],
+        );
+        assert!(inserted.is_err());
+    }
+
+    /// 库外目录的删除只能由根队列表达：`repository_directory` 会被按仓库根解析，
+    /// `external_file` 又是「用户导出物」的语义。取值必须在 v7 就放开，否则外置作品
+    /// 落地时要重建表；作品库队列继续拒绝一切库外取值。
+    #[test]
+    fn pending_cleanup_reserves_the_external_directory_kind() {
+        let root = Connection::open_in_memory().unwrap();
+        create_root(&root).unwrap();
+        let inserted = root.execute(
+            "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+             VALUES ('c1', 'external_directory', 'E:/external/artwork', 'permanent_artwork_deletion', 0)",
+            [],
+        );
+        assert!(inserted.is_ok());
+
+        let artwork = Connection::open_in_memory().unwrap();
+        create_artwork(&artwork, ARTWORK_ID).unwrap();
+        for kind in ["external_file", "external_directory"] {
+            let rejected = artwork.execute(
+                "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+                 VALUES (?1, ?2, 'E:/external/artwork', 'test', 0)",
+                rusqlite::params![kind, kind],
+            );
+            assert!(rejected.is_err(), "作品库队列不接受 {kind}");
+        }
+    }
+
+    /// v6 的每一列在 v7 都要有归属。
+    ///
+    /// 拆库会按显式列清单搬运数据，漏掉一列就是静默丢字段；这个测试把「有没有归属」
+    /// 变成结构断言，不依赖某条迁移用例恰好覆盖到那一列。表改名（`pin_board_images`
+    /// → `pin_board_bitmaps`）在 v6 侧就已经完成，因此这里按同名表比对。
+    #[test]
+    fn v7_carries_every_v6_column() {
+        let v6 = Connection::open_in_memory().unwrap();
+        super::super::create(&v6).unwrap();
+        let v7_root = Connection::open_in_memory().unwrap();
+        create_root(&v7_root).unwrap();
+        let v7_artwork = Connection::open_in_memory().unwrap();
+        create_artwork(&v7_artwork, ARTWORK_ID).unwrap();
+        let artwork_tables = table_names(&v7_artwork);
+        let root_tables = table_names(&v7_root);
+
+        let mut missing = Vec::new();
+        for table in table_names(&v6) {
+            let v6_columns = columns(&v6, &table);
+            let target = if artwork_tables.contains(&table) {
+                (&v7_artwork, "artwork")
+            } else if root_tables.contains(&table) {
+                (&v7_root, "root")
+            } else {
+                missing.push(format!("缺少表 {table}（v6 列：{v6_columns:?}）"));
+                continue;
+            };
+            let absent = v6_columns
+                .difference(&columns(target.0, &table))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !absent.is_empty() {
+                missing.push(format!("{table} [{}] 缺少列 {absent:?}", target.1));
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     #[test]
@@ -653,6 +875,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored_version, V7_SCHEMA_VERSION);
+    }
+
+    /// 运行期靠 `storage::SPLIT_SCHEMA_VERSION` 决定是否走多库路径。它不导入 schema
+    /// （避免存储层依赖领域建表模块），因此这里断言两者相等。
+    #[test]
+    fn runtime_split_version_matches_the_ddl() {
+        assert_eq!(crate::storage::SPLIT_SCHEMA_VERSION, V7_SCHEMA_VERSION);
     }
 
     #[test]

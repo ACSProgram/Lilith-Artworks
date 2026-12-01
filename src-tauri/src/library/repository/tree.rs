@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     path::Path,
 };
 
@@ -23,6 +24,9 @@ const MAX_SEARCH_CHARS: usize = 160;
 const MAX_SEARCH_RESULTS: usize = 100;
 
 pub(crate) fn list_tree(root: &Path) -> Result<LibraryTree, String> {
+    if crate::storage::is_split_repository(root)? {
+        return list_split_tree(root);
+    }
     let connection = open(root)?;
     list_tree_with_connection(&connection)
 }
@@ -37,15 +41,20 @@ pub(crate) fn search(root: &Path, query: &str) -> Result<Vec<LibrarySearchResult
     }
     let query_key = query.to_lowercase();
     let connection = open(root)?;
+    let source_path_sql = if crate::storage::is_split_repository(root)? {
+        "(SELECT source_path FROM branch_index
+          WHERE artwork_id = n.id ORDER BY created_ms, branch_id LIMIT 1)"
+    } else {
+        "(SELECT source_path FROM branches
+          WHERE artwork_id = n.id ORDER BY created_ms, id LIMIT 1)"
+    };
     let mut statement = connection
-        .prepare(
-            "SELECT n.id, n.parent_id, n.kind, n.title,
-                    (SELECT source_path FROM branches
-                     WHERE artwork_id = n.id ORDER BY created_ms, id LIMIT 1)
+        .prepare(&format!(
+            "SELECT n.id, n.parent_id, n.kind, n.title, {source_path_sql}
              FROM library_nodes n
              WHERE n.trashed_ms IS NULL
-             ORDER BY n.parent_id, n.position, n.id",
-        )
+             ORDER BY n.parent_id, n.position, n.id"
+        ))
         .map_err(database_error)?;
     let rows = statement
         .query_map([], |row| {
@@ -125,6 +134,17 @@ pub(crate) fn create_artwork(
     } else {
         normalize_source_path(root, source_path)?
     };
+    if crate::storage::is_split_repository(root)? {
+        return create_split_artwork(
+            root,
+            parent_id,
+            title,
+            branch_title,
+            &source_display,
+            &source_key,
+            backup_quick_enabled,
+        );
+    }
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     ensure_group_parent(&transaction, parent_id)?;
@@ -171,6 +191,96 @@ pub(crate) fn create_artwork(
         )
         .map_err(database_error)?;
     transaction.commit().map_err(database_error)?;
+    Ok(CreatedArtwork {
+        artwork_id,
+        branch_id,
+    })
+}
+
+/// v7 新建作品：先建作品库与首条分支，再提交根库作品树事务；根库失败则删除刚建的
+/// 作品库，避免留下没有目录行的孤立文件。
+#[allow(clippy::too_many_arguments)]
+fn create_split_artwork(
+    root: &Path,
+    parent_id: Option<&str>,
+    title: &str,
+    branch_title: &str,
+    source_display: &str,
+    source_key: &str,
+    backup_quick_enabled: bool,
+) -> Result<CreatedArtwork, String> {
+    let now = now_ms()?;
+    let artwork_id = new_id();
+    let branch_id = new_id();
+    let directory = crate::storage::artwork_directory(root, &artwork_id);
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("无法创建作品目录 {}：{error}", directory.display()))?;
+    let database = crate::storage::artwork_database_path(root, &artwork_id);
+
+    let created = (|| -> Result<(), String> {
+        let connection = crate::storage::create_database(&database)?;
+        crate::library::schema::create_v7_artwork(&connection, &artwork_id)?;
+        connection
+            .execute(
+                "INSERT INTO branches
+                 (id, artwork_id, title, source_path, source_path_key, backup_quick_enabled,
+                  created_ms, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    branch_id,
+                    artwork_id,
+                    branch_title.trim(),
+                    source_display,
+                    source_key,
+                    i64::from(backup_quick_enabled),
+                    now
+                ],
+            )
+            .map_err(database_error)?;
+        Ok(())
+    })();
+    if let Err(error) = created {
+        let _ = fs::remove_dir_all(&directory);
+        return Err(error);
+    }
+
+    let root_result = (|| -> Result<(), String> {
+        let mut connection = open(root)?;
+        let transaction = connection.transaction().map_err(database_error)?;
+        ensure_group_parent(&transaction, parent_id)?;
+        let position: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
+                 WHERE parent_id IS ?1 AND trashed_ms IS NULL",
+                [parent_id],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        transaction
+            .execute(
+                "INSERT INTO library_nodes
+                 (id, parent_id, kind, title, position, created_ms, updated_ms)
+                 VALUES (?1, ?2, 'artwork', ?3, ?4, ?5, ?5)",
+                params![artwork_id, parent_id, title.trim(), position, now],
+            )
+            .map_err(database_error)?;
+        transaction
+            .execute(
+                "INSERT INTO artworks (id, created_ms, updated_ms) VALUES (?1, ?2, ?2)",
+                params![artwork_id, now],
+            )
+            .map_err(database_error)?;
+        transaction.commit().map_err(database_error)
+    })();
+    if let Err(error) = root_result {
+        let _ = fs::remove_dir_all(&directory);
+        return Err(error);
+    }
+
+    if let Err(error) = crate::projection::apply_artwork(root, &artwork_id) {
+        // 投影滞后不影响新建成功：作品树仍可见，下一次打开或启动会收敛。
+        log::warn!("新建作品 {artwork_id} 后投影应用失败，待重放：{error}");
+    }
     Ok(CreatedArtwork {
         artwork_id,
         branch_id,
@@ -381,6 +491,109 @@ fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, Str
                 branch_count: primary.map_or(0, |(_, count, _)| *count),
                 backup_disable_notice_count: primary.map_or(0, |(_, _, count)| *count),
                 primary_branch: primary.map(|(branch, _, _)| branch.clone()),
+                migration_failed_reason: None,
+            });
+        }
+    }
+    let nodes = build_tree(rows)?;
+    Ok(LibraryTree {
+        nodes,
+        group_count,
+        artwork_count,
+    })
+}
+
+/// v7 作品树：只读根库，分支摘要来自 `branch_index`，不逐个打开作品库。
+fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
+    let connection = open(root)?;
+    let mut branch_statement = connection
+        .prepare(
+            "SELECT artwork_id, branch_id, title, source_path, created_ms,
+                    backup_disable_notice_pending
+               FROM branch_index
+              ORDER BY artwork_id, created_ms, branch_id",
+        )
+        .map_err(database_error)?;
+    let branch_rows = branch_statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PrimaryBranch {
+                    id: row.get(1)?,
+                    title: row.get(2)?,
+                    source_path: row.get(3)?,
+                },
+                row.get::<_, i64>(4)?,
+                row.get::<_, bool>(5)?,
+            ))
+        })
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    let mut branch_by_artwork: HashMap<String, (PrimaryBranch, u64, u64)> = HashMap::new();
+    for (artwork_id, branch, _created_ms, notice) in branch_rows {
+        let entry = branch_by_artwork
+            .entry(artwork_id)
+            .or_insert_with(|| (branch.clone(), 0, 0));
+        entry.1 += 1;
+        entry.2 += u64::from(notice);
+    }
+
+    let mut statement = connection
+        .prepare(
+            "SELECT n.id, n.parent_id, n.kind, n.title, n.position, n.updated_ms
+             FROM library_nodes n
+             WHERE n.trashed_ms IS NULL
+             ORDER BY n.parent_id, n.position, n.id",
+        )
+        .map_err(database_error)?;
+    let mut rows = statement
+        .query_map([], |row| {
+            Ok(LibraryNode {
+                id: row.get(0)?,
+                parent_id: row.get(1)?,
+                kind: row.get(2)?,
+                title: row.get(3)?,
+                position: row.get(4)?,
+                updated_ms: row.get(5)?,
+                children: Vec::new(),
+                artwork: None,
+            })
+        })
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+
+    let descriptions = connection
+        .prepare("SELECT id, description, migration_failed_reason FROM artworks")
+        .map_err(database_error)?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?),
+            ))
+        })
+        .map_err(database_error)?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(database_error)?;
+    let mut group_count = 0;
+    let mut artwork_count = 0;
+    for node in &mut rows {
+        if node.kind == "group" {
+            group_count += 1;
+        } else {
+            artwork_count += 1;
+            let primary = branch_by_artwork.get(&node.id);
+            let (description, migration_failed_reason) = descriptions
+                .get(&node.id)
+                .map(|(description, reason)| (description.clone(), reason.clone()))
+                .unwrap_or_default();
+            node.artwork = Some(ArtworkSummary {
+                description,
+                branch_count: primary.map_or(0, |(_, count, _)| *count),
+                backup_disable_notice_count: primary.map_or(0, |(_, _, count)| *count),
+                primary_branch: primary.map(|(branch, _, _)| branch.clone()),
+                migration_failed_reason,
             });
         }
     }
@@ -755,5 +968,102 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("分支工作文件"), "{error}");
+    }
+
+    #[test]
+    fn split_tree_reads_branch_summaries_from_the_root_projection() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let second = fixture.insert_branch(&fixture.artwork_id, "Second");
+        // 确保主分支仍是先创建的那条：同一毫秒内的创建时间不足以排序。
+        fixture
+            .artwork_connection(&fixture.artwork_id)
+            .execute(
+                "UPDATE branches SET created_ms = created_ms + 1000 WHERE id = ?1",
+                [&second],
+            )
+            .unwrap();
+
+        let tree = list_tree(&fixture.root).unwrap();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == fixture.artwork_id)
+            .unwrap();
+        let summary = node.artwork.as_ref().unwrap();
+        assert_eq!(summary.primary_branch.as_ref().unwrap().title, "Main");
+        assert_eq!(
+            summary.branch_count, 1,
+            "第二条分支尚未重放，投影允许短暂过期"
+        );
+        assert!(summary.migration_failed_reason.is_none());
+
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let tree = list_tree(&fixture.root).unwrap();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == fixture.artwork_id)
+            .unwrap();
+        assert_eq!(node.artwork.as_ref().unwrap().branch_count, 2);
+    }
+
+    #[test]
+    fn split_search_uses_the_branch_projection() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        artwork
+            .execute(
+                "UPDATE branches SET source_path = 'C:/outside/main.psd',
+                        source_path_key = 'c:/outside/main.psd' WHERE id = ?1",
+                [&fixture.branch_id],
+            )
+            .unwrap();
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+
+        let results = search(&fixture.root, "main.psd").unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, fixture.artwork_id);
+        assert_eq!(
+            results[0].source_path.as_deref(),
+            Some("C:/outside/main.psd")
+        );
+    }
+
+    #[test]
+    fn split_create_artwork_writes_the_artwork_database_before_the_tree_row() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let source = fixture._directory.path().join("source.psd");
+        std::fs::write(&source, b"source").unwrap();
+
+        let created = create_artwork(&fixture.root, None, "New", "Main", &source, false).unwrap();
+        let database = crate::storage::artwork_database_path(&fixture.root, &created.artwork_id);
+        assert!(database.is_file());
+        let root = fixture.root_connection();
+        let node: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM library_nodes WHERE id = ?1",
+                [&created.artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(node, 1);
+        let branch = fixture
+            .artwork_connection(&created.artwork_id)
+            .query_row(
+                "SELECT COUNT(*) FROM branches WHERE id = ?1",
+                [&created.branch_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(branch, 1);
+        let indexed: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM branch_index WHERE branch_id = ?1",
+                [&created.branch_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 1);
     }
 }

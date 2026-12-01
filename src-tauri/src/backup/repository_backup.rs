@@ -72,6 +72,9 @@ struct RepositoryBackupManifest {
     history_nodes: u64,
     final_artifacts: u64,
     certification_records: u64,
+    /// v7 备份时仍有待投影变更的作品；恢复后启动重放会收敛，但清单要能看见。
+    #[serde(default)]
+    pending_projection_artworks: Vec<String>,
     files: Vec<ManifestFile>,
 }
 
@@ -243,7 +246,7 @@ pub(crate) fn create_repository_backup(
     };
     ensure_not_cancelled(cancel)?;
     progress("正在固定数据库一致性视图", 0, 0);
-    checkpoint_database(root)?;
+    checkpoint_repository(root)?;
 
     progress("正在扫描仓库文件", 0, 0);
     let source_files = collect_repository_files(root)?;
@@ -306,7 +309,7 @@ pub(crate) fn create_repository_backup(
             cancel,
             &mut |label, current, total| progress(label, current, total),
         )?;
-        checkpoint_database(&repository_copy)?;
+        checkpoint_repository(&repository_copy)?;
         remove_database_sidecars(&repository_copy)?;
 
         let copied_files = collect_repository_files(&repository_copy)?;
@@ -329,10 +332,9 @@ pub(crate) fn create_repository_backup(
                 .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
             // 复制摘要可直接复用；只有副本校验与 checkpoint 会改写数据库主文件，
             // 对它重新取完整与抽样摘要。
-            let digests = match copied_digests
-                .get(&relative)
-                .filter(|digests| digests.bytes == bytes && relative != storage::DATABASE_NAME)
-            {
+            let digests = match copied_digests.get(&relative).filter(|digests| {
+                digests.bytes == bytes && !is_database_main_file(Path::new(&relative))
+            }) {
                 Some(digests) => digests.clone(),
                 None => FileDigests::compute(path, cancel)?,
             };
@@ -359,6 +361,7 @@ pub(crate) fn create_repository_backup(
             history_nodes: integrity.history_nodes,
             final_artifacts: integrity.final_artifacts,
             certification_records: integrity.certification_records,
+            pending_projection_artworks: pending_projection_artworks(root)?,
             files: manifest_files,
         };
         write_manifest(&staging_path, &manifest)?;
@@ -468,8 +471,20 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), St
     storage::ensure_outside_repository(root, destination_parent, "备份保存目录")
 }
 
-fn checkpoint_database(root: &Path) -> Result<(), String> {
-    let connection = storage::open_repository(root)?;
+fn checkpoint_repository(root: &Path) -> Result<(), String> {
+    checkpoint_database(&storage::database_path(root))?;
+    if storage::is_split_repository(root)? {
+        for artwork_id in crate::library::artwork_ids(root)? {
+            checkpoint_database(&storage::artwork_database_path(root, &artwork_id)).map_err(
+                |error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn checkpoint_database(database: &Path) -> Result<(), String> {
+    let connection = storage::open_database(database)?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -479,6 +494,29 @@ fn checkpoint_database(root: &Path) -> Result<(), String> {
         return Err("数据库仍有活动连接，无法建立一致性备份".into());
     }
     Ok(())
+}
+
+/// v7 备份清单里标出仍有待投影变更的作品；恢复后启动重放会收敛。
+fn pending_projection_artworks(root: &Path) -> Result<Vec<String>, String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(Vec::new());
+    }
+    let mut pending = Vec::new();
+    for artwork_id in crate::library::artwork_ids(root)? {
+        let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+        let connection = handle
+            .open()
+            .map_err(|error| format!("作品 {artwork_id} 的作品库不可用，无法备份：{error}"))?;
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage::database_error)?;
+        if count > 0 {
+            pending.push(artwork_id);
+        }
+    }
+    Ok(pending)
 }
 
 fn collect_repository_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -505,6 +543,13 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
             ));
         }
         if metadata.is_dir() {
+            if path.file_name().and_then(|name| name.to_str()) == Some(".upgrade")
+                && path.parent() == Some(root)
+            {
+                // 升级暂存与自检窗口不是仓库数据：备份不携带它，避免把旧根库或
+                // 未提交的作品库复制进灾备副本。
+                continue;
+            }
             collect_files(root, &path, files)?;
         } else if metadata.is_file() {
             let relative = path
@@ -526,15 +571,21 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
 }
 
 fn is_database_sidecar(relative: &Path) -> bool {
-    relative
-        .parent()
-        .is_some_and(|parent| parent.as_os_str().is_empty())
-        && relative.file_name().is_some_and(|name| {
-            let value = name.to_string_lossy();
-            value == format!("{}-wal", storage::DATABASE_NAME)
-                || value == format!("{}-shm", storage::DATABASE_NAME)
-                || value == format!("{}-journal", storage::DATABASE_NAME)
-        })
+    relative.file_name().is_some_and(|name| {
+        let value = name.to_string_lossy();
+        value.ends_with(".sqlite3-wal")
+            || value.ends_with(".sqlite3-shm")
+            || value.ends_with(".sqlite3-journal")
+    })
+}
+
+/// 根库或任一作品库的主文件。它们在复制后被 checkpoint 与副文件清理改写过，
+/// 清单摘要不能复用复制时的结果。
+fn is_database_main_file(relative: &Path) -> bool {
+    relative.file_name().is_some_and(|name| {
+        let value = name.to_string_lossy();
+        value == storage::DATABASE_NAME || value == storage::ARTWORK_DATABASE_NAME
+    })
 }
 
 fn copy_file_stable(
@@ -591,11 +642,21 @@ fn copy_file_stable(
 }
 
 fn remove_database_sidecars(root: &Path) -> Result<(), String> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let path = root.join(format!("{}{suffix}", storage::DATABASE_NAME));
-        if path.exists() {
-            fs::remove_file(&path)
-                .map_err(|error| format!("无法清理备份数据库临时文件：{error}"))?;
+    let mut databases = vec![storage::database_path(root)];
+    if storage::is_split_repository(root)? {
+        for artwork_id in crate::library::artwork_ids(root)? {
+            databases.push(storage::artwork_database_path(root, &artwork_id));
+        }
+    }
+    for database in databases {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut path = database.as_os_str().to_os_string();
+            path.push(suffix);
+            let path = PathBuf::from(path);
+            if path.exists() {
+                fs::remove_file(&path)
+                    .map_err(|error| format!("无法清理备份数据库临时文件：{error}"))?;
+            }
         }
     }
     Ok(())
@@ -1113,5 +1174,44 @@ mod tests {
         assert_eq!(latest.final_artifacts, 2);
         assert_eq!(latest.certification_records, 1);
         assert!(latest.created_ms > 0);
+    }
+
+    #[test]
+    fn split_repository_backup_copies_every_database_and_excludes_upgrade_residue() {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = crate::library::test_support::SplitFixture::new();
+        fs::create_dir_all(fixture.root.join(".upgrade").join("batch")).unwrap();
+        fs::write(
+            fixture
+                .root
+                .join(".upgrade")
+                .join("batch")
+                .join("old-root.sqlite3"),
+            b"old root",
+        )
+        .unwrap();
+
+        let destination = directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
+        let restored = PathBuf::from(&report.repository_path);
+
+        assert!(restored.join(storage::DATABASE_NAME).is_file());
+        assert!(restored
+            .join("artworks")
+            .join(&fixture.artwork_id)
+            .join(storage::ARTWORK_DATABASE_NAME)
+            .is_file());
+        assert!(
+            !restored.join(".upgrade").exists(),
+            "升级暂存不得进入灾备副本"
+        );
+        verify_backup_bundle(
+            Path::new(&report.backup_path),
+            &CancelToken::standalone(),
+            BackupVerificationMode::Sample,
+        )
+        .unwrap();
+        crate::library::validate_v7_repository(&restored).unwrap();
     }
 }

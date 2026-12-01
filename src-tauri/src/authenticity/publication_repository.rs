@@ -131,7 +131,9 @@ pub(crate) fn insert_final_artifact(
         return Err("未能绑定最终成品".into());
     }
     cleanup::complete(&transaction, &[cleanup_id.to_owned()])?;
-    transaction.commit().map_err(storage::database_error)
+    transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
+    Ok(())
 }
 
 pub(crate) fn publication_target(
@@ -255,6 +257,7 @@ pub(crate) fn remove_artifact(
         )
         .map_err(storage::database_error)?;
     transaction.commit().map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(RemovedPublication {
         cleanup_ids,
         retained_paths,

@@ -25,6 +25,7 @@ pub(crate) fn mark_unchanged(
             params![branch_id, checked_ms],
         )
         .map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(())
 }
 
@@ -51,6 +52,7 @@ pub(crate) fn record_check_result(
             params![branch_id, elapsed_ms.max(0), mode.as_str(), quick],
         )
         .map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(())
 }
 
@@ -64,6 +66,7 @@ pub(crate) fn reset_quick_hit_count(handle: &ArtworkHandle, branch_id: &str) -> 
             [branch_id],
         )
         .map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(())
 }
 
@@ -103,6 +106,7 @@ pub(crate) fn record_source_metadata(
             ],
         )
         .map_err(storage::database_error)?;
+    crate::projection::apply_after_write(handle);
     Ok(())
 }
 
@@ -137,6 +141,7 @@ pub(crate) fn record_branch_failure(
                     params![branch_id, reason],
                 )
                 .map_err(storage::database_error)?;
+            crate::projection::apply_after_write(handle);
             Ok(false)
         }
         BranchFailure::Automatic { error, failed_ms } => {
@@ -181,6 +186,7 @@ pub(crate) fn record_branch_failure(
                 )
                 .map_err(storage::database_error)?;
             transaction.commit().map_err(storage::database_error)?;
+            crate::projection::apply_after_write(handle);
             Ok(disabled)
         }
     }
@@ -190,6 +196,21 @@ pub(crate) fn acknowledge_backup_disable_notices(
     root: &Path,
     artwork_ids: &[String],
 ) -> Result<(), String> {
+    if storage::is_split_repository(root)? {
+        for artwork_id in artwork_ids {
+            let handle = ArtworkHandle::new(root, artwork_id)?;
+            let connection = handle.open_data()?;
+            connection
+                .execute(
+                    "UPDATE branches SET backup_disable_notice_pending = 0
+                     WHERE backup_disable_notice_pending <> 0",
+                    [],
+                )
+                .map_err(storage::database_error)?;
+            crate::projection::apply_after_write(&handle);
+        }
+        return Ok(());
+    }
     let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     for artwork_id in artwork_ids {
@@ -208,6 +229,26 @@ pub(crate) fn acknowledge_backup_disable_notices(
 pub(crate) fn next_backup_disable_notice_target(
     root: &Path,
 ) -> Result<Option<BackupDisableNoticeTarget>, String> {
+    if storage::is_split_repository(root)? {
+        return storage::open_repository(root)?
+            .query_row(
+                "SELECT b.artwork_id, b.branch_id
+                 FROM branch_index b
+                 JOIN library_nodes n ON n.id = b.artwork_id
+                 WHERE b.backup_disable_notice_pending <> 0 AND n.trashed_ms IS NULL
+                 ORDER BY b.updated_ms DESC, b.branch_id
+                 LIMIT 1",
+                [],
+                |row| {
+                    Ok(BackupDisableNoticeTarget {
+                        artwork_id: row.get(0)?,
+                        branch_id: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(storage::database_error);
+    }
     storage::open_repository(root)?
         .query_row(
             "SELECT b.artwork_id, b.id
@@ -238,11 +279,29 @@ const SCHEDULED_SCOPE: &str = "FROM branches b JOIN library_nodes n ON n.id = b.
        AND TRIM(b.source_path) <> ''
        AND NOT EXISTS(SELECT 1 FROM final_artifacts f WHERE f.branch_id = b.id)";
 
+/// v7 调度候选只读根库投影；`branch_index` 已包含调度需要的字段，不打开作品库。
+const SPLIT_SCHEDULED_COLUMNS: &str = "b.branch_id, b.source_path, b.last_check_ms,
+        b.backup_interval_minutes, b.backup_quick_enabled, b.backup_retry_at_ms,
+        b.artwork_id, b.last_check_elapsed_ms, b.quick_hit_count, b.last_source_size";
+const SPLIT_SCHEDULED_SCOPE: &str = "FROM branch_index b
+     JOIN library_nodes n ON n.id = b.artwork_id
+     WHERE b.backup_enabled <> 0 AND n.trashed_ms IS NULL
+       AND TRIM(b.source_path) <> ''
+       AND b.final_artifact_locked = 0";
+
 fn scheduled_sql(by_id: bool) -> String {
     if by_id {
         format!("SELECT {SCHEDULED_COLUMNS} {SCHEDULED_SCOPE} AND b.id = ?1")
     } else {
         format!("SELECT {SCHEDULED_COLUMNS} {SCHEDULED_SCOPE} ORDER BY b.id")
+    }
+}
+
+fn split_scheduled_sql(by_id: bool) -> String {
+    if by_id {
+        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {SPLIT_SCHEDULED_SCOPE} AND b.branch_id = ?1")
+    } else {
+        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {SPLIT_SCHEDULED_SCOPE} ORDER BY b.branch_id")
     }
 }
 
@@ -262,10 +321,14 @@ fn scheduled_branch(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledBranch
 }
 
 pub(crate) fn list_scheduled(root: &Path) -> Result<Vec<ScheduledBranch>, String> {
+    let split = storage::is_split_repository(root)?;
     let connection = storage::open_repository(root)?;
-    let mut statement = connection
-        .prepare(&scheduled_sql(false))
-        .map_err(storage::database_error)?;
+    let sql = if split {
+        split_scheduled_sql(false)
+    } else {
+        scheduled_sql(false)
+    };
+    let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     let branches = statement
         .query_map([], scheduled_branch)
         .map_err(storage::database_error)?
@@ -278,8 +341,14 @@ pub(crate) fn load_scheduled(
     root: &Path,
     branch_id: &str,
 ) -> Result<Option<ScheduledBranch>, String> {
+    let split = storage::is_split_repository(root)?;
+    let sql = if split {
+        split_scheduled_sql(true)
+    } else {
+        scheduled_sql(true)
+    };
     storage::open_repository(root)?
-        .query_row(&scheduled_sql(true), [branch_id], scheduled_branch)
+        .query_row(&sql, [branch_id], scheduled_branch)
         .optional()
         .map_err(storage::database_error)
 }
@@ -292,6 +361,27 @@ pub(crate) fn load_scheduled(
 /// 分支会让静默条件永不满足。精简、检查点与快照修复不改这个时间戳，但它们已在
 /// 前台运行锁内完成，且不会与空闲批次并发。
 pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String> {
+    if storage::is_split_repository(root)? {
+        let artwork_ids = crate::library::artwork_ids(root)?;
+        let mut latest: Option<i64> = None;
+        for artwork_id in artwork_ids {
+            let handle = match ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(_) => continue,
+            };
+            let value: Option<i64> = connection
+                .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
+                    row.get(0)
+                })
+                .map_err(storage::database_error)?;
+            latest = latest.max(value);
+        }
+        return Ok(latest);
+    }
     storage::open_repository(root)?
         .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
             row.get(0)
@@ -300,8 +390,13 @@ pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String
 }
 
 pub(crate) fn count_scheduled_files(root: &Path) -> Result<usize, String> {
+    let split = storage::is_split_repository(root)?;
     let connection = storage::open_repository(root)?;
-    let sql = format!("SELECT DISTINCT b.source_path_key, b.source_path {SCHEDULED_SCOPE}");
+    let sql = if split {
+        format!("SELECT DISTINCT b.source_path_key, b.source_path {SPLIT_SCHEDULED_SCOPE}")
+    } else {
+        format!("SELECT DISTINCT b.source_path_key, b.source_path {SCHEDULED_SCOPE}")
+    };
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     // 与调度器同一口径：网络位置与设备命名空间的工作文件不参与自动备份，因此
     // 不计入「已启用自动备份的工作文件数」。
@@ -492,5 +587,91 @@ mod tests {
             next_backup_disable_notice_target(&fixture.root).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn split_scheduler_reads_candidates_from_the_root_projection() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        artwork
+            .execute(
+                "UPDATE branches SET source_path = 'C:/outside/main.psd',
+                        source_path_key = 'c:/outside/main.psd', last_check_ms = 100
+                 WHERE id = ?1",
+                [&fixture.branch_id],
+            )
+            .unwrap();
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+
+        let scheduled = list_scheduled(&fixture.root).unwrap();
+        assert_eq!(scheduled.len(), 1);
+        assert_eq!(scheduled[0].id, fixture.branch_id);
+        assert_eq!(scheduled[0].source_path, "C:/outside/main.psd");
+        assert_eq!(count_scheduled_files(&fixture.root).unwrap(), 1);
+        assert_eq!(
+            load_scheduled(&fixture.root, &fixture.branch_id)
+                .unwrap()
+                .unwrap()
+                .last_check_ms,
+            Some(100)
+        );
+
+        // 进入发布状态后不再参与自动备份，投影字段随之更新。
+        let history_id = storage::new_id();
+        let artifact_id = storage::new_id();
+        let digest = "a".repeat(64);
+        artwork
+            .execute(
+                "INSERT INTO history_nodes
+                   (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                    chunk_file_size, sha256, chunk_count, snapshot_path)
+                 VALUES (?1, ?2, ?3, 'Node', 1, 10, 10, ?4, 1, 'artworks/snapshot.lbc')",
+                params![history_id, fixture.artwork_id, fixture.branch_id, digest],
+            )
+            .unwrap();
+        artwork
+            .execute(
+                "INSERT INTO final_artifacts
+                   (id, branch_id, history_id, source_path, source_sha256, media_type,
+                    byte_size, created_ms)
+                 VALUES (?1, ?2, ?3, 'artworks/final.png', ?4, 'image/png', 10, 1)",
+                params![artifact_id, fixture.branch_id, history_id, digest],
+            )
+            .unwrap();
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        assert!(list_scheduled(&fixture.root).unwrap().is_empty());
+        assert_eq!(count_scheduled_files(&fixture.root).unwrap(), 0);
+    }
+
+    #[test]
+    fn split_latest_history_write_covers_every_artwork_database() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let second = fixture.add_artwork("Second", 1, false);
+        let second_branch = fixture.insert_branch(&second, "Main");
+        let insert_node = |artwork_id: &str, branch_id: &str, created_ms: i64| {
+            let connection = storage::ArtworkHandle::new(&fixture.root, artwork_id)
+                .unwrap()
+                .open()
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO history_nodes
+                       (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                        chunk_file_size, sha256, chunk_count, snapshot_path)
+                     VALUES (?1, ?2, ?3, 'Node', ?4, 10, 10, ?5, 1, 'artworks/snapshot.lbc')",
+                    params![
+                        storage::new_id(),
+                        artwork_id,
+                        branch_id,
+                        created_ms,
+                        "a".repeat(64)
+                    ],
+                )
+                .unwrap();
+        };
+        insert_node(&fixture.artwork_id, &fixture.branch_id, 10);
+        insert_node(&second, &second_branch, 42);
+
+        assert_eq!(latest_history_write_ms(&fixture.root).unwrap(), Some(42));
     }
 }

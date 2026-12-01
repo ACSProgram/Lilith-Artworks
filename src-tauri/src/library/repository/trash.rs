@@ -154,17 +154,23 @@ pub(crate) fn restore_trash(root: &Path, id: &str) -> Result<LibraryTree, String
 
 pub(crate) fn permanently_delete_trash(root: &Path, ids: &[String]) -> Result<Vec<String>, String> {
     let ids = validate_node_ids(ids)?;
+    let split = crate::storage::is_split_repository(root)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     let mut cleanup_ids = Vec::new();
     for id in ids {
-        cleanup_ids.extend(permanently_delete_trash_root(&transaction, &id)?);
+        cleanup_ids.extend(if split {
+            permanently_delete_split_trash_root(&transaction, &id)?
+        } else {
+            permanently_delete_trash_root(&transaction, &id)?
+        });
     }
     transaction.commit().map_err(database_error)?;
     Ok(cleanup_ids)
 }
 
 pub(crate) fn empty_trash(root: &Path) -> Result<Vec<String>, String> {
+    let split = crate::storage::is_split_repository(root)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     let ids = {
@@ -183,9 +189,79 @@ pub(crate) fn empty_trash(root: &Path) -> Result<Vec<String>, String> {
     };
     let mut cleanup_ids = Vec::new();
     for id in ids {
-        cleanup_ids.extend(permanently_delete_trash_root(&transaction, &id)?);
+        cleanup_ids.extend(if split {
+            permanently_delete_split_trash_root(&transaction, &id)?
+        } else {
+            permanently_delete_trash_root(&transaction, &id)?
+        });
     }
     transaction.commit().map_err(database_error)?;
+    Ok(cleanup_ids)
+}
+
+/// 校验回收站根并列出它包含的 Artwork。
+///
+/// 两个删除入口共用同一道校验：只有「已进回收站且自身就是回收站根」的节点才能被
+/// 永久删除，子树里的作品按 `trash_root_id` 一次找齐。
+fn trashed_root_artworks(transaction: &Transaction<'_>, id: &str) -> Result<Vec<String>, String> {
+    let exists: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_nodes
+             WHERE id = ?1 AND trashed_ms IS NOT NULL AND trash_root_id = id)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    if !exists {
+        return Err(format!("找不到回收站项目：{id}"));
+    }
+    let mut statement = transaction
+        .prepare(
+            "SELECT id FROM library_nodes
+             WHERE trash_root_id = ?1 AND kind = 'artwork'",
+        )
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map([id], |row| row.get::<_, String>(0))
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    Ok(rows)
+}
+
+/// v7 永久删除：根库只删目录行与投影行，把作品目录整体登记到根队列。
+///
+/// 作品库与作品内的清理队列随目录一起删除；在清理执行前，作品库文件留在原位，
+/// 但所有入口都以根库目录为准，不再把它当成有效作品。
+fn permanently_delete_split_trash_root(
+    transaction: &Transaction<'_>,
+    id: &str,
+) -> Result<Vec<String>, String> {
+    let artwork_ids = trashed_root_artworks(transaction, id)?;
+    let mut cleanup_ids = Vec::new();
+    for artwork_id in &artwork_ids {
+        cleanup_ids.push(cleanup::enqueue_repository_directory(
+            transaction,
+            &format!("artworks/{artwork_id}"),
+            "permanent_artwork_deletion",
+        )?);
+        transaction
+            .execute(
+                "DELETE FROM branch_index WHERE artwork_id = ?1",
+                [artwork_id],
+            )
+            .map_err(database_error)?;
+        transaction
+            .execute(
+                "DELETE FROM certification_index WHERE artwork_id = ?1",
+                [artwork_id],
+            )
+            .map_err(database_error)?;
+    }
+    // 根库目录行级联删除 artworks；作品库文件留给清理队列按目录删除。
+    transaction
+        .execute("DELETE FROM library_nodes WHERE id = ?1", [id])
+        .map_err(database_error)?;
     Ok(cleanup_ids)
 }
 
@@ -199,31 +275,7 @@ fn permanently_delete_trash_root(
     transaction: &Transaction<'_>,
     id: &str,
 ) -> Result<Vec<String>, String> {
-    let exists: bool = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM library_nodes
-             WHERE id = ?1 AND trashed_ms IS NOT NULL AND trash_root_id = id)",
-            [id],
-            |row| row.get(0),
-        )
-        .map_err(database_error)?;
-    if !exists {
-        return Err(format!("找不到回收站项目：{id}"));
-    }
-    let artwork_ids = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT id FROM library_nodes
-                 WHERE trash_root_id = ?1 AND kind = 'artwork'",
-            )
-            .map_err(database_error)?;
-        let rows = statement
-            .query_map([id], |row| row.get::<_, String>(0))
-            .map_err(database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(database_error)?;
-        rows
-    };
+    let artwork_ids = trashed_root_artworks(transaction, id)?;
     let mut cleanup_ids = Vec::new();
     for artwork_id in artwork_ids {
         cleanup_ids.push(cleanup::enqueue_repository_directory(
@@ -560,5 +612,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued, 0, "回滚必须同时撤销清理入队");
+    }
+
+    #[test]
+    fn split_permanent_deletion_removes_the_tree_rows_and_queues_the_directory() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        let directory = crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id);
+        assert!(directory.is_dir());
+
+        trash_nodes(&fixture.root, std::slice::from_ref(&fixture.artwork_id)).unwrap();
+        let cleanup_ids =
+            permanently_delete_trash(&fixture.root, std::slice::from_ref(&fixture.artwork_id))
+                .unwrap();
+
+        let root = fixture.root_connection();
+        let remaining: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM library_nodes WHERE id = ?1",
+                [&fixture.artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let indexed: i64 = root
+            .query_row("SELECT COUNT(*) FROM branch_index", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(indexed, 0);
+        let queued: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM pending_file_cleanup
+                 WHERE path_kind = 'repository_directory'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
+        drop(root);
+
+        let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+        assert!(report.failures.is_empty());
+        assert!(!directory.exists());
     }
 }

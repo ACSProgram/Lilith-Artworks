@@ -217,15 +217,18 @@ export interface RepositoryStorageOverview {
   compression: StorageCompression;
   artworks: StorageArtwork[];
   unassigned: StorageUnassigned[];
+  unavailableArtworks: string[];
 }
 
 export interface StorageOtherBreakdown {
   sqliteBytes: number;
   tempBytes: number;
   unrecognizedBytes: number;
+  upgradeResidueBytes: number;
   sqliteFiles: number;
   tempFiles: number;
   unrecognizedFiles: number;
+  upgradeResidueFiles: number;
 }
 
 export interface StorageArtworkDiskBytes {

@@ -47,6 +47,11 @@ export function NodeOverview({ node, selectedCount }: { node: LibraryNode; selec
             <GitBranch aria-hidden="true" size={18} />
             <div><span>工作文件</span><strong>{node.artwork?.primaryBranch?.sourcePath ?? "-"}</strong></div>
           </section>
+          {node.artwork?.migrationFailedReason ? (
+            <p className="migration-failed-notice">
+              历史记录未迁移，图片与成品文件仍在：{node.artwork.migrationFailedReason}
+            </p>
+          ) : null}
         </>
       )}
     </div>
