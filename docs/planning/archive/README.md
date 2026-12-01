@@ -37,6 +37,7 @@
 | [2026-10-25.md](handoff/2026-10-25.md) | beta.1 发布前全量压力测试、版本切分、维护者逐项验收与表层文档收尾。 |
 | [2026-11-03.md](handoff/2026-11-03.md) | 无头探针验收（51 条断言）与两轮 UI 验收，以及 0.3 收尾 UI 修正批次。 |
 | [2026-11-04.md](handoff/2026-11-04.md) | beta.2 切分、文档纪律整改，以及 beta.1 虚拟机验收与两批修复。 |
+| [2026-12-01.md](handoff/2026-12-01.md) | rc.1/dev 构建上按维护者日常使用清点的人工复验结论：通过项与仍缺环境的项。 |
 
 ## plans
 
@@ -83,3 +84,5 @@
 | [2026-10-18-to-10-21-stress-test-rounds.md](records/2026-10-18-to-10-21-stress-test-rounds.md) | 从用户报告清出的历史轮次：alpha1 未通过项追因与三次复跑摘要。 |
 | [2026-11-04-0.3.0-beta.1-vm-acceptance.md](records/2026-11-04-0.3.0-beta.1-vm-acceptance.md) | 隔离虚拟机验收：安装启动、作品树、历史恢复、备份、发布认证与破坏性用例。 |
 | [2026-11-30-standing-decisions.md](records/2026-11-30-standing-decisions.md) | 从 `todo.md` 表层清出的维护者决策去向索引，细节归发行政策、模块文档与 0.4 草案。 |
+| [2026-12-01-0.3.0-rc.1-vm-test-progress.md](records/2026-12-01-0.3.0-rc.1-vm-test-progress.md) | rc.1 虚拟机测试进度原始报告归档：预检、范围决定、阶段 0–4 状态、发现项与未覆盖清单。 |
+| [2026-12-01-0.3.0-rc.1-vm-acceptance.md](records/2026-12-01-0.3.0-rc.1-vm-acceptance.md) | rc.1 虚拟机验收结论：覆盖边界、未覆盖项、P1 清理横幅遮挡缺陷去向与表层文档同步项。 |
