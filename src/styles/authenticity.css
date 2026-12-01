@@ -10,6 +10,7 @@
 .pin-board-view-pane { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .pin-board-view-pane.active { visibility: visible; pointer-events: auto; }
 .auth-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; min-width: 0; overflow: hidden; background: var(--surface-subtle); }
+.auth-workspace.has-cleanup-failure { grid-template-rows: auto auto minmax(0, 1fr); }
 .auth-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .auth-header > div { min-width: 0; }
 .auth-header span { color: var(--muted); font-size: 10px; text-transform: uppercase; }

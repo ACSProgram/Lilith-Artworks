@@ -15,6 +15,11 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Fixed
+
+- Reserve a dedicated grid row for the publication cleanup-failure banner so it
+  remains visible and its retry button is not covered by the page content.
+
 ## 0.3.0-rc.1 - 2026-11-30
 
 ### Added

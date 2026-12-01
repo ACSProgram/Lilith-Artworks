@@ -90,7 +90,7 @@ export function PublicationView({
     return <RecordView record={viewingRecord} preview={viewingPreview} exporting={exporting} deleting={deletingRecord} onExport={exportRecord} onDelete={deleteRecord} onClose={() => setViewingRecord(null)} />;
   }
 
-  return <div className="auth-workspace">
+  return <div className={`auth-workspace${cleanupFailures.length > 0 ? " has-cleanup-failure" : ""}`}>
     <header className="auth-header">
       <div><span>发布与认证</span><h1>{artworkTitle}</h1></div>
       <div className="auth-header-actions">
