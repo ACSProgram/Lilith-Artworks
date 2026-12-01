@@ -18,7 +18,9 @@
 ## 读序
 
 1. 先读所选模块文档和 `docs/planning/current-handoff.md`（当前批次状态）；未完成事项查
-   `docs/planning/todo.md`，历史批次记录见 `docs/planning/archive/`。
+   `docs/planning/todo.md`，历史批次记录见 `docs/planning/archive/`。当前批次为 0.4 时，
+   先读 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`
+   的对应批次；模块文档仍描述 0.3 的单库契约，实施到哪一批再按计划 §14 同步。
 2. 再读前端 `types.ts`/`api.ts` 或 Rust `model.rs`/`commands.rs`，确认 DTO 与命令契约。
 3. 最后读实现。数据库工作进入领域仓储；ChunkFile 格式只在必要时进入 `backup/chunk_file/`（`format.rs` 是字节布局，`store.rs` 是段读取，`snapshot.rs`/`delta.rs` 是写入与链解析），`.clip`/`.psd` 容器边界读 `format/container.rs`，节点缩略图抽取读 `preview/`。
 

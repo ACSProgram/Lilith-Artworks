@@ -122,6 +122,8 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 - 当前 `SCHEMA_VERSION = 6`，新建仓库直接以 v6 落库。打开旧仓库时沿 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级。
 - **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量版本检查同样要求精确匹配当前版本。
+- **0.4 计划（未实施）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。当前仍为 v6 单库；升级协议与批次见
+  `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `v4 → v5` 是 0.3 的第一次表重建：画板改为 `pin_board_items` + `pin_board_bitmaps` / `pin_board_texts` 多态结构，旧 `pin_board_images` 与 `image_id` 历史原位迁移；`history_nodes` 追加 `thumbnail`、`thumbnail_version`、`verified_ms`、`verify_error`；删除 `branches` 上 0.2 遗留的 `verified_history_id` / `verified_ms` / `verify_error`；建立 snapshot/delta/认证路径索引与 `repository_backup_runs`。
 - `v5 → v6` 是第二次，一次完成两组互不相关的改动：素材板加入笔迹条目（重建 `pin_board_items` 放开 `kind IN (0,1,2)`、重建 `pin_board_history` 放开 `layer BETWEEN 0 AND 3`，新建 `pin_board_strokes`，见 `docs/modules/pin-board.md`）；`branches` 追加 `last_check_elapsed_ms` / `last_check_mode`（`quick` / `full` / `fallback`）/ `quick_hit_count` 三列，旧行不必回填（两列取 NULL、计数取默认 0）。四张画板表必须一起重建：它们的外键指向 `pin_board_items`，只重建父表会留下指向已删除表的悬空引用。素材板结构口径见 `docs/modules/pin-board.md` 的「存储布局」。
 - **三列均已接线**：调度器在每次成功自动检查后写入 `last_check_elapsed_ms` 与 `last_check_mode`（`quick` / `full` / `fallback`），历史 DTO 与分支状态行据此显示上次自动检查的方式与耗时；重启后耗时从库里恢复，代价感知不再丢一轮。`quick_hit_count` 记录连续快速命中次数，调度器据此在命中累积到当前阈值时跳过指纹、强制做一次全量内容确认（算法见「调度」）；快速命中递增，任何全量、退回全量与成功的手动提交都清零。

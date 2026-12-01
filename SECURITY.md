@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-Security fixes cover the newest stable release (`0.2.0`) and the current
-development line (`0.3.x`). Older versions are not covered; upgrading to
-`0.2.0` or newer is required before use.
+Security fixes cover the newest stable release (`0.3.0`). The `dev` branch, the
+0.4 development line, receives fixes that ship in the next release. Older
+versions are not covered; upgrading to `0.3.0` or newer is required before use.
 
 ## Reporting a vulnerability
 

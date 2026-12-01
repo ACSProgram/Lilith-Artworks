@@ -36,14 +36,17 @@
   面向开发者与审计。
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
+- [0.4 仓库拆分、显式升级与并发调度计划](planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md)：
+  当前实施依据，含 v7 每作品一库、显式升级与回退、按作品并行与识别独立化的批次和验收清单；
+  实施前各模块文档仍描述 0.3 的单库行为。
 - [日志与诊断规范](guides/logging.md)：日志分档、新增日志的取舍与格式约定。
 - [0.2 基线对比报告](planning/archive/records/2026-10-18-0.3-baseline.md)：0.2 → 0.3.0-beta.1
   的同机实测对照，覆盖锁等待、任务耗时、取消延迟、深链恢复、调度扫描、清理查询与灾备 I/O；
   `stress_baseline` 组已退役，长期回归对照用 `stress_bench`。
 - [规划归档](planning/archive/README.md)：已完成或被替代的规划、批次记录与人工验收结论，不再作为
   执行依据；按 `handoff` / `plans` / `reviews` / `records` 四类分目录，索引与命名约定见该目录的
-  `README.md`。0.3 的计划正文、逐批记录与各批验收结论都在其中；仍未完成的验收与补强项只在
-  `planning/todo.md`。
+  `README.md`。0.3 的计划正文、逐批记录与各批验收结论都在其中；0.4 的计划正文仍在
+  `planning/` 表层（见上），尚未归档；仍未完成的验收与补强项只在 `planning/todo.md`。
 
 ## 目录分工
 
