@@ -15,19 +15,20 @@
 `0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 - alpha.1：v7 双库、作品库句柄、作品级命令带作品 ID、拆库迁移、升级执行器与开始界面、
-  跨作品功能多库化；仍全仓单写者。代码已落地，跨库 SQL 已修，**验收仍未通过**，见下节。
+  跨作品功能多库化；仍全仓单写者。代码已落地，跨库 SQL 已修，版本已切到 `0.4.0-alpha.1`
+  （过渡版本，未打标签）；识别搜索是已知限制，验收用例仍有缺口，见下两节。
 - alpha.2：按作品并行与长任务配额、识别投影与去作品化、素材板文字粗体/斜体/下划线。
 - v7 DDL 与表归属在 alpha.1 发布时冻结；alpha.2 只改调度、索引与交互，不再补列。
 
-## alpha.1 剩余阻塞
+## alpha.1 已知限制
 
 0.4 批次落地后在 v7 上访问根库表的跨库 SQL 已修复（素材板画板、认证默认配置/记录查询/发布
 目标、重置作品历史），并补了对应的 v7 夹具回归。核查证据见
-`archive/reviews/2026-12-01-0.4-alpha1-acceptance.md`。
+`archive/reviews/2026-12-01-0.4-alpha1-acceptance.md`。台账里仍有一项已知限制：
 
 | 优先级 | 事项 | 现状 | 影响与下一步 |
 | --- | --- | --- | --- |
-| P0 | 识别搜索与按标识符解码在 v7 上不可用 | `authenticity/repository.rs` 的 `search_records` / `records_by_identifier` 仍只查根库 `certification_records` 与 `branches`（这两个函数在 v7 根库上会报 `no such table`） | 识别页搜索与「导入识别」没有可用后端。计划 §8.2 把改用根库 `certification_index` 排在批 8，但 §10 / §11.1 又把「识别搜索与解码仍可跨作品」列进 alpha.1 的等价口径与验收项：需要维护者二选一——提前实现，或改写 alpha.1 的成功标准 |
+| P0 | 识别搜索与按标识符解码在 v7 上不可用 | `authenticity/repository.rs` 的 `search_records` / `records_by_identifier` 仍只查根库 `certification_records` 与 `branches`（这两个函数在 v7 根库上会报 `no such table`） | 识别页搜索与「导入识别」没有可用后端，已在 `CHANGELOG.md` 的 Known limitations 记录。计划 §8.2 把改用根库 `certification_index` 排在批 8；alpha.2 之前不得把这条限制从 CHANGELOG 撤掉 |
 
 ## alpha.1 待补验收
 

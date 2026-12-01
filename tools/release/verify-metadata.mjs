@@ -49,13 +49,16 @@ if (nonOfficialPackages.length > 0) {
   throw new Error(`Package lock uses non-official registries: ${nonOfficialPackages.join(", ")}`);
 }
 
-const schema = fs.readFileSync(path.join(root, "src-tauri", "src", "library", "schema", "mod.rs"), "utf8");
-const schemaVersion = schema.match(/SCHEMA_VERSION:\s*i64\s*=\s*(\d+)\s*;/)?.[1];
+const schema = fs.readFileSync(path.join(root, "src-tauri", "src", "library", "schema", "v7.rs"), "utf8");
+// `SCHEMA_VERSION` stays at v6 for the legacy `initialize` path and the headless
+// version report; the repository format a release writes is `V7_SCHEMA_VERSION`.
+const schemaVersion = schema.match(/V7_SCHEMA_VERSION:\s*i64\s*=\s*(\d+)\s*;/)?.[1];
 // Explicit version → repository schema registry. Cutting a version must add its
 // entry in the same commit; an unregistered version is refused. 0.2.x stays on
 // v4, alpha1 and alpha2 also keep v4, alpha3 landed the v4 → v5 migration, and
 // alpha5 lands the v5 → v6 migration (pin-board strokes and the backup check
-// metadata columns), so 0.3 now has two migrations.
+// metadata columns), so 0.3 now has two migrations. 0.4 moves to v7 (one
+// database per artwork); both alphas map to v7.
 const schemaByVersion = new Map([
   ["0.2.0", "4"],
   ["0.3.0-alpha.1", "4"],
@@ -68,6 +71,7 @@ const schemaByVersion = new Map([
   ["0.3.0-beta.2", "6"],
   ["0.3.0-rc.1", "6"],
   ["0.3.0", "6"],
+  ["0.4.0-alpha.1", "7"],
 ]);
 const expectedSchema = schemaByVersion.get(expected);
 if (!expectedSchema) {

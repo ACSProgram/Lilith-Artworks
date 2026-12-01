@@ -15,85 +15,60 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
-### Added
-
-- The application now starts through a start screen that routes the repository
-  instead of opening it blindly. It reports the repository version without
-  migrating, creates a new v7 repository in an empty folder, adopts a current
-  repository, explains and runs the explicit v1–v6 upgrade with progress and a
-  cancellable build, and stops at a decision point when artworks fail. The
-  decision offers rollback or "continue and delete the old version", the latter
-  behind a slide confirm listing the affected artworks. The first opening of an
-  upgraded repository runs a self-check; when it passes, the old root backup is
-  removed on the next normal exit. The start screen's quit and "do not upgrade"
-  actions end the process instead of hiding the window to the tray. The settings
-  repository page now only shows the current path and opens the start screen to
-  change it. Runtime opens v7 repositories and new repositories are created
-  directly as v7.
-- The repository upgrade executor can move a v1–v6 repository to the v7
-  per-artwork layout through an explicit headless `upgrade-repository` command.
-  It takes a maintenance lease that refuses other processes while staging,
-  records the source database and payload fingerprints before building, and
-  commits only by moving the artwork databases and atomically replacing the
-  root database while keeping the old root as a backup. A failed artwork stops
-  at a decision point instead of committing or rolling back automatically;
-  continuing past failures requires an explicit `--delete-old-version` switch.
-  Startup cleans abandoned staging, and the first self-check validates every
-  database, lists the tree, and replays the root projection. The GUI start
-  screen now drives the same executor; headless remains a separate entry.
+## 0.4.0-alpha.1 - 2026-12-02
 
 ### Changed
 
-- Prepare the v7 per-artwork database layout. The v7 root and artwork schema
-  groups, a table-ownership manifest, `artwork_meta`, the artwork database
-  handle, and the `bold` / `italic` / `underline` text columns are finalized,
-  and every database open now goes through an explicit repository scope. The
-  split migration, upgrade executor, and start screen build on this schema and
-  move runtime to v7.
-- Artwork-scoped commands now carry an explicit artwork ID, and the history,
-  backup, authenticity, and pin-board repositories open through the artwork
-  database handle. The handle resolved to the root database until the split
-  migration moved the data. The pin-board trash now lists and clears only the
-  current artwork's boards; that is the one intentional behavior change in this
-  step.
-- The split migration engine is in place. A read-only probe reports the source
-  version and artwork list; v1–v5 repositories are copied through the SQLite
-  online backup API and migrated to v6 on the copy, and a v6 source is split into
-  a v7 root plus one database per artwork in a staging directory. The split
-  copies the tree, history, authenticity, and pin-board data, builds both root
-  projections directly from the source, routes cleanup entries to the root or
-  the owning artwork, and keeps the artwork row with a `migration_failed_reason`
-  when a single artwork cannot be migrated. Payload files are not touched. The
-  upgrade executor and start screen expose this migration as an explicit flow.
-- Cross-artwork features now understand the v7 layout. The artwork handle opens
-  the artwork database when the root is v7, the tree and search read the root
-  branch projection instead of opening every artwork, and new artworks create
-  their database before the root tree row. Branch, final-artifact, and
-  certification writes queue idempotent projection changes in the same
-  transaction; a dedicated module applies them to `branch_index` /
-  `certification_index` and replays leftovers after an interruption. Permanent
-  deletion removes only root directory and projection rows, then queues the
-  whole artwork directory; cleanup, garbage scanning, space statistics,
-  repository backup, history/authenticity/pin-board scrubs, scheduling
-  candidates, and idle verification now handle each artwork database separately.
-  The root cleanup queue accepts a reserved `external_directory` kind so a
-  later out-of-repository artwork deletion does not need a table rebuild; no
-  code writes it yet, automatic replay only takes in-repository kinds, and the
-  entry requires explicit confirmation like the other external kind. Runtime
-  opens v7 repositories after the start screen has upgraded them, and new
-  repositories are created directly as v7.
+- Repositories now hold one database per artwork at `artworks/<id>/artwork.sqlite3`
+  (schema v7). The root keeps the tree, the branch and certification projections, the
+  cleanup queues, and backup runs; history, authenticity, and pin-board data move into the
+  artwork database, which is checked against `artwork_meta` when opened. Artwork-scoped
+  commands and their payloads carry an artwork ID. The pin-board trash now lists and clears
+  only the current artwork's boards; that is the one intentional behavior change.
+- Cross-artwork features use the v7 layout. The tree and search read the root branch
+  projection instead of opening every artwork, and branch, final-artifact, and
+  certification writes queue idempotent projection changes in the same transaction for
+  replay after an interruption. Permanent deletion removes only the root rows and queues
+  the artwork directory; cleanup, garbage scanning, space statistics, repository backup,
+  scrubs, scheduling candidates, and idle verification handle each database separately.
+  The root cleanup queue accepts a reserved `external_directory` kind for a future
+  out-of-repository deletion; no code writes it yet.
+- Opening an older repository no longer migrates it silently. The start screen probes the
+  version read-only and upgrades v1–v6 only after confirmation, through a staging build
+  that ends in a single commit, keeping the old root as a backup. Older builds cannot open
+  the repository afterwards, and there is no downgrade. The headless entry still reports
+  v1–v5 as needing an upgrade instead of migrating them.
+
+### Added
+
+- A start screen routes startup instead of opening the repository blindly. It creates a v7
+  repository in an empty folder, adopts a current one, runs the explicit upgrade with
+  progress and a cancellable build, and stops at a decision point when artworks fail: roll
+  back, or continue and delete the old version behind a slide confirm listing the affected
+  artworks. The first opening of an upgraded repository runs a self-check, and the old root
+  backup is removed on the next normal exit. Quit and "do not upgrade" end the process
+  instead of hiding the window to the tray. The settings page now only shows the current
+  path and opens the start screen to change it.
+- `upgrade-repository` runs the same upgrade headlessly. It takes a maintenance lease that
+  refuses other processes while staging, records the source database and payload
+  fingerprints, and commits by moving the artwork databases and atomically replacing the
+  root. A failed artwork stops at the decision point; continuing requires
+  `--delete-old-version`, and `--cleanup-old-root` removes the backup once the self-check
+  has passed.
 
 ### Fixed
 
-- Pin-board, authenticity, and history-reset paths no longer query root tables
-  through an artwork database connection. On a v7 repository the artwork
-  databases have no `artworks` or `library_nodes`, so board lists and edits,
-  the default certification config, record queries, the publication target, and
-  resetting an artwork's history failed with `no such table`. Artwork title and
-  trashed state now come from a single root-side lookup shared by these modules,
-  and the reset writes the root timestamps before its artwork transaction
-  instead of inside it. Regression tests build a real v7 repository and cover
-  each path.
+- Pin-board, authenticity, and history-reset paths no longer query root tables through an
+  artwork database connection. Board lists and edits, the default certification config,
+  record queries, the publication target, and resetting an artwork's history failed with
+  `no such table` on a v7 repository. Artwork title and trashed state now come from one
+  root-side lookup, and the reset writes the root timestamps before its artwork transaction.
+
+### Known limitations
+
+- Identification search and decoding by identifier still query the root
+  `certification_records`, so both are unavailable on a v7 repository until they move to
+  the `certification_index` projection.
 
 ## 0.3.0 - 2026-12-01
 
