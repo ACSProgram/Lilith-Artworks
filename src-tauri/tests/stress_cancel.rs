@@ -141,7 +141,7 @@ fn a2_restore_cancellation_never_publishes_output() {
         let output = fixture.workspace.out(&format!("restore-{target}.bin"));
         let policy = Policy::at_index(target);
         let outcome = fixture
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", &first)
             .arg("output", output.to_string_lossy())
             .gate()
@@ -179,7 +179,7 @@ fn a2_restore_cancellation_never_publishes_output() {
     // 正向对照：同一节点仍能完整恢复，且字节逐位一致。
     let output = fixture.workspace.out("restore-verified.bin");
     fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &first)
         .arg("output", output.to_string_lossy())
         .finish()
@@ -203,7 +203,7 @@ fn a3_compact_cancellation_keeps_the_history_graph() {
     for target in 1..=6 {
         let policy = Policy::at_index(target);
         let outcome = fixture
-            .command("compact")
+            .artwork_command("compact")
             .arg("history", &middle)
             .gate()
             .drive(|index, stage| policy.decide(index, stage));
@@ -220,7 +220,7 @@ fn a3_compact_cancellation_keeps_the_history_graph() {
 
         let output = fixture.workspace.out(&format!("compact-{target}.bin"));
         fixture
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", &first)
             .arg("output", output.to_string_lossy())
             .finish()
@@ -242,7 +242,7 @@ fn a3_compact_cancellation_keeps_the_history_graph() {
 
     // 正向对照：取消之后精简仍能完成，节点数减一且链路完好。
     fixture
-        .command("compact")
+        .artwork_command("compact")
         .arg("history", &middle)
         .finish()
         .expect_ok();
@@ -271,7 +271,7 @@ fn a4_checkpoint_cancellation_publishes_nothing() {
     for target in 1..=4 {
         let policy = Policy::at_index(target);
         let outcome = fixture
-            .command("checkpoint")
+            .artwork_command("checkpoint")
             .arg("history", &middle)
             .gate()
             .drive(|index, stage| policy.decide(index, stage));
@@ -298,7 +298,7 @@ fn a4_checkpoint_cancellation_publishes_nothing() {
 
     // 正向对照：正式生成检查点，只新增一个 snapshot，节点数不变。
     fixture
-        .command("checkpoint")
+        .artwork_command("checkpoint")
         .arg("history", &middle)
         .finish()
         .expect_ok();

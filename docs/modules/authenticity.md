@@ -75,7 +75,7 @@ RFC 3161 时间戳请求使用无重定向客户端，单次硬超时为 30 秒�
 
 `src-tauri/tests/fixtures/authenticity/` 保存约 40 KB 的公开测试专用 ES256 凭据、128 x 128 源图、真实 C2PA/TrustMark 签名图、覆盖字节被篡改的签名图，以及一份冻结的 `legacy-0.90-trustmark.jpg`（0.90 写出的 tstr 软绑定）。定向 Rust 测试使用生产回读、TrustMark 模型解码与发布校验函数，固定覆盖合格状态、像素水印与 C2PA 中的 record ID/TrustMark ID/全部声明匹配，以及文件替换、C2PA 无效状态和声明不匹配的 fail-closed 行为；旧格式夹具另有独立测试覆盖字段读取、缺断言、字节串（新格式）、CBOR 炸弹与畸形盒。`legacy-0.90-trustmark.jpg` 不得用 `regenerate_c2pa_fixtures` 重签，否则旧格式回归会失去样本；fixture 私钥不得用于生产。
 
-**0.4 计划（未实施）**：发布记录与认证表随作品库搬进 `artworks/<id>/artwork.sqlite3`，识别搜索改用根库 `certification_index` 投影，控制器与后端命令不再依赖当前作品；当前仍是单库直查。识别算法、C2PA/TrustMark 校验口径与外部图片授权规则不变，计划正文见
+**0.4 计划（进行中）**：发布记录与认证表将随作品库搬进 `artworks/<id>/artwork.sqlite3`，识别搜索改用根库 `certification_index` 投影；当前仍是单库直查。批 2 已让发布页命令与请求 DTO 显式携带 `artworkId`，`publication_target` 会校验分支确实属于该作品，成品预览、记录预览/导出/删除、大小估算与局部图都按同一作品打开；识别搜索与解码保持跨作品，只带查询或标识符。识别算法、C2PA/TrustMark 校验口径与外部图片授权规则不变，计划正文见
 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 识别始终读取 C2PA；严格读取器读不出、或把旧软绑定判为 `claim.malformed` 且确认是本应用旧格式时，回退到只读兼容解析（见上），结果状态明确标为 `LegacyUnverified` 而不是「已验证」。模型不可用时只读取 C2PA 清单，不打开整图，模型可用时还会对整图或用户框选区域解码 TrustMark（区域解码接收拥有的解码图，裁剪后释放原图，不再复制整幅图）。整图解码对小区域水印可能检不出，框选与嵌入区域一致时命中率更高；识别页空状态也写明这一限制，不承诺整图必检出。候选匹配分别使用 C2PA `recordId` 与解码出的 TrustMark ID 查询全库索引；旧 C2PA 记录没有 `recordId` 时回退使用声明中的 TrustMark ID。两组结果按记录 ID 去重并保留 `c2pa` / `trustmark` 证据来源，冲突时同时显示两个通道的候选，不把任一候选自动判为可信。点击候选会切换到所属 Artwork、发布分支并高亮具体导出记录。模型解码本身不等于真实性认证，必须结合 C2PA 验证状态和本地记录判断。
@@ -100,6 +100,8 @@ delete_certification_record
 estimate_authenticity_output_size
 cancel_authenticity_operation
 ```
+
+发布作用域命令（进入/读取/取消发布、成品与记录预览、大小估算、局部图、导出与删除记录）都同时携带 `artworkId` 与分支/记录 ID；`preview_authenticity_tile` 只在原始成品源上要求作品 ID（压缩源按预览缓存令牌取图，外部源仍只要已授权路径）。`decode_authenticity`、`search_certification_records`、`preview_authenticity_image` 与 `stage_authenticity_input` 保持跨作品，只收查询或标识符。
 
 ## 数据版本
 

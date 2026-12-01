@@ -75,7 +75,7 @@ fn r1_damaged_head_snapshot_is_detected_and_left_alone() {
     // 恢复该节点必须被拒绝，且不留下半成品输出。
     let output = fixture.workspace.out("damaged.bin");
     let restore = fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &head)
         .arg("output", output.to_string_lossy())
         .finish();
@@ -131,7 +131,7 @@ fn r1_damaged_head_snapshot_is_detected_and_left_alone() {
 
     let restored = fixture.workspace.out("still-damaged.bin");
     let restore = fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &head)
         .arg("output", restored.to_string_lossy())
         .finish();
@@ -213,7 +213,7 @@ fn r7_commit_with_changed_content_over_a_damaged_head_fails_cleanly() {
     // 损坏没有扩散：旧节点恢复仍被拒绝（损坏仍在），且没有留下半成品输出。
     let output = fixture.workspace.out("r7-damaged.bin");
     let restore = fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &head)
         .arg("output", output.to_string_lossy())
         .finish();
@@ -270,7 +270,7 @@ fn r2_damaged_delta_is_detected_by_chain_scrub() {
     // head 自身持有 snapshot，恢复不需要这条 delta，因此仍成功且逐位一致。
     let output = fixture.workspace.out("head.bin");
     fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &head)
         .arg("output", output.to_string_lossy())
         .finish()
@@ -493,7 +493,7 @@ fn r5_randomized_single_point_damage_is_always_detected() {
     assert_eq!(fixture.healthy(), 3);
     let output = fixture.workspace.out("r5-oldest.bin");
     fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &first)
         .arg("output", output.to_string_lossy())
         .finish()
@@ -587,7 +587,7 @@ fn r6_board_dds_damage_is_reported_without_crashing() {
         .collect::<Vec<_>>()
         .join(",");
     let imported = fixture
-        .command("import-board-images")
+        .artwork_command("import-board-images")
         .arg("board", board_id.to_string())
         .arg("revision", &revision)
         .arg("paths", joined)

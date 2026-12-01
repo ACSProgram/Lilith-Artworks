@@ -27,6 +27,7 @@ import type { TileRequest } from "./previewTile";
 import { useAuthenticityOperation } from "./useAuthenticityOperation";
 
 interface PublicationControllerOptions {
+  artworkId: string;
   artworkTitle: string;
   branches: AuthenticityBranch[];
   selectedBranchId: string | null;
@@ -39,6 +40,7 @@ interface PublicationControllerOptions {
 }
 
 export function usePublicationController({
+  artworkId,
   artworkTitle,
   branches,
   selectedBranchId,
@@ -135,7 +137,7 @@ export function usePublicationController({
     setArtifactPreviewError(null);
     setPreview(null);
     try {
-      const next = await authenticityApi.previewArtifact(branchId);
+      const next = await authenticityApi.previewArtifact(artworkId, branchId);
       if (!isArtifactPreviewCurrent(requestId)
         || selectedBranchIdRef.current !== branchId) return;
       setPreview(next);
@@ -147,7 +149,7 @@ export function usePublicationController({
     } finally {
       if (isArtifactPreviewCurrent(requestId)) setArtifactPreviewBusy(false);
     }
-  }, [beginArtifactPreview, isArtifactPreviewCurrent]);
+  }, [artworkId, beginArtifactPreview, isArtifactPreviewCurrent]);
 
   const load = useCallback(async () => {
     if (!selectedBranchId) return;
@@ -156,7 +158,7 @@ export function usePublicationController({
     // 命令成功才继续：`runLoad` 会把错误原样抛出，失败分支只负责提示与退出。
     let next: BranchPublication;
     try {
-      next = await runLoad(() => authenticityApi.getPublication(branchId));
+      next = await runLoad(() => authenticityApi.getPublication(artworkId, branchId));
     } catch (error) {
       if (isLoadCurrent(requestId) && selectedBranchIdRef.current === branchId) {
         onError(errorMessage(error));
@@ -175,6 +177,7 @@ export function usePublicationController({
     }
   }, [
     applyPublication,
+    artworkId,
     beginLoad,
     invalidateArtifactPreview,
     isLoadCurrent,
@@ -225,6 +228,7 @@ export function usePublicationController({
     const timer = window.setTimeout(async () => {
       try {
         const value = await authenticityApi.estimate(
+          artworkId,
           publication.branchId,
           config.jpegQuality,
           config.backgroundColor,
@@ -239,6 +243,7 @@ export function usePublicationController({
       invalidateEstimate();
     };
   }, [
+    artworkId,
     beginEstimate,
     config?.backgroundColor,
     config?.jpegQuality,
@@ -263,7 +268,7 @@ export function usePublicationController({
     const requestId = beginViewing();
     setViewingPreview(null);
     if (!viewingRecord) return;
-    authenticityApi.previewRecord(viewingRecord.id)
+    authenticityApi.previewRecord(artworkId, viewingRecord.id)
       .then((next) => {
         if (isViewingCurrent(requestId)) setViewingPreview(next);
       })
@@ -271,7 +276,7 @@ export function usePublicationController({
         if (isViewingCurrent(requestId)) onError(errorMessage(error));
       });
     return invalidateViewing;
-  }, [beginViewing, invalidateViewing, isViewingCurrent, onError, viewingRecord]);
+  }, [artworkId, beginViewing, invalidateViewing, isViewingCurrent, onError, viewingRecord]);
 
   const enterPublication = useCallback(async () => {
     if (!selectedBranch) return;
@@ -285,7 +290,8 @@ export function usePublicationController({
     onError(null);
     let next: BranchPublication;
     try {
-      next = await runBusyOperation(() => authenticityApi.enterPublication(branchId, artifactPath));
+      next = await runBusyOperation(() =>
+        authenticityApi.enterPublication(artworkId, branchId, artifactPath));
     } catch (error) {
       if (isLoadCurrent(requestId)) onError(errorMessage(error));
       return;
@@ -298,6 +304,7 @@ export function usePublicationController({
     ]);
   }, [
     applyPublication,
+    artworkId,
     beginLoad,
     isLoadCurrent,
     loadArtifactPreview,
@@ -345,6 +352,7 @@ export function usePublicationController({
     let cancelled = false;
     try {
       const next = await authenticityApi.previewPublication({
+        artworkId,
         branchId,
         config,
         watermarkId: watermarkId.trim() || null,
@@ -366,6 +374,7 @@ export function usePublicationController({
       finishOperation("preview", cancelled);
     }
   }, [
+    artworkId,
     beginOperation,
     beginOutputPreview,
     config,
@@ -407,6 +416,7 @@ export function usePublicationController({
       let cancelled = false;
       try {
         const published = await authenticityApi.publish({
+          artworkId,
           branchId,
           outputPath,
           privateKeyPem: privateKeyPem(privateKey),
@@ -433,14 +443,14 @@ export function usePublicationController({
         finishOperation("publish", cancelled);
       }
     });
-  }, [artworkTitle, beginOperation, config, finishOperation, isCancelRequested, load, onError, onPublicationChanged, outputPreview, privateKey, publication, runBusyOperation, selectedBranch, watermarkId]);
+  }, [artworkId, artworkTitle, beginOperation, config, finishOperation, isCancelRequested, load, onError, onPublicationChanged, outputPreview, privateKey, publication, runBusyOperation, selectedBranch, watermarkId]);
 
   const cancelPublication = useCallback(async () => {
     if (!selectedBranch) return;
     const branchId = selectedBranch.id;
     await runBusyOperation(async () => {
       try {
-        const report = await authenticityApi.cancelPublication(branchId);
+        const report = await authenticityApi.cancelPublication(artworkId, branchId);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
           onError(`分支已解除发布状态，但有 ${report.failures.length} 个文件清理失败；请重试清理。`);
@@ -464,7 +474,7 @@ export function usePublicationController({
         onError(errorMessage(error));
       }
     });
-  }, [onError, onPublicationChanged, runBusyOperation, selectedBranch]);
+  }, [artworkId, onError, onPublicationChanged, runBusyOperation, selectedBranch]);
 
   const retryCleanup = useCallback(async () => {
     if (cleanupFailures.length === 0) return;
@@ -485,8 +495,14 @@ export function usePublicationController({
   const previewLoupe = useCallback((tile: TileRequest) => {
     const branchId = selectedBranchIdRef.current;
     if (!branchId) return Promise.reject(new Error("当前分支尚未加载完成"));
-    return authenticityApi.previewTile({ source: "original", cacheToken: null, branchId, ...tile });
-  }, []);
+    return authenticityApi.previewTile({
+      source: "original",
+      cacheToken: null,
+      artworkId,
+      branchId,
+      ...tile,
+    });
+  }, [artworkId]);
 
   // 质量预览对话框的高清局部：压缩源绑定本次预览的缓存 token，原图绑定当前分支；
   // 各自缺少所需上下文时明确拒绝，不把半套参数交给后端。依赖只取 token，预览对象
@@ -501,14 +517,21 @@ export function usePublicationController({
       return authenticityApi.previewTile({
         source,
         cacheToken: outputPreviewCacheToken,
+        artworkId,
         branchId: null,
         ...tile,
       });
     }
     const branchId = selectedBranchIdRef.current;
     if (!branchId) return Promise.reject(new Error("当前分支尚未加载完成"));
-    return authenticityApi.previewTile({ source, cacheToken: null, branchId, ...tile });
-  }, [outputPreviewCacheToken]);
+    return authenticityApi.previewTile({
+      source,
+      cacheToken: null,
+      artworkId,
+      branchId,
+      ...tile,
+    });
+  }, [artworkId, outputPreviewCacheToken]);
 
   const openRecord = useCallback((record: CertificationRecord) => {
     setViewingRecord(record);
@@ -524,19 +547,19 @@ export function usePublicationController({
     onError(null);
     try {
       await runExport(
-        () => authenticityApi.exportRecord(record.id, outputPath),
+        () => authenticityApi.exportRecord(artworkId, record.id, outputPath),
         { onError: (error) => onError(errorMessage(error)) },
       );
     } catch {
       // 错误已由 onError 提示。
     }
-  }, [onError, runExport]);
+  }, [artworkId, onError, runExport]);
 
   const deleteRecord = useCallback(async (record: CertificationRecord) => {
     onError(null);
     try {
       await runDeleteRecord(async () => {
-        const report = await authenticityApi.deleteRecord(record.id);
+        const report = await authenticityApi.deleteRecord(artworkId, record.id);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
           onError(`记录已删除，但有 ${report.failures.length} 个文件清理失败；请重试清理。`);
@@ -555,7 +578,7 @@ export function usePublicationController({
     } catch {
       // 错误已由 onError 提示。
     }
-  }, [load, onError, result, runDeleteRecord]);
+  }, [artworkId, load, onError, result, runDeleteRecord]);
 
   return {
     publication,

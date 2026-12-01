@@ -143,7 +143,7 @@ fn b2_restore_killed_never_publishes_partial_output() {
     for (label, index, leaves_temp) in cases {
         let output = fixture.workspace.out(&format!("restore-crash-{index}.bin"));
         let outcome = fixture
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", &first)
             .arg("output", output.to_string_lossy())
             .gate()
@@ -199,7 +199,7 @@ fn b2_restore_killed_never_publishes_partial_output() {
     // 正向对照：同一节点仍能完整恢复，且字节逐位一致。
     let output = fixture.workspace.out("restore-crash-verified.bin");
     fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &first)
         .arg("output", output.to_string_lossy())
         .finish()

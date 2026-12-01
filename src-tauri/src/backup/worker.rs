@@ -16,7 +16,8 @@ use crate::{
     cleanup,
     history::{self, HistoryCommit},
     platform::path::ensure_not_device_path,
-    preview, storage,
+    preview,
+    storage::{self, ArtworkHandle},
 };
 
 use super::{
@@ -178,8 +179,9 @@ fn report_fallback(branch_id: &str, reason: QuickCheckFallback) {
 ///
 /// 路径资格错误（网络位置/设备命名空间）仍作为 `Err` 上报，与「宁可全量」的结论
 /// 区分开；资格判定由调度器负责记录原因，这里只兜底不触碰路径。
-fn quick_check(root: &Path, branch_id: &str) -> Result<QuickCheck, String> {
-    let branch = history::load_branch(root, branch_id)?;
+fn quick_check(root: &Path, artwork_id: &str, branch_id: &str) -> Result<QuickCheck, String> {
+    let handle = ArtworkHandle::new(root, artwork_id)?;
+    let branch = history::load_branch(&handle, branch_id)?;
     // 没有工作文件或还没有任何提交时无从比较，必须走全量路径建立基线。
     if branch.source_path.trim().is_empty() || branch.head_history_id.is_none() {
         return Ok(QuickCheck::Fallback(QuickCheckFallback::NoBaseline));
@@ -187,7 +189,7 @@ fn quick_check(root: &Path, branch_id: &str) -> Result<QuickCheck, String> {
     if let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path) {
         return Err(reason);
     }
-    let Some((size, Some(expected))) = history::load_source_metadata(root, branch_id)? else {
+    let Some((size, Some(expected))) = history::load_source_metadata(&handle, branch_id)? else {
         return Ok(QuickCheck::Fallback(QuickCheckFallback::NoBaseline));
     };
     let path = Path::new(&branch.source_path);
@@ -226,9 +228,10 @@ pub(crate) enum QuickCheckOutcome {
 /// 退回全量的原因按分支去重记录，避免每次调度都刷一条同样的日志。
 pub(crate) fn quick_check_outcome(
     root: &Path,
+    artwork_id: &str,
     branch_id: &str,
 ) -> Result<QuickCheckOutcome, String> {
-    match quick_check(root, branch_id)? {
+    match quick_check(root, artwork_id, branch_id)? {
         QuickCheck::Unchanged => {
             clear_fallback(branch_id);
             Ok(QuickCheckOutcome::Unchanged)
@@ -240,9 +243,9 @@ pub(crate) fn quick_check_outcome(
     }
 }
 
-fn record_source_metadata(root: &Path, branch_id: &str, metadata: &SourceMetadata) {
+fn record_source_metadata(handle: &ArtworkHandle, branch_id: &str, metadata: &SourceMetadata) {
     if let Err(error) =
-        history::record_source_metadata(root, branch_id, metadata.length, metadata.fingerprint)
+        history::record_source_metadata(handle, branch_id, metadata.length, metadata.fingerprint)
     {
         log::warn!("failed to record source metadata for branch {branch_id}: {error}");
     }
@@ -283,6 +286,7 @@ where
 
 pub(crate) fn run_backup(
     root: &Path,
+    artwork_id: &str,
     branch_id: &str,
     note: &str,
     commit_kind: &str,
@@ -306,9 +310,10 @@ pub(crate) fn run_backup(
         note.trim()
     };
     let title = title.chars().take(MAX_TITLE_CHARS).collect::<String>();
-    let branch = history::load_branch(root, branch_id)?;
+    let handle = ArtworkHandle::new(root, artwork_id).map_err(BackupRunError::Failed)?;
+    let branch = history::load_branch(&handle, branch_id)?;
     ensure_not_cancelled(cancel)?;
-    history::ensure_directories(root, &branch.artwork_id)?;
+    history::ensure_directories(&handle)?;
     // 未选择工作文件的分支不参与备份：调度已跳过，这里兜底给出明确错误。
     if branch.source_path.trim().is_empty() {
         return Err(BackupRunError::Failed(
@@ -322,7 +327,7 @@ pub(crate) fn run_backup(
     let before = source_metadata(source_path)?;
     let mut source =
         File::open(source_path).map_err(|error| format!("无法打开分支工作文件：{error}"))?;
-    let artwork_directory = history::artwork_directory(root, &branch.artwork_id);
+    let artwork_directory = history::artwork_directory(&handle);
     let temp_directory = artwork_directory.join("temp");
     let mut snapshot_temp = NamedTempFile::new_in(&temp_directory)
         .map_err(|error| format!("无法创建 snapshot 临时文件：{error}"))?;
@@ -346,15 +351,15 @@ pub(crate) fn run_backup(
     let head = branch
         .head_history_id
         .as_deref()
-        .map(|id| history::load_node(root, id))
+        .map(|id| history::load_node(&handle, id))
         .transpose()?;
     if let Some(head) = head
         .as_ref()
         .filter(|node| node.sha256.eq_ignore_ascii_case(&digest))
     {
-        history::mark_unchanged(root, branch_id, checked_ms)?;
+        history::mark_unchanged(&handle, branch_id, checked_ms)?;
         // 内容已与 head 核对一致，记录基线元数据供快速检查使用。
-        record_source_metadata(root, branch_id, &after_snapshot);
+        record_source_metadata(&handle, branch_id, &after_snapshot);
         log::info!(
             "backup unchanged: branch_id={branch_id}, history_id={}, logical_bytes={}, format={:?}, elapsed_ms={}, prepare_ms={prepare_ms}, snapshot_ms={snapshot_ms}, snapshot_sync_ms={snapshot_sync_ms}",
             head.id,
@@ -399,7 +404,7 @@ pub(crate) fn run_backup(
     // head 的 snapshot 会在本次提交中被释放，那条增量随后仍是父节点的唯一表示，
     // 所以只有「父是检查点」才跳过——这是释放判定的镜像，不能写成「父有 snapshot」。
     let parent_holds_checkpoint = match head.as_ref() {
-        Some(previous) => history::checkpoint_snapshot_holder(root, &previous.id)?,
+        Some(previous) => history::checkpoint_snapshot_holder(&handle, &previous.id)?,
         None => false,
     };
     if let Some(previous) = head.as_ref().filter(|_| !parent_holds_checkpoint) {
@@ -493,7 +498,7 @@ pub(crate) fn run_backup(
     let committed_logical = snapshot.logical_size();
     let committed_chunk = snapshot_size;
     let committed_delta = delta_size;
-    let cleanup_ids = match history::commit(root, commit) {
+    let cleanup_ids = match history::commit(&handle, commit) {
         Ok(ids) => ids,
         Err(error) => {
             let _ = fs::remove_file(&snapshot_final);
@@ -508,7 +513,7 @@ pub(crate) fn run_backup(
     cleanup::replay(root, &cleanup_ids);
     let graph_ms = phase.elapsed().as_millis();
     // 提交成功，记录基线元数据供快速检查使用。
-    record_source_metadata(root, branch_id, &after_preview);
+    record_source_metadata(&handle, branch_id, &after_preview);
     log::info!(
         "backup committed: branch_id={branch_id}, history_id={history_id}, commit_kind={commit_kind}, logical_bytes={committed_logical}, snapshot_bytes={committed_chunk}, delta_bytes={committed_delta:?}, format={:?}, chunking={:?}, elapsed_ms={}, prepare_ms={prepare_ms}, snapshot_ms={snapshot_ms}, snapshot_sync_ms={snapshot_sync_ms}, preview_ms={preview_ms}, delta_ms={delta_ms}, delta_input_bytes={delta_input_bytes}, delta_sync_ms={delta_sync_ms}, publish_ms={publish_ms}, graph_ms={graph_ms}",
         options.format,
@@ -587,10 +592,16 @@ mod tests {
         )
     }
 
-    fn restore_and_read(root: &Path, directory: &Path, history_id: &str) -> Vec<u8> {
+    fn restore_and_read(
+        root: &Path,
+        artwork_id: &str,
+        directory: &Path,
+        history_id: &str,
+    ) -> Vec<u8> {
         let output = directory.join(format!("{history_id}-restored.bin"));
         super::super::restore::restore(
             root,
+            artwork_id,
             history_id,
             output.to_str().unwrap(),
             &CancelToken::standalone(),
@@ -611,9 +622,11 @@ mod tests {
         library::initialize(&root).unwrap();
         let artwork =
             library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
+        let handle = ArtworkHandle::for_test(&root, &artwork.artwork_id);
 
         let first = run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",
@@ -622,7 +635,7 @@ mod tests {
         )
         .unwrap();
         let history_id = first.history_id.unwrap();
-        let (bytes, version) = history::load_thumbnail(&root, &history_id)
+        let (bytes, version) = history::load_thumbnail(&handle, &history_id)
             .unwrap()
             .expect("changed commit should store a preview");
         assert_eq!(version, crate::preview::THUMBNAIL_VERSION);
@@ -632,6 +645,7 @@ mod tests {
         // Unchanged checks and checkpoints keep the existing node preview.
         let second = run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "Second",
             "manual",
@@ -642,13 +656,14 @@ mod tests {
         assert!(second.unchanged);
         super::super::restore::ensure_checkpoint(
             &root,
+            &artwork.artwork_id,
             &history_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
         )
         .unwrap();
         assert_eq!(
-            history::load_thumbnail(&root, &history_id)
+            history::load_thumbnail(&handle, &history_id)
                 .unwrap()
                 .unwrap()
                 .0,
@@ -667,8 +682,10 @@ mod tests {
         library::initialize(&root).unwrap();
         let artwork =
             library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
+        let handle = ArtworkHandle::for_test(&root, &artwork.artwork_id);
         let commit = run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",
@@ -680,14 +697,15 @@ mod tests {
 
         // Simulate a node stored before the thumbnail feature: the work file is
         // irrelevant, the refresh must read the node's own materialized content.
-        history::store_thumbnail(&root, &history_id, &[], 0).unwrap();
+        history::store_thumbnail(&handle, &history_id, &[], 0).unwrap();
         std::fs::remove_file(&source).unwrap();
-        assert!(history::load_thumbnail(&root, &history_id)
+        assert!(history::load_thumbnail(&handle, &history_id)
             .unwrap()
             .is_none());
 
         let thumbnail = super::super::restore::extract_node_thumbnail(
             &root,
+            &artwork.artwork_id,
             &history_id,
             &CancelToken::standalone(),
             |_, _, _| {},
@@ -701,16 +719,17 @@ mod tests {
 
     #[test]
     fn quick_check_tracks_source_metadata_baseline() {
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
 
         // 没有任何提交也没有基线时必须退回全量。
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Fallback
         );
 
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -719,20 +738,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Unchanged
         );
 
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Fallback
         );
 
         // 恢复内容后元数据基线不再匹配（修改时间变化），仍需全量复核。
         fs::write(&source, vec![b'A'; 96 * 1024]).unwrap();
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Fallback
         );
     }
@@ -741,7 +760,8 @@ mod tests {
     fn quick_check_accepts_second_precision_mtime_baseline() {
         // `.clip` 这类由应用保存的文件只有整秒 mtime（亚秒位为 0）。旧版指纹要求
         // 亚秒精度，这类分支的基线永远为空、每次都静默退回全量——这里锁住修复。
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let whole_second =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         fs::OpenOptions::new()
@@ -761,6 +781,7 @@ mod tests {
 
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -770,7 +791,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            history::load_source_metadata(&root, &branch_id)
+            history::load_source_metadata(&handle, &branch_id)
                 .unwrap()
                 .unwrap()
                 .1
@@ -778,21 +799,22 @@ mod tests {
             "a coarse mtime must still produce a baseline fingerprint"
         );
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Unchanged
         );
     }
 
     #[test]
     fn quick_check_reports_why_it_falls_back() {
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
         assert!(matches!(
-            quick_check(&root, &branch_id).unwrap(),
+            quick_check(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheck::Fallback(QuickCheckFallback::NoBaseline)
         ));
 
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -801,34 +823,35 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            quick_check(&root, &branch_id).unwrap(),
+            quick_check(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheck::Unchanged
         ));
 
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         assert!(matches!(
-            quick_check(&root, &branch_id).unwrap(),
+            quick_check(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheck::Fallback(QuickCheckFallback::FingerprintMismatch)
         ));
 
         fs::write(&source, vec![b'B'; 96 * 1024 + 1]).unwrap();
         assert!(matches!(
-            quick_check(&root, &branch_id).unwrap(),
+            quick_check(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheck::Fallback(QuickCheckFallback::SizeMismatch)
         ));
 
         fs::remove_file(&source).unwrap();
         assert!(matches!(
-            quick_check(&root, &branch_id).unwrap(),
+            quick_check(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheck::Fallback(QuickCheckFallback::MetadataUnavailable)
         ));
     }
 
     #[test]
     fn quick_check_detects_same_size_mtime_edit_in_sampled_region() {
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -837,7 +860,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Unchanged
         );
 
@@ -855,16 +878,17 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Fallback
         );
     }
 
     #[test]
     fn quick_check_needs_a_readable_source_file() {
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -874,7 +898,7 @@ mod tests {
         .unwrap();
         fs::remove_file(&source).unwrap();
         assert_eq!(
-            quick_check_outcome(&root, &branch_id).unwrap(),
+            quick_check_outcome(&root, &artwork_id, &branch_id).unwrap(),
             QuickCheckOutcome::Fallback
         );
     }
@@ -889,6 +913,7 @@ mod tests {
 
         let error = run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",
@@ -906,9 +931,11 @@ mod tests {
     #[test]
     fn commits_delta_and_restores_parent_bytes() {
         let (directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
 
         let first = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -923,6 +950,7 @@ mod tests {
             .unwrap();
         let second = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -932,10 +960,10 @@ mod tests {
         .unwrap();
         assert!(second.created);
 
-        let nodes = history::list(&root, &artwork_id).unwrap().nodes;
+        let nodes = history::list(&handle).unwrap().nodes;
         assert_eq!(nodes.len(), 2);
         assert_eq!(
-            restore_and_read(&root, directory.path(), &first_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &first_id),
             vec![b'A'; 96 * 1024]
         );
         assert_eq!(
@@ -949,8 +977,10 @@ mod tests {
     #[test]
     fn checkpoint_parent_skips_the_reverse_delta_and_cancel_rebuilds_it() {
         let (directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let first = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -961,6 +991,7 @@ mod tests {
         let checkpoint_id = first.history_id.unwrap();
         super::super::restore::ensure_checkpoint(
             &root,
+            &artwork_id,
             &checkpoint_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -970,6 +1001,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         let second = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -981,22 +1013,23 @@ mod tests {
 
         // 首次提交是根节点，没有增量；第二次的父节点是检查点，同样不写。目录里
         // 应当一个增量文件都没有。
-        let deltas = fs::read_dir(history::artwork_directory(&root, &artwork_id).join("deltas"))
+        let deltas = fs::read_dir(history::artwork_directory(&handle).join("deltas"))
             .map(|entries| entries.count())
             .unwrap_or(0);
         assert_eq!(deltas, 0, "检查点父节点不应产生反向增量");
-        assert!(history::load_node(&root, &head_id)
+        assert!(history::load_node(&handle, &head_id)
             .unwrap()
             .delta_path
             .is_none());
 
         // 取消检查点：先在事务外重建增量，再把 snapshot 换掉。
-        let plan = history::plan_checkpoint_release(&root, &checkpoint_id)
+        let plan = history::plan_checkpoint_release(&handle, &checkpoint_id)
             .unwrap()
             .expect("节点应为检查点");
         assert!(plan.existing_delta.is_none(), "检查点不应已有增量");
         let (delta_relative, delta_size) = super::super::restore::build_reverse_delta(
             &root,
+            &artwork_id,
             &plan.child_id,
             &checkpoint_id,
             &CancelToken::standalone(),
@@ -1006,14 +1039,14 @@ mod tests {
         .unwrap();
         assert!(delta_size > 0);
         history::unmark_checkpoint(
-            &root,
+            &handle,
             &checkpoint_id,
             Some((delta_relative.as_str(), delta_size)),
         )
         .unwrap()
         .expect("检查点应被取消");
 
-        let released = history::load_node(&root, &checkpoint_id).unwrap();
+        let released = history::load_node(&handle, &checkpoint_id).unwrap();
         assert!(released.snapshot_path.is_none(), "snapshot 应已释放");
         assert_eq!(
             released.delta_path.as_deref(),
@@ -1021,11 +1054,11 @@ mod tests {
         );
         // 两条历史都必须还能逐字节恢复。
         assert_eq!(
-            restore_and_read(&root, directory.path(), &checkpoint_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &checkpoint_id),
             vec![b'A'; 96 * 1024]
         );
         assert_eq!(
-            restore_and_read(&root, directory.path(), &head_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &head_id),
             vec![b'B'; 96 * 1024]
         );
         // 全库校验走的是同一条链，也必须通过。
@@ -1041,8 +1074,10 @@ mod tests {
     #[test]
     fn cancel_rebuild_keeps_the_delta_it_just_wrote() {
         let (directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let first = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1053,6 +1088,7 @@ mod tests {
         let checkpoint_id = first.history_id.unwrap();
         super::super::restore::ensure_checkpoint(
             &root,
+            &artwork_id,
             &checkpoint_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -1062,6 +1098,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         let second = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -1072,12 +1109,12 @@ mod tests {
         let head_id = second.history_id.unwrap();
 
         // 模拟旧仓库的陈旧记账：边仍写着增量路径，但文件已不在磁盘上。
-        let stale = history::artwork_directory(&root, &artwork_id)
+        let stale = history::artwork_directory(&handle)
             .join("deltas")
             .join(format!("{head_id}-to-{checkpoint_id}.lbd"));
         let stale_relative = storage::relative_path(&root, &stale).unwrap();
         assert!(!stale.exists());
-        storage::open(&root)
+        storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE history_edges SET delta_path = ?2, delta_size = 7
@@ -1086,12 +1123,13 @@ mod tests {
             )
             .unwrap();
 
-        let plan = history::plan_checkpoint_release(&root, &checkpoint_id)
+        let plan = history::plan_checkpoint_release(&handle, &checkpoint_id)
             .unwrap()
             .expect("节点应为检查点");
         assert!(plan.existing_delta.is_none(), "文件缺失时必须重建");
         let (delta_relative, delta_size) = super::super::restore::build_reverse_delta(
             &root,
+            &artwork_id,
             &plan.child_id,
             &checkpoint_id,
             &CancelToken::standalone(),
@@ -1101,7 +1139,7 @@ mod tests {
         .unwrap();
         assert_eq!(delta_relative, stale_relative, "重建落回同名路径");
         history::unmark_checkpoint(
-            &root,
+            &handle,
             &checkpoint_id,
             Some((delta_relative.as_str(), delta_size)),
         )
@@ -1111,30 +1149,31 @@ mod tests {
         // 刚重建的增量必须还在，且边指向它，两条历史都能逐字节恢复。
         assert!(stale.is_file(), "重建出的增量被误当作旧增量入队清理");
         assert_eq!(
-            history::load_node(&root, &checkpoint_id)
+            history::load_node(&handle, &checkpoint_id)
                 .unwrap()
                 .delta_path
                 .as_deref(),
             Some(delta_relative.as_str())
         );
         assert_eq!(
-            restore_and_read(&root, directory.path(), &checkpoint_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &checkpoint_id),
             vec![b'A'; 96 * 1024]
         );
         assert_eq!(
-            restore_and_read(&root, directory.path(), &head_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &head_id),
             vec![b'B'; 96 * 1024]
         );
     }
 
     #[test]
     fn cancellation_has_a_typed_result() {
-        let (_directory, root, _source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = create_fixture();
 
         let cancelled = CancelToken::standalone();
         cancelled.cancel();
         let error = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "",
             "automatic",
@@ -1148,9 +1187,11 @@ mod tests {
 
     #[test]
     fn repository_scrub_rejects_a_damaged_delta() {
-        let (_directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1161,6 +1202,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         let second = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -1168,7 +1210,7 @@ mod tests {
             ChunkWriteOptions::V1,
         )
         .unwrap();
-        let delta_relative = history::load_node(&root, second.history_id.as_deref().unwrap())
+        let delta_relative = history::load_node(&handle, second.history_id.as_deref().unwrap())
             .unwrap()
             .delta_path
             .unwrap();
@@ -1188,8 +1230,10 @@ mod tests {
     #[test]
     fn branch_reverify_marks_every_node_verified() {
         let (_directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1200,6 +1244,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -1210,6 +1255,7 @@ mod tests {
         fs::write(&source, vec![b'C'; 96 * 1024]).unwrap();
         run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Third",
             "manual",
@@ -1221,6 +1267,7 @@ mod tests {
 
         let total = super::super::restore::verify_branch_history(
             &root,
+            &artwork_id,
             &branch_id,
             &CancelToken::standalone(),
             |_, _| {},
@@ -1229,10 +1276,7 @@ mod tests {
 
         assert_eq!(total, 3);
         assert_eq!(history::count_pending_verify_nodes(&root).unwrap(), 0);
-        let branch = history::list(&root, &artwork_id)
-            .unwrap()
-            .branches
-            .remove(0);
+        let branch = history::list(&handle).unwrap().branches.remove(0);
         assert!(branch.verified_ms.is_some());
         assert!(branch.verify_error.is_none());
     }
@@ -1242,8 +1286,10 @@ mod tests {
     #[test]
     fn branch_reverify_blocks_ancestors_of_a_missing_head_without_failing_them() {
         let (_directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let first_id = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1256,6 +1302,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         let second_id = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -1268,6 +1315,7 @@ mod tests {
         fs::write(&source, vec![b'C'; 96 * 1024]).unwrap();
         let head_id = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Third",
             "manual",
@@ -1282,12 +1330,13 @@ mod tests {
         // 中间节点，不该把有独立物化起点的根节点一起判成「无法检查」。
         super::super::restore::ensure_checkpoint(
             &root,
+            &artwork_id,
             &first_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
         )
         .unwrap();
-        let snapshot = history::load_node(&root, &head_id)
+        let snapshot = history::load_node(&handle, &head_id)
             .unwrap()
             .snapshot_path
             .unwrap();
@@ -1295,13 +1344,14 @@ mod tests {
 
         super::super::restore::verify_branch_history(
             &root,
+            &artwork_id,
             &branch_id,
             &CancelToken::standalone(),
             |_, _| {},
         )
         .unwrap();
 
-        let listing = history::list(&root, &artwork_id).unwrap();
+        let listing = history::list(&handle).unwrap();
         let node = |id: &str| listing.nodes.iter().find(|node| node.id == id).unwrap();
         assert_eq!(
             node(&head_id).verify_issue,
@@ -1317,9 +1367,11 @@ mod tests {
 
     #[test]
     fn unchanged_backup_keeps_a_valid_head_snapshot() {
-        let (_directory, root, _source, _artwork_id, branch_id) = create_fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let first = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1328,10 +1380,13 @@ mod tests {
         )
         .unwrap();
         let first_id = first.history_id.unwrap();
-        let original_path = history::load_node(&root, &first_id).unwrap().snapshot_path;
+        let original_path = history::load_node(&handle, &first_id)
+            .unwrap()
+            .snapshot_path;
 
         let second = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Second",
             "manual",
@@ -1343,16 +1398,20 @@ mod tests {
         assert!(!second.created);
         assert!(second.unchanged);
         assert_eq!(
-            history::load_node(&root, &first_id).unwrap().snapshot_path,
+            history::load_node(&handle, &first_id)
+                .unwrap()
+                .snapshot_path,
             original_path
         );
     }
 
     #[test]
     fn restore_and_checkpoint_reject_a_replaced_snapshot() {
-        let (directory, root, _source, _artwork_id, branch_id) = create_fixture();
+        let (directory, root, _source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let first = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1361,7 +1420,7 @@ mod tests {
         )
         .unwrap();
         let first_id = first.history_id.unwrap();
-        let relative = history::load_node(&root, &first_id)
+        let relative = history::load_node(&handle, &first_id)
             .unwrap()
             .snapshot_path
             .unwrap();
@@ -1374,6 +1433,7 @@ mod tests {
         let output = directory.path().join("replaced-restored.bin");
         let restore_error = super::super::restore::restore(
             &root,
+            &artwork_id,
             &first_id,
             output.to_str().unwrap(),
             &CancelToken::standalone(),
@@ -1382,6 +1442,7 @@ mod tests {
         .unwrap_err();
         let checkpoint_error = super::super::restore::ensure_checkpoint(
             &root,
+            &artwork_id,
             &first_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -1400,13 +1461,14 @@ mod tests {
     /// （分块 → 反向增量 → 事务 → 原子发布）与真实恢复路径（穿增量链）。
     #[test]
     fn randomized_commit_and_restore_sequence_preserves_every_revision() {
-        let (directory, root, source, _artwork_id, branch_id) = create_fixture();
+        let (directory, root, source, artwork_id, branch_id) = create_fixture();
         let mut rng = Rng::new(0x5eed_1234_abcd_0001);
 
         // 先提交一次建立初始节点，其内容就是初始工作文件字节。
         let mut current = fs::read(&source).unwrap();
         let initial = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "initial",
             "manual",
@@ -1429,6 +1491,7 @@ mod tests {
             fs::write(&source, &current).unwrap();
             let result = run_backup(
                 &root,
+                &artwork_id,
                 &branch_id,
                 &format!("round {round}"),
                 "manual",
@@ -1447,6 +1510,7 @@ mod tests {
             let output = directory.path().join(format!("restored-{attempt}.bin"));
             super::super::restore::restore(
                 &root,
+                &artwork_id,
                 id,
                 output.to_str().unwrap(),
                 &CancelToken::standalone(),
@@ -1476,8 +1540,10 @@ mod tests {
     #[test]
     fn a_full_disk_during_snapshot_leaves_the_repository_intact() {
         let (directory, root, source, artwork_id, branch_id) = create_fixture();
+        let handle = ArtworkHandle::for_test(&root, &artwork_id);
         let initial = run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "initial",
             "manual",
@@ -1486,14 +1552,14 @@ mod tests {
         )
         .unwrap();
         let first_id = initial.history_id.unwrap();
-        let nodes_before = history::list(&root, &artwork_id).unwrap().nodes.len();
+        let nodes_before = history::list(&handle).unwrap().nodes.len();
 
         let mut backing = fs::File::create(directory.path().join("full-disk-target.bin")).unwrap();
         let quota = 16 * 1024;
         let mut writer = QuotaWriter::new(&mut backing, quota);
-        let mut handle = fs::File::open(&source).unwrap();
+        let mut source_file = fs::File::open(&source).unwrap();
         let error = create_snapshot(
-            &mut handle,
+            &mut source_file,
             &mut writer,
             ChunkWriteOptions::V1,
             &CancelToken::standalone(),
@@ -1508,21 +1574,16 @@ mod tests {
         );
 
         // 失败发生在任何数据库变更之前：历史与 head 都没有动，最早版本仍逐位可恢复。
-        assert_eq!(
-            history::list(&root, &artwork_id).unwrap().nodes.len(),
-            nodes_before
-        );
+        assert_eq!(history::list(&handle).unwrap().nodes.len(), nodes_before);
         assert_eq!(
             super::super::restore::scrub_history(&root, &CancelToken::standalone(), |_, _| {})
                 .unwrap(),
             nodes_before as u64
         );
-        let head = history::list(&root, &artwork_id).unwrap().nodes[0]
-            .id
-            .clone();
+        let head = history::list(&handle).unwrap().nodes[0].id.clone();
         assert_eq!(&head, &first_id);
         assert_eq!(
-            restore_and_read(&root, directory.path(), &first_id),
+            restore_and_read(&root, &artwork_id, directory.path(), &first_id),
             vec![b'A'; 96 * 1024]
         );
     }

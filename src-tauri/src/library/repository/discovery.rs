@@ -55,7 +55,7 @@ pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
     let database = locate_database(root)?;
     require_database_file(&database)?;
 
-    let mut connection = storage::open(root)?;
+    let mut connection = storage::open_repository(root)?;
     schema::migrate(&mut connection)?;
     schema::validate(&connection)?;
     schema::validate_repository_semantics(&connection, root)?;
@@ -66,7 +66,7 @@ pub(crate) fn check_existing(root: &Path) -> Result<(), String> {
     validate_existing_root(root)?;
     let database = database_path(root);
     require_database_file(&database)?;
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     schema::validate_current(&connection)
 }
 
@@ -570,7 +570,7 @@ mod tests {
         let alternate_wal = sqlite_sidecar_path(&alternate, "-wal");
         let group_id = storage::new_id();
 
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         connection
             .execute_batch("PRAGMA wal_autocheckpoint = 0;")
             .unwrap();
@@ -591,7 +591,7 @@ mod tests {
 
         open_existing(&root).unwrap();
 
-        let recovered: i64 = storage::open(&root)
+        let recovered: i64 = storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT COUNT(*) FROM library_nodes WHERE id = ?1",

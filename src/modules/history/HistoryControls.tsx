@@ -184,7 +184,7 @@ export function BranchSettings({
   disabled: boolean;
   /** 锁写回：后台任务占用运行锁时为真，草稿保留并显示「未保存」。 */
   saveLocked: boolean;
-  onSave: (request: UpdateBranchBackupRequest) => Promise<void>;
+  onSave: (request: Omit<UpdateBranchBackupRequest, "artworkId">) => Promise<void>;
   onRevealPath?: RevealPathAction;
 }) {
   const {

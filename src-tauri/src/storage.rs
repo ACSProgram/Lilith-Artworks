@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
 use crate::platform::path::{
@@ -12,17 +12,129 @@ use crate::platform::path::{
 };
 
 pub(crate) const DATABASE_NAME: &str = "lilith-artworks.sqlite3";
+/// v7 起每个作品一个数据库，位于 `artworks/<artwork-id>/artwork.sqlite3`，
+/// 与该作品的分块、成品、认证副本和画板 DDS 同目录。
+#[allow(dead_code)] // 批 1 只定稿句柄与路径口径，作品库要到批 3 的拆库迁移才出现。
+pub(crate) const ARTWORK_DATABASE_NAME: &str = "artwork.sqlite3";
 
 pub(crate) fn database_path(root: &Path) -> PathBuf {
     root.join(DATABASE_NAME)
 }
 
-pub(crate) fn open(root: &Path) -> Result<Connection, String> {
-    let connection =
-        Connection::open_with_flags(database_path(root), OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(database_error)?;
+pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
+    root.join("artworks").join(artwork_id)
+}
+
+#[allow(dead_code)]
+pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> PathBuf {
+    artwork_directory(root, artwork_id).join(ARTWORK_DATABASE_NAME)
+}
+
+/// 打开仓库根库。根级仓储（作品树、根投影、根队列）只经这里取连接。
+pub(crate) fn open_repository(root: &Path) -> Result<Connection, String> {
+    open_database(&database_path(root))
+}
+
+/// 打开任意一个已存在的数据库文件并套用统一连接参数；不创建占位文件。
+///
+/// 只由本模块的 [`open_repository`] 与 [`ArtworkHandle::open`] 使用：领域模块
+/// 不得自行拼作品库路径或直接 `Connection::open`。
+fn open_database(database: &Path) -> Result<Connection, String> {
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(database_error)?;
     configure(&connection)?;
     Ok(connection)
+}
+
+/// 作品库句柄：从「仓库根 + 作品 ID」解析出的作品级数据库入口。
+///
+/// 句柄负责库路径、统一连接参数与打开时校验 `artwork_meta`（作品 ID 与目录名
+/// 一致）；作品级仓储不得自行拼路径。数据源在拆库迁移（批 3）后才切到作品库：
+/// 在那之前作品级仓储经 [`ArtworkHandle::open_data`] 读写仍留在根库的数据。
+pub(crate) struct ArtworkHandle {
+    repository_root: PathBuf,
+    artwork_id: String,
+}
+
+impl ArtworkHandle {
+    pub(crate) fn new(root: &Path, artwork_id: &str) -> Result<Self, String> {
+        validate_uuid(artwork_id, "作品 ID")?;
+        Ok(Self {
+            repository_root: root.to_path_buf(),
+            artwork_id: artwork_id.to_owned(),
+        })
+    }
+
+    pub(crate) fn artwork_id(&self) -> &str {
+        &self.artwork_id
+    }
+
+    /// 测试专用的免校验构造：夹具使用可读的作品 ID（如 `artwork`），不满足生产
+    /// 仓库的 UUID 约定。产品路径一律使用 [`Self::new`]。
+    #[cfg(test)]
+    pub(crate) fn for_test(root: &Path, artwork_id: &str) -> Self {
+        Self {
+            repository_root: root.to_path_buf(),
+            artwork_id: artwork_id.to_owned(),
+        }
+    }
+
+    pub(crate) fn repository_root(&self) -> &Path {
+        &self.repository_root
+    }
+
+    pub(crate) fn database_path(&self) -> PathBuf {
+        artwork_database_path(self.repository_root(), self.artwork_id())
+    }
+
+    /// 打开该作品当前的数据连接。
+    ///
+    /// 批 2 过渡：作品数据仍全部在根库，这里返回根库连接；批 3 拆库后改为打开
+    /// 作品库（[`Self::open`]），调用点不变。
+    pub(crate) fn open_data(&self) -> Result<Connection, String> {
+        open_repository(self.repository_root())
+    }
+
+    /// 打开该作品库并校验 `artwork_meta`。身份不一致或缺少身份记录一律按损坏
+    /// 处理，不猜测、不回落到「空作品」。批 3 拆库后由作品级仓储使用。
+    #[allow(dead_code)] // 批 2 尚未有作品库；批 3 拆库后取代 `open_data`。
+    pub(crate) fn open(&self) -> Result<Connection, String> {
+        let connection = open_database(&self.database_path())?;
+        verify_artwork_meta(&connection, &self.artwork_id)?;
+        Ok(connection)
+    }
+
+    /// 在一次作品库事务里执行闭包：正常返回则提交，出错则回滚。
+    #[allow(dead_code)] // 批 2 尚未有作品库；批 3 拆库后启用。
+    pub(crate) fn with_transaction<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut connection = self.open()?;
+        let transaction = connection.transaction().map_err(database_error)?;
+        let value = operation(&transaction)?;
+        transaction.commit().map_err(database_error)?;
+        Ok(value)
+    }
+}
+
+#[allow(dead_code)]
+fn verify_artwork_meta(connection: &Connection, expected_artwork_id: &str) -> Result<(), String> {
+    let identity: Option<String> = connection
+        .query_row(
+            "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    match identity {
+        Some(id) if id == expected_artwork_id => Ok(()),
+        Some(id) => Err(format!(
+            "作品数据库身份不匹配：目录登记为 {expected_artwork_id}，库内记录为 {id}"
+        )),
+        None => Err("作品数据库缺少 artwork_meta 身份记录".into()),
+    }
 }
 
 pub(crate) fn configure(connection: &Connection) -> Result<(), String> {
@@ -240,8 +352,105 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let database = database_path(&root);
 
-        assert!(open(&root).is_err());
+        assert!(open_repository(&root).is_err());
         assert!(!database.exists());
+    }
+
+    const TEST_ARTWORK_ID: &str = "6f1c1e2a-5b6d-4c3e-9a10-2f7d8e4b0c11";
+
+    fn create_artwork_database(root: &Path, directory_id: &str, meta_artwork_id: &str) {
+        let path = artwork_database_path(root, directory_id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE artwork_meta (
+                   key TEXT PRIMARY KEY,
+                   value TEXT NOT NULL
+                 );
+                 INSERT INTO artwork_meta (key, value) VALUES
+                   ('format', 'lilith-artworks'),
+                   ('schema_version', '7'),
+                   ('artwork_id', '{meta_artwork_id}');"
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn artwork_handle_resolves_the_per_artwork_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir(&root).unwrap();
+        create_artwork_database(&root, TEST_ARTWORK_ID, TEST_ARTWORK_ID);
+
+        let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
+        assert_eq!(
+            handle.database_path(),
+            root.join("artworks")
+                .join(TEST_ARTWORK_ID)
+                .join(ARTWORK_DATABASE_NAME)
+        );
+        handle.open().expect("作品库身份一致时应能打开");
+    }
+
+    #[test]
+    fn artwork_handle_rejects_mismatched_or_invalid_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir(&root).unwrap();
+        // 目录名与库内身份不一致：按损坏处理，不猜测。
+        let mismatched = "0b0b0b0b-1111-4222-8333-444444444444";
+        create_artwork_database(&root, mismatched, TEST_ARTWORK_ID);
+        let handle = ArtworkHandle::new(&root, mismatched).unwrap();
+        let error = handle.open().unwrap_err();
+        assert!(error.contains("身份不匹配"), "{error}");
+
+        // 非 UUID 的作品 ID 在构造句柄时就被拒绝。
+        assert!(ArtworkHandle::new(&root, "not-a-uuid").is_err());
+    }
+
+    #[test]
+    fn artwork_handle_requires_existing_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir(&root).unwrap();
+
+        let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
+        assert!(handle.open().is_err());
+        assert!(!handle.database_path().exists());
+    }
+
+    #[test]
+    fn artwork_handle_transaction_commits_and_rolls_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir(&root).unwrap();
+        create_artwork_database(&root, TEST_ARTWORK_ID, TEST_ARTWORK_ID);
+        let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
+
+        handle
+            .with_transaction(|transaction| {
+                transaction
+                    .execute("CREATE TABLE probe (value TEXT NOT NULL)", [])
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+
+        let failed = handle.with_transaction(|transaction| {
+            transaction
+                .execute("INSERT INTO probe (value) VALUES ('discarded')", [])
+                .map_err(|error| error.to_string())?;
+            Err::<(), String>("rollback".into())
+        });
+        assert!(failed.is_err());
+
+        let rows: i64 = handle
+            .open()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM probe", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]

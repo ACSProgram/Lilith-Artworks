@@ -91,6 +91,7 @@ export interface ForkBranchRequest {
 }
 
 export interface UpdateBranchBackupRequest {
+  artworkId: string;
   branchId: string;
   title: string;
   expectedBackupEnabled: boolean;
@@ -101,6 +102,7 @@ export interface UpdateBranchBackupRequest {
 }
 
 export interface RenameHistoryNodeRequest {
+  artworkId: string;
   historyId: string;
   title: string;
 }

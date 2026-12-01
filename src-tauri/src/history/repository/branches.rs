@@ -11,13 +11,15 @@ use crate::history::{
     classify_verify_failure, ArtworkBranch, ArtworkHistory, BranchRecord, CheckMode, HistoryNode,
     NodeVerifyIssue,
 };
-use crate::storage;
+use crate::storage::{self, ArtworkHandle};
 
 use super::super::verification_repository::{derive_branch_verification, node_verification_states};
 
-pub(crate) fn list(root: &Path, artwork_id: &str) -> Result<ArtworkHistory, String> {
-    let connection = storage::open(root)?;
-    let artwork_title = connection
+pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, String> {
+    let artwork_id = handle.artwork_id();
+    // 作品标题属于作品树（根级数据），与历史图分开读取：拆库后前者留在根库，
+    // 后者进作品库。
+    let artwork_title = storage::open_repository(handle.repository_root())?
         .query_row(
             "SELECT title FROM library_nodes
              WHERE id = ?1 AND kind = 'artwork' AND trashed_ms IS NULL",
@@ -27,6 +29,7 @@ pub(crate) fn list(root: &Path, artwork_id: &str) -> Result<ArtworkHistory, Stri
         .optional()
         .map_err(storage::database_error)?
         .ok_or("找不到 Artwork")?;
+    let connection = handle.open_data()?;
     let mut branch_statement = connection
         .prepare(
             "SELECT b.id, b.title, b.source_path, b.head_history_id,
@@ -136,16 +139,17 @@ pub(crate) fn list(root: &Path, artwork_id: &str) -> Result<ArtworkHistory, Stri
 }
 
 pub(crate) fn create_branch(
-    root: &Path,
-    artwork_id: &str,
+    handle: &ArtworkHandle,
     from_history_id: &str,
     title: &str,
     source_path: &Path,
     backup_quick_enabled: bool,
 ) -> Result<String, String> {
     storage::validate_title(title, "分支标题")?;
-    let (source_display, source_key) = storage::normalize_source_path(root, source_path)?;
-    let mut connection = storage::open(root)?;
+    let artwork_id = handle.artwork_id();
+    let (source_display, source_key) =
+        storage::normalize_source_path(handle.repository_root(), source_path)?;
+    let mut connection = handle.open_data()?;
     // 分支行与起点 checkpoint 标记必须同进同退：只插入分支而没固化起点，会让
     // 新分支依赖一个可能在后续提交中释放 snapshot 的父节点。
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -199,7 +203,7 @@ pub(crate) fn create_branch(
 }
 
 pub(crate) fn update_branch(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     title: &str,
     expected_enabled: bool,
@@ -216,12 +220,12 @@ pub(crate) fn update_branch(
     let normalized_source = match source_path {
         Some(value) if value.trim().is_empty() => Some((String::new(), String::new())),
         Some(value) => Some(storage::normalize_source_path(
-            root,
+            handle.repository_root(),
             Path::new(value.trim()),
         )?),
         None => None,
     };
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch = transaction
         .query_row(
@@ -304,8 +308,8 @@ pub(crate) fn update_branch(
     }
 }
 
-pub(crate) fn load_branch(root: &Path, branch_id: &str) -> Result<BranchRecord, String> {
-    let connection = storage::open(root)?;
+pub(crate) fn load_branch(handle: &ArtworkHandle, branch_id: &str) -> Result<BranchRecord, String> {
+    let connection = handle.open_data()?;
     connection
         .query_row(
             "SELECT id, artwork_id, source_path, head_history_id FROM branches WHERE id = ?1",
@@ -339,7 +343,7 @@ mod tests {
         fs::write(&replacement, b"replacement").unwrap();
 
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             true,
@@ -350,7 +354,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load_branch(&fixture.root, &fixture.main_branch_id)
+            load_branch(&fixture.handle(), &fixture.main_branch_id)
                 .unwrap()
                 .source_path,
             display_path(&replacement.canonicalize().unwrap())
@@ -358,7 +362,7 @@ mod tests {
 
         let missing = fixture._directory.path().join("missing.psd");
         assert!(update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Should not persist",
             true,
@@ -368,7 +372,7 @@ mod tests {
             missing.to_str(),
         )
         .is_err());
-        let preserved = list(&fixture.root, &fixture.artwork_id).unwrap();
+        let preserved = list(&fixture.handle()).unwrap();
         assert_eq!(preserved.branches[0].title, "Main");
         assert_eq!(
             preserved.branches[0].source_path,
@@ -383,7 +387,7 @@ mod tests {
 
         // 空白字符串表示清除工作文件路径，同时必须把自动备份写回关闭。
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             true,
@@ -394,17 +398,14 @@ mod tests {
         )
         .unwrap();
 
-        let branch = list(&fixture.root, &fixture.artwork_id)
-            .unwrap()
-            .branches
-            .remove(0);
+        let branch = list(&fixture.handle()).unwrap().branches.remove(0);
         assert_eq!(branch.source_path, "");
         assert!(!branch.backup_enabled);
         assert_eq!(count_scheduled_files(&fixture.root).unwrap(), 0);
 
         // 空路径分支不能保留自动备份：显式请求打开也只落库为关闭。
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             false,
@@ -414,7 +415,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!list(&fixture.root, &fixture.artwork_id).unwrap().branches[0].backup_enabled);
+        assert!(!list(&fixture.handle()).unwrap().branches[0].backup_enabled);
     }
 
     #[test]
@@ -422,8 +423,7 @@ mod tests {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
         let side_branch = create_branch(
-            &fixture.root,
-            &fixture.artwork_id,
+            &fixture.handle(),
             "root",
             "Side",
             &fixture.fork_source,
@@ -432,7 +432,7 @@ mod tests {
         .unwrap();
 
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             true,
@@ -443,7 +443,7 @@ mod tests {
         )
         .unwrap();
         assert!(update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &side_branch,
             "Should not persist",
             true,
@@ -455,7 +455,7 @@ mod tests {
         .is_err());
 
         // 拒绝时事务整体回滚：标题与路径都不受影响。
-        let history = list(&fixture.root, &fixture.artwork_id).unwrap();
+        let history = list(&fixture.handle()).unwrap();
         let side = history
             .branches
             .iter()
@@ -471,7 +471,7 @@ mod tests {
     fn create_branch_rolls_back_when_checkpointing_the_origin_fails() {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
-        storage::open(&fixture.root)
+        storage::open_repository(&fixture.root)
             .unwrap()
             .execute_batch(
                 "CREATE TRIGGER fail_branch_checkpoint
@@ -481,8 +481,7 @@ mod tests {
             .unwrap();
 
         let error = create_branch(
-            &fixture.root,
-            &fixture.artwork_id,
+            &fixture.handle(),
             "root",
             "Side",
             &fixture.fork_source,
@@ -491,7 +490,7 @@ mod tests {
         .unwrap_err();
 
         assert!(error.contains("数据库操作失败"), "{error}");
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let branch_count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM branches WHERE artwork_id = ?1",

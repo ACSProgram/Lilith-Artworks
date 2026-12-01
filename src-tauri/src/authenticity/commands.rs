@@ -28,6 +28,7 @@ use super::{
 
 #[tauri::command]
 pub(crate) async fn get_branch_publication(
+    artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
     authenticity_state: State<'_, AuthenticityState>,
@@ -36,7 +37,7 @@ pub(crate) async fn get_branch_publication(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
-            usecases::authenticity::publication(context, &state, branch_id)
+            usecases::authenticity::publication(context, &state, artwork_id, branch_id)
         })
         .await
         .map_err(String::from)
@@ -144,13 +145,14 @@ pub(crate) async fn stage_authenticity_input(
 
 #[tauri::command]
 pub(crate) async fn preview_branch_artifact(
+    artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> AuthenticityResult<PreviewImage> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
-            usecases::authenticity::preview_branch_artifact(context, branch_id)
+            usecases::authenticity::preview_branch_artifact(context, artwork_id, branch_id)
         })
         .await
         .map_err(|error| AuthenticityError::Task(error.message))
@@ -220,13 +222,14 @@ pub(crate) async fn preview_authenticity_tile(
 
 #[tauri::command]
 pub(crate) async fn preview_certification_record(
+    artwork_id: String,
     record_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> AuthenticityResult<PreviewImage> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
-            usecases::authenticity::preview_certification_record(context, record_id)
+            usecases::authenticity::preview_certification_record(context, artwork_id, record_id)
         })
         .await
         .map_err(|error| AuthenticityError::Task(error.message))

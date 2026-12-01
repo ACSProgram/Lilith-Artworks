@@ -127,7 +127,7 @@ mod tests {
         let root = directory.path().join("repository");
         crate::library::initialize(&root).unwrap();
         let artwork_id = storage::new_id();
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         insert_image(&connection, &artwork_id, 1, 7);
         connection
             .execute_batch(

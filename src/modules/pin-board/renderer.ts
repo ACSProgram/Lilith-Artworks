@@ -317,6 +317,11 @@ const DRAG_CURSOR_CLASS: Record<DragMode, string> = {
 
 export class PinBoardRenderer {
   private boardId = 0;
+  /**
+   * 当前已装载画板所属的作品 ID。切换作品时舞台可能先更新 `artworkId` 再装载新画板，
+   * 而旧画板的待结算快照仍属于旧作品，因此快照与命令一律以装载时的作品 ID 为准。
+   */
+  private loadedArtworkId = "";
   private readonly viewport: Viewport = { ...DEFAULT_VIEWPORT };
   private images: PinBoardItem[] = [];
   private readonly imageById = new Map<number, PinBoardItem>();
@@ -502,6 +507,7 @@ export class PinBoardRenderer {
     private readonly onSessionChange: (boardId: number, session: PinBoardViewSession) => void,
     private readonly onContextMenu: (request: PinBoardContextMenuRequest | null) => void,
     private readonly onStrokeCommit: (request: StrokeCommitRequest) => void,
+    private artworkId: string,
     cacheBudgets: PinBoardTextureBudgets,
   ) {
     // 构造函数只负责画布生命周期内一次性初始化；画板数据由 `loadBoard` 装载。
@@ -640,6 +646,7 @@ export class PinBoardRenderer {
     onSessionChange: (boardId: number, session: PinBoardViewSession) => void,
     onContextMenu: (request: PinBoardContextMenuRequest | null) => void,
     onStrokeCommit: (request: StrokeCommitRequest) => void,
+    artworkId: string,
     cacheBudgets: PinBoardTextureBudgets = textureBudgetsForLevel(undefined),
   ): Promise<PinBoardRenderer> {
     const gpu = await makeGpu(canvas);
@@ -657,6 +664,7 @@ export class PinBoardRenderer {
       onSessionChange,
       onContextMenu,
       onStrokeCommit,
+      artworkId,
       cacheBudgets,
     );
     adjustLiveRenderers(1);
@@ -666,6 +674,11 @@ export class PinBoardRenderer {
   /** 当前装载的画板 id；未装载时为 0。 */
   get currentBoardId(): number {
     return this.boardId;
+  }
+
+  /** 同步当前作品 ID。切换作品时舞台在装载新画板前调用。 */
+  setArtworkId(artworkId: string): void {
+    this.artworkId = artworkId;
   }
 
   /**
@@ -725,6 +738,7 @@ export class PinBoardRenderer {
     this.releaseBoardResources();
     this.loaded = false;
     this.boardId = 0;
+    this.loadedArtworkId = "";
   }
 
   /**
@@ -738,6 +752,7 @@ export class PinBoardRenderer {
     if (!this.dirty) return;
     stageBoardSettle(
       {
+        artworkId: this.loadedArtworkId,
         boardId: this.boardId,
         revision: this.revision,
         items: this.images.map(cloneImage),
@@ -799,6 +814,7 @@ export class PinBoardRenderer {
    */
   private async loadStrokes(boardId: number) {
     const loaded = await this.strokes.load(
+      this.loadedArtworkId,
       boardId,
       () => !this.destroyed && this.boardId === boardId,
       (message) => this.onError(message),
@@ -859,6 +875,7 @@ export class PinBoardRenderer {
   }
 
   private activateBoard(view: PinBoardView, session: PinBoardViewSession | null) {
+    this.loadedArtworkId = this.artworkId;
     // 该画板若还有后台未写回的快照，内容以快照为准：它比仓库里的更新（用户刚在这块
     // 画板上编辑过）；否则后台正握着写、这边又按旧内容装载，界面会回退。
     const pending = takeBoardSettle(view.boardId);
@@ -1741,7 +1758,7 @@ export class PinBoardRenderer {
       + PIN_BOARD_TEXTURE_STAGING_MARGIN_BYTES;
     if (!this.reserveTextureBytes(image.itemId, reservation)) return;
     try {
-      const loaded = await loadTexture(this.gpu, image, dimension);
+      const loaded = await loadTexture(this.gpu, this.loadedArtworkId, image, dimension);
       const previous = this.textures.get(image.itemId);
       if (previous) destroyTexture(previous);
       this.textures.set(image.itemId, loaded);
@@ -2060,7 +2077,7 @@ export class PinBoardRenderer {
       "info",
       `pin-board save start: boardId=${boardId}, revision=${revision}, images=${images.length}`,
     );
-    const task = pinBoardApi.savePinBoard(boardId, images, revision)
+    const task = pinBoardApi.savePinBoard(this.loadedArtworkId, boardId, images, revision)
       .then((result) => {
         recordBoardRevision(boardId, result.revision);
         if (this.boardId !== boardId) {
@@ -2155,7 +2172,7 @@ export class PinBoardRenderer {
    * 最多 10 秒，残留的 `repository_busy` 再重试一次，仍失败才上报。
    */
   private finalizeWithBusyRetry(): Promise<SavePinBoardResult> {
-    return pinBoardApi.finalizePinBoard(this.boardId, this.revision)
+    return pinBoardApi.finalizePinBoard(this.loadedArtworkId, this.boardId, this.revision)
       .catch(async (error: unknown) => {
         if (!isRepositoryBusy(error)) throw error;
         diagnosticsLog(
@@ -2163,7 +2180,7 @@ export class PinBoardRenderer {
           `pin-board finalize busy, retrying once: boardId=${this.boardId}`,
         );
         await new Promise((resolve) => setTimeout(resolve, FINALIZE_BUSY_RETRY_DELAY_MS));
-        return pinBoardApi.finalizePinBoard(this.boardId, this.revision);
+        return pinBoardApi.finalizePinBoard(this.loadedArtworkId, this.boardId, this.revision);
       });
   }
 
@@ -3612,7 +3629,7 @@ export class PinBoardRenderer {
           continue;
         }
         try {
-          loaded = await loadTexture(this.gpu, image, dimension);
+          loaded = await loadTexture(this.gpu, this.loadedArtworkId, image, dimension);
           break;
         } catch (error) {
           lastError = error;

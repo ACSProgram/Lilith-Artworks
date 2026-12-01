@@ -61,11 +61,12 @@ pub(crate) async fn list_pin_boards(
 #[tauri::command]
 pub(crate) async fn list_pin_board_trash(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
 ) -> Result<Vec<PinBoardSummary>, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
-        .spawn(OperationDomain::PinBoard, |context| {
-            usecases::pin_board::list_trash(context)
+        .spawn(OperationDomain::PinBoard, move |context| {
+            usecases::pin_board::list_trash(context, &artwork_id)
         })
         .await
         .map_err(String::from)
@@ -89,13 +90,14 @@ pub(crate) async fn create_pin_board(
 #[tauri::command]
 pub(crate) async fn rename_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     name: String,
 ) -> Result<PinBoardSummary, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::rename_board(context, board_id, &name)
+            usecases::pin_board::rename_board(context, &artwork_id, board_id, &name)
         })
         .await
         .map_err(String::from)
@@ -104,12 +106,13 @@ pub(crate) async fn rename_pin_board(
 #[tauri::command]
 pub(crate) async fn trash_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
 ) -> Result<(), String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::trash_board(context, board_id)
+            usecases::pin_board::trash_board(context, &artwork_id, board_id)
         })
         .await
         .map_err(String::from)
@@ -118,12 +121,13 @@ pub(crate) async fn trash_pin_board(
 #[tauri::command]
 pub(crate) async fn restore_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
 ) -> Result<PinBoardSummary, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::restore_board(context, board_id)
+            usecases::pin_board::restore_board(context, &artwork_id, board_id)
         })
         .await
         .map_err(String::from)
@@ -147,12 +151,13 @@ pub(crate) async fn reorder_pin_boards(
 #[tauri::command]
 pub(crate) async fn delete_pin_board_permanently(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
 ) -> Result<cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::delete_board_permanently(context, board_id)
+            usecases::pin_board::delete_board_permanently(context, &artwork_id, board_id)
         })
         .await
         .map_err(String::from)
@@ -161,11 +166,12 @@ pub(crate) async fn delete_pin_board_permanently(
 #[tauri::command]
 pub(crate) async fn empty_pin_board_trash(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
 ) -> Result<cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
-        .spawn(OperationDomain::PinBoard, |context| {
-            usecases::pin_board::empty_trash(context)
+        .spawn(OperationDomain::PinBoard, move |context| {
+            usecases::pin_board::empty_trash(context, &artwork_id)
         })
         .await
         .map_err(String::from)
@@ -174,12 +180,13 @@ pub(crate) async fn empty_pin_board_trash(
 #[tauri::command]
 pub(crate) async fn load_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
 ) -> Result<PinBoardView, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::load_board(context, board_id)
+            usecases::pin_board::load_board(context, &artwork_id, board_id)
         })
         .await
         .map_err(String::from)
@@ -188,6 +195,7 @@ pub(crate) async fn load_pin_board(
 #[tauri::command]
 pub(crate) async fn save_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     items: Vec<EditablePinBoardItem>,
     expected_revision: String,
@@ -195,7 +203,13 @@ pub(crate) async fn save_pin_board(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::save_board(context, board_id, &items, &expected_revision)
+            usecases::pin_board::save_board(
+                context,
+                &artwork_id,
+                board_id,
+                &items,
+                &expected_revision,
+            )
         })
         .await
         .map_err(String::from)
@@ -204,13 +218,14 @@ pub(crate) async fn save_pin_board(
 #[tauri::command]
 pub(crate) async fn finalize_pin_board(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     expected_revision: String,
 ) -> Result<SavePinBoardResult, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::finalize_board(context, board_id, &expected_revision)
+            usecases::pin_board::finalize_board(context, &artwork_id, board_id, &expected_revision)
         })
         .await
         .map_err(String::from)
@@ -223,6 +238,7 @@ pub(crate) async fn finalize_pin_board(
 #[tauri::command]
 pub(crate) async fn paste_pin_board_items(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     items: Vec<PinBoardClipboardItem>,
     center_x: f64,
@@ -234,6 +250,7 @@ pub(crate) async fn paste_pin_board_items(
         .spawn(OperationDomain::PinBoard, move |context| {
             let (view, item_ids) = usecases::pin_board::paste_items(
                 context,
+                &artwork_id,
                 board_id,
                 &items,
                 center_x,
@@ -251,6 +268,7 @@ pub(crate) async fn import_pin_board_images(
     coordinator: State<'_, OperationCoordinator>,
     cancel: State<'_, PinBoardTransferCancel>,
     window: tauri::WebviewWindow,
+    artwork_id: String,
     board_id: i64,
     paths: Vec<String>,
     center_x: f64,
@@ -271,6 +289,7 @@ pub(crate) async fn import_pin_board_images(
             context.report_progress("正在导入图片", 0, 0);
             let (view, item_ids) = usecases::pin_board::import_images(
                 context,
+                &artwork_id,
                 board_id,
                 &paths,
                 center_x,
@@ -291,6 +310,7 @@ pub(crate) async fn import_pin_board_images(
 #[tauri::command]
 pub(crate) async fn import_pin_board_clipboard_image(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     bytes: Vec<u8>,
     center_x: f64,
@@ -303,6 +323,7 @@ pub(crate) async fn import_pin_board_clipboard_image(
             context.report_progress("正在处理剪贴板图片", 0, 3);
             let (view, item_ids) = usecases::pin_board::import_clipboard_image(
                 context,
+                &artwork_id,
                 board_id,
                 &bytes,
                 center_x,
@@ -321,6 +342,7 @@ pub(crate) async fn import_pin_board_clipboard_image(
 #[tauri::command]
 pub(crate) async fn create_pin_board_text(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     text: String,
     font_size: f64,
@@ -337,6 +359,7 @@ pub(crate) async fn create_pin_board_text(
         .spawn(OperationDomain::PinBoard, move |context| {
             let (view, item_ids) = usecases::pin_board::create_text(
                 context,
+                &artwork_id,
                 board_id,
                 &text,
                 font_size,
@@ -362,6 +385,7 @@ pub(crate) async fn create_pin_board_text(
 #[tauri::command]
 pub(crate) async fn create_pin_board_stroke(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     tool: u8,
     color: String,
@@ -378,6 +402,7 @@ pub(crate) async fn create_pin_board_stroke(
         .spawn(OperationDomain::PinBoard, move |context| {
             let (view, item_ids) = usecases::pin_board::create_stroke(
                 context,
+                &artwork_id,
                 board_id,
                 tool,
                 &color,
@@ -401,12 +426,13 @@ pub(crate) async fn create_pin_board_stroke(
 #[tauri::command]
 pub(crate) async fn read_pin_board_strokes(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
 ) -> Result<Response, String> {
     let coordinator = coordinator.inner().clone();
     let bytes = coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::read_strokes(context, board_id)
+            usecases::pin_board::read_strokes(context, &artwork_id, board_id)
         })
         .await
         .map_err(String::from)?;
@@ -418,6 +444,7 @@ pub(crate) async fn export_pin_board_images(
     coordinator: State<'_, OperationCoordinator>,
     cancel: State<'_, PinBoardTransferCancel>,
     window: tauri::WebviewWindow,
+    artwork_id: String,
     board_id: i64,
     item_ids: Vec<i64>,
     output_directory: String,
@@ -434,6 +461,7 @@ pub(crate) async fn export_pin_board_images(
         .spawn(OperationDomain::PinBoard, move |context| {
             usecases::pin_board::export_images(
                 context,
+                &artwork_id,
                 board_id,
                 &item_ids,
                 &output_directory,
@@ -462,13 +490,14 @@ pub(crate) async fn cancel_pin_board_transfer(
 #[tauri::command]
 pub(crate) async fn read_pin_board_image_png(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     item_id: i64,
 ) -> Result<Response, String> {
     let coordinator = coordinator.inner().clone();
     let bytes = coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            usecases::pin_board::read_image_png(context, board_id, item_id)
+            usecases::pin_board::read_image_png(context, &artwork_id, board_id, item_id)
         })
         .await
         .map_err(String::from)?;
@@ -478,6 +507,7 @@ pub(crate) async fn read_pin_board_image_png(
 #[tauri::command]
 pub(crate) async fn read_pin_board_texture(
     coordinator: State<'_, OperationCoordinator>,
+    artwork_id: String,
     board_id: i64,
     item_id: i64,
     max_dimension: u32,
@@ -491,6 +521,7 @@ pub(crate) async fn read_pin_board_texture(
         .spawn(OperationDomain::PinBoard, move |context| {
             usecases::pin_board::read_texture(
                 context,
+                &artwork_id,
                 board_id,
                 item_id,
                 max_dimension,

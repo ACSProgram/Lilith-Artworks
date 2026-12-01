@@ -48,6 +48,7 @@ pub(crate) struct BackupCommitResult {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BackupNowRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) note: String,
 }

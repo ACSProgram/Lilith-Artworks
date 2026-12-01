@@ -20,13 +20,14 @@ pub(crate) async fn get_artwork_history(
 
 #[tauri::command]
 pub(crate) async fn get_history_node_format(
+    artwork_id: String,
     history_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<Option<String>, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::History, move |context| {
-            usecases::history::node_format(context, &history_id)
+            usecases::history::node_format(context, &artwork_id, &history_id)
         })
         .await
         .map_err(String::from)
@@ -34,13 +35,14 @@ pub(crate) async fn get_history_node_format(
 
 #[tauri::command]
 pub(crate) async fn get_history_node_thumbnail(
+    artwork_id: String,
     history_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<super::NodePreview, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::History, move |context| {
-            usecases::history::thumbnail(context, &history_id)
+            usecases::history::thumbnail(context, &artwork_id, &history_id)
         })
         .await
         .map_err(String::from)
@@ -48,13 +50,14 @@ pub(crate) async fn get_history_node_thumbnail(
 
 #[tauri::command]
 pub(crate) async fn refresh_history_node_thumbnail(
+    artwork_id: String,
     history_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<Option<String>, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::History, move |context| {
-            usecases::history::refresh_thumbnail(context, &history_id)
+            usecases::history::refresh_thumbnail(context, &artwork_id, &history_id)
         })
         .await
         .map_err(String::from)

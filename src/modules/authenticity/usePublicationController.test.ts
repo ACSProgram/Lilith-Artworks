@@ -29,6 +29,7 @@ const defaultOnError = vi.fn();
 
 function options(selectedBranchId: string, onError = defaultOnError) {
   return {
+    artworkId: "artwork-1",
     artworkTitle: "Artwork",
     branches,
     selectedBranchId,
@@ -53,7 +54,7 @@ describe("usePublicationController", () => {
   it("keeps the latest branch when an older request resolves last", async () => {
     const first = deferred<BranchPublication>();
     const second = deferred<BranchPublication>();
-    api.getPublication.mockImplementation((branchId: string) => branchId === "first" ? first.promise : second.promise);
+    api.getPublication.mockImplementation((_artworkId: string, branchId: string) => branchId === "first" ? first.promise : second.promise);
     const onError = vi.fn();
     const { result, rerender } = renderHook(
       ({ selectedBranchId }) => usePublicationController(options(selectedBranchId, onError)),
@@ -99,7 +100,7 @@ describe("usePublicationController", () => {
   });
 
   it("clears an automatically generated TrustMark ID when switching branches", async () => {
-    api.getPublication.mockImplementation((branchId: string) => Promise.resolve(publishedBranch(branchId)));
+    api.getPublication.mockImplementation((_artworkId: string, branchId: string) => Promise.resolve(publishedBranch(branchId)));
     api.previewPublication.mockResolvedValue(outputPreview("1".repeat(40)));
     const { result, rerender } = renderHook(
       ({ selectedBranchId }) => usePublicationController(options(selectedBranchId)),
@@ -211,7 +212,7 @@ describe("usePublicationController", () => {
       ...publishedBranch(branchId),
       records: [record(branchId)],
     });
-    api.getPublication.mockImplementation((branchId: string) => Promise.resolve(withRecord(branchId)));
+    api.getPublication.mockImplementation((_artworkId: string, branchId: string) => Promise.resolve(withRecord(branchId)));
     api.deleteRecord.mockResolvedValue({ failures: [] });
     const onError = vi.fn();
     const { result } = renderHook(() => usePublicationController(options("first", onError)));
@@ -221,7 +222,7 @@ describe("usePublicationController", () => {
     expect(result.current.viewingRecord?.id).toBe("record-1");
 
     await act(async () => { await result.current.deleteRecord(record("first")); });
-    expect(api.deleteRecord).toHaveBeenCalledWith("record-1");
+    expect(api.deleteRecord).toHaveBeenCalledWith("artwork-1", "record-1");
     expect(result.current.viewingRecord).toBeNull();
     expect(result.current.deletingRecord).toBe(false);
     expect(onError).not.toHaveBeenCalledWith(expect.anything());
@@ -324,7 +325,7 @@ describe("usePublicationController", () => {
     act(() => { result.current.openRecord(record("first")); });
 
     await act(async () => { await result.current.exportRecord(record("first")); });
-    expect(api.exportRecord).toHaveBeenCalledWith("record-1", "C:/exported.jpg");
+    expect(api.exportRecord).toHaveBeenCalledWith("artwork-1", "record-1", "C:/exported.jpg");
     expect(result.current.exporting).toBe(false);
     expect(onError).toHaveBeenCalledWith(null);
   });
@@ -373,6 +374,7 @@ describe("usePublicationController", () => {
     expect(api.previewTile).toHaveBeenCalledWith({
       source: "original",
       cacheToken: null,
+      artworkId: "artwork-1",
       branchId: "first",
       x: 1,
       y: 2,
@@ -398,6 +400,7 @@ describe("usePublicationController", () => {
     expect(api.previewTile).toHaveBeenCalledWith({
       source: "compressed",
       cacheToken: "cache-token",
+      artworkId: "artwork-1",
       branchId: null,
       ...tile,
     });
@@ -406,6 +409,7 @@ describe("usePublicationController", () => {
     expect(api.previewTile).toHaveBeenCalledWith({
       source: "original",
       cacheToken: null,
+      artworkId: "artwork-1",
       branchId: "first",
       ...tile,
     });
@@ -432,6 +436,7 @@ describe("usePublicationController", () => {
     expect(api.previewTile).toHaveBeenCalledWith({
       source: "original",
       cacheToken: null,
+      artworkId: "artwork-1",
       branchId: "first",
       ...tile,
     });

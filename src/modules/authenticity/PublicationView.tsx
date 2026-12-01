@@ -13,6 +13,7 @@ import { RegionEditor } from "./RegionEditor";
 import { usePublicationController } from "./usePublicationController";
 
 export interface PublicationViewProps {
+  artworkId: string;
   artworkTitle: string;
   branches: AuthenticityBranch[];
   selectedBranchId: string | null;
@@ -51,6 +52,7 @@ function BranchStateNotice({ loading, error, onRetry }: BranchStateNoticeProps) 
 }
 
 export function PublicationView({
+  artworkId,
   artworkTitle,
   branches,
   selectedBranchId,
@@ -75,6 +77,7 @@ export function PublicationView({
     cancelAuthenticityOperation, publish, cancelPublication, retryCleanup,
     openRecord, exportRecord, deletingRecord, deleteRecord, previewLoupe, previewOutputTile,
   } = usePublicationController({
+    artworkId,
     artworkTitle,
     branches,
     selectedBranchId,

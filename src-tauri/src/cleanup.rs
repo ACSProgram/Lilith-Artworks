@@ -227,7 +227,7 @@ pub(crate) fn complete(
 }
 
 pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     complete(&transaction, cleanup_ids)?;
     transaction.commit().map_err(storage::database_error)
@@ -236,7 +236,7 @@ pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String>
 /// 列出待清理队列（按入队顺序）。只读，不执行任何删除，也不写 `last_attempt_ms`
 /// 或 `last_error`；设置页据此展示路径、原因与上次失败信息，再决定是否重试。
 pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
             "SELECT p.id, p.path, p.path_kind, p.reason, p.created_ms, p.last_attempt_ms,
@@ -302,7 +302,7 @@ fn run_internal(
 ) -> Result<CleanupReport, String> {
     let requested = requested_ids.iter().cloned().collect::<HashSet<_>>();
     let explicit = !requested.is_empty();
-    let mut connection = storage::open(root)?;
+    let mut connection = storage::open_repository(root)?;
     let entries = load_pending_entries(&connection, &requested, explicit)?;
     if entries.is_empty() {
         // 队列为空时不读取引用清单：启动时的自动重放与「全部重试」常常无事可做，
@@ -784,7 +784,7 @@ pub(crate) fn scan_unreferenced(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<Vec<ScanCandidate>, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let cutoff = storage::now_ms()?.saturating_sub(SCAN_GRACE_MS);
     let referenced = reference_inventories()
         .collect_paths(&connection)
@@ -848,7 +848,7 @@ pub(crate) fn cleanup_unreferenced_cancellable(
     paths: &[String],
     cancel: &CancelToken,
 ) -> Result<CleanupReport, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     // 候选里可能包含「记录还在、但已经多余」的文件（检查点冗余增量、兼容列遗留）。
     // 先让领域清掉指向它们的记录，再入队删除：否则会留下指向已删文件的悬空引用，
@@ -1016,7 +1016,7 @@ mod tests {
     use super::*;
 
     fn enqueue_external(root: &Path, path: &Path, expected_sha256: &str) -> String {
-        let mut connection = storage::open(root).unwrap();
+        let mut connection = storage::open_repository(root).unwrap();
         let transaction = connection.transaction().unwrap();
         let id = enqueue_external_file(&transaction, &display_path(path), expected_sha256, "test")
             .unwrap();
@@ -1058,7 +1058,7 @@ mod tests {
         fs::write(&output, b"original").unwrap();
         fs::write(&stored, b"original").unwrap();
         let external_id = enqueue_external(&root, &output, &sha256_file(&output).unwrap());
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let repository_id =
             enqueue_repository_file(&transaction, "artworks/artifact.jpg", "test").unwrap();
@@ -1095,7 +1095,7 @@ mod tests {
         let outside = directory.path().join("outside");
         crate::library::initialize(&root).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let id = enqueue_repository_directory(&transaction, "../outside", "test").unwrap();
         transaction.commit().unwrap();
@@ -1115,7 +1115,7 @@ mod tests {
         fs::create_dir_all(stored.parent().unwrap()).unwrap();
         fs::write(&stored, b"original").unwrap();
         let expected = sha256_file(&stored).unwrap();
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let id = enqueue_repository_file_with_hash(
             &transaction,
@@ -1146,7 +1146,7 @@ mod tests {
         fs::create_dir_all(stored.parent().unwrap()).unwrap();
         fs::write(&stored, b"artifact").unwrap();
         let expected = sha256_file(&stored).unwrap();
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let id = enqueue_repository_file_with_hash(
             &transaction,
@@ -1181,7 +1181,7 @@ mod tests {
         fs::write(&stored, b"kept").unwrap();
         let expected = sha256_file(&stored).unwrap();
         let (kept_id, removed_id) = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let kept = enqueue_repository_file_with_hash(
                 &transaction,
@@ -1226,7 +1226,7 @@ mod tests {
         fs::write(&stored, b"orphan").unwrap();
         let expected = sha256_file(&stored).unwrap();
         let id = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let id = enqueue_repository_file_with_hash(
                 &transaction,
@@ -1257,7 +1257,7 @@ mod tests {
         fs::write(&stored, b"orphan").unwrap();
         let expected = sha256_file(&stored).unwrap();
         let id = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let id = enqueue_repository_file_with_hash(
                 &transaction,
@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     fn pending_count(root: &Path) -> i64 {
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
                 row.get(0)
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     fn insert_history_node(root: &Path, snapshot_path: &str) {
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .execute_batch(&format!(
                 "PRAGMA foreign_keys = OFF;
@@ -1314,7 +1314,7 @@ mod tests {
         insert_history_node(&root, "artworks/kept.lbc");
 
         let ids = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let ids = enqueue_released_repository_files(
                 &transaction,
@@ -1346,7 +1346,7 @@ mod tests {
         fs::create_dir_all(stored.parent().unwrap()).unwrap();
         fs::write(&stored, b"released").unwrap();
         let ids = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let ids = enqueue_released_repository_files(
                 &transaction,
@@ -1366,7 +1366,7 @@ mod tests {
         assert!(stored.is_file());
 
         // 引用消失后同一批 id 再次重放即删除并清空队列。
-        storage::open(&root)
+        storage::open_repository(&root)
             .unwrap()
             .execute("DELETE FROM history_nodes WHERE id = 'node'", [])
             .unwrap();
@@ -1660,7 +1660,7 @@ mod tests {
     /// 造一条画板位图条目（`pin_board_items` + `pin_board_bitmaps`），供画板
     /// DDS 引用检查使用。
     fn insert_pin_board_image(root: &Path, artwork_id: &str, board_id: i64, item_id: i64) {
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .execute_batch(&format!(
                 "PRAGMA foreign_keys = OFF;
@@ -1738,7 +1738,7 @@ mod tests {
         let referenced = artifact_directory.join("final.png");
         fs::write(&referenced, b"final").unwrap();
         let referenced_relative = storage::relative_path(root, &referenced).unwrap();
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .execute_batch(&format!(
                 "INSERT INTO history_nodes
@@ -1821,7 +1821,7 @@ mod tests {
     }
 
     fn enqueue_missing_files(root: &Path, count: usize) {
-        let mut connection = storage::open(root).unwrap();
+        let mut connection = storage::open_repository(root).unwrap();
         let transaction = connection.transaction().unwrap();
         for index in 0..count {
             enqueue_repository_file(
@@ -1882,7 +1882,7 @@ mod tests {
         fs::write(shared.join("snapshot.lbc"), b"payload").unwrap();
         insert_history_node(&root, "artworks/shared/snapshot.lbc");
         let id = {
-            let mut connection = storage::open(&root).unwrap();
+            let mut connection = storage::open_repository(&root).unwrap();
             let transaction = connection.transaction().unwrap();
             let id = enqueue_repository_directory(&transaction, "artworks/shared", "test").unwrap();
             transaction.commit().unwrap();
@@ -1907,7 +1907,7 @@ mod tests {
         let expected = sha256_file(&output).unwrap();
         let id = enqueue_external(&root, &output, &expected);
         {
-            let connection = storage::open(&root).unwrap();
+            let connection = storage::open_repository(&root).unwrap();
             connection
                 .execute_batch("PRAGMA foreign_keys = OFF;")
                 .unwrap();
@@ -1943,7 +1943,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         crate::library::initialize(&root).unwrap();
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let ids =
             enqueue_released_repository_files(&transaction, &[String::new(), "   ".into()], "test")
@@ -1957,7 +1957,7 @@ mod tests {
 
     /// 造一条两节点的历史：根节点的 snapshot 是否永久保留由 `checkpoint` 决定，
     /// 子节点始终带一条边增量——模拟检查点建立之前就写好增量的旧仓库。
-    fn history_scan_repository(checkpoint: bool) -> (tempfile::TempDir, PathBuf, String) {
+    fn history_scan_repository(checkpoint: bool) -> (tempfile::TempDir, PathBuf, String, String) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         let source = directory.path().join("artwork.psd");
@@ -1965,6 +1965,7 @@ mod tests {
         crate::library::initialize(&root).unwrap();
         let artwork =
             crate::library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
+        let handle = crate::storage::ArtworkHandle::new(&root, &artwork.artwork_id).unwrap();
         let artwork_directory = root.join("artworks").join(&artwork.artwork_id);
         fs::create_dir_all(artwork_directory.join("snapshots")).unwrap();
         fs::create_dir_all(artwork_directory.join("deltas")).unwrap();
@@ -1978,7 +1979,7 @@ mod tests {
         }
         let commit_node = |id: &str, parent: Option<&str>, snapshot: &str, delta: Option<&str>| {
             crate::history::commit(
-                &root,
+                &handle,
                 crate::history::HistoryCommit {
                     id,
                     branch_id: &artwork.branch_id,
@@ -2002,7 +2003,7 @@ mod tests {
         };
         commit_node(SCAN_ROOT_ID, None, &root_snapshot, None);
         if checkpoint {
-            crate::history::mark_checkpoint(&root, SCAN_ROOT_ID).unwrap();
+            crate::history::mark_checkpoint(&handle, SCAN_ROOT_ID).unwrap();
         }
         let cleanup_ids = commit_node(
             SCAN_CHILD_ID,
@@ -2025,19 +2026,20 @@ mod tests {
                     .unwrap();
             }
         }
-        (directory, root, delta)
+        (directory, root, delta, artwork.artwork_id)
     }
 
     /// 检查点已持有 snapshot 时，子边增量没有任何读取路径，垃圾扫描必须报出来；
     /// 父节点没有 snapshot 时同一份增量仍是唯一表示，扫描不得报告。
     #[test]
     fn scan_reports_a_checkpoint_delta_and_keeps_a_live_one() {
-        let (_live_directory, live_root, live_delta) = history_scan_repository(false);
+        let (_live_directory, live_root, live_delta, _live_artwork_id) =
+            history_scan_repository(false);
         let live = scan_unreferenced(&live_root, || false, |_, _| {}).unwrap();
         assert!(live.is_empty(), "仍在使用的增量不应被报告：{live:?}");
         assert!(live_root.join(&live_delta).is_file());
 
-        let (_directory, root, delta) = history_scan_repository(true);
+        let (_directory, root, delta, artwork_id) = history_scan_repository(true);
         let candidates = scan_unreferenced(&root, || false, |_, _| {}).unwrap();
         assert_eq!(candidates.len(), 1, "{candidates:?}");
         assert_eq!(candidates[0].path, delta);
@@ -2048,7 +2050,7 @@ mod tests {
         let report = cleanup_unreferenced(&root, &[delta.clone()]).unwrap();
         assert_eq!(report.cleaned_count, 1, "{report:?}");
         assert!(!root.join(&delta).exists());
-        let edge: (String, i64) = storage::open(&root)
+        let edge: (String, i64) = storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT delta_path, delta_size FROM history_edges WHERE child_history_id = ?1",
@@ -2057,9 +2059,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(edge, (String::new(), 0));
-        let plan = crate::history::plan_checkpoint_release(&root, SCAN_ROOT_ID)
-            .unwrap()
-            .expect("仍是检查点");
+        let plan = crate::history::plan_checkpoint_release(
+            &crate::storage::ArtworkHandle::new(&root, &artwork_id).unwrap(),
+            SCAN_ROOT_ID,
+        )
+        .unwrap()
+        .expect("仍是检查点");
         assert!(plan.existing_delta.is_none(), "清理后必须按需重建增量");
     }
 }

@@ -3,18 +3,19 @@
 //! 所有写操作在这里的 SQLite 事务内完成，并把已无引用的 snapshot/delta 入队
 //! `pending_file_cleanup` 交给调用方在提交成功后重放；本模块不读取 ChunkFile。
 
-use std::path::Path;
-
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::{cleanup, storage};
+use crate::{
+    cleanup,
+    storage::{self, ArtworkHandle},
+};
 
 use super::super::verification_repository::clear_artwork_verification;
 use super::storage::{refresh_storage_metadata, STORAGE_METADATA_SET};
 use crate::history::{CompactionTarget, HistoryCommit, HistoryRecord};
 
-pub(crate) fn load_node(root: &Path, history_id: &str) -> Result<HistoryRecord, String> {
-    let connection = storage::open(root)?;
+pub(crate) fn load_node(handle: &ArtworkHandle, history_id: &str) -> Result<HistoryRecord, String> {
+    let connection = handle.open_data()?;
     load_node_from(&connection, history_id)
 }
 
@@ -22,8 +23,12 @@ pub(crate) fn load_node(root: &Path, history_id: &str) -> Result<HistoryRecord, 
 ///
 /// 口径与 `chunk_file_size` 一致：节点持有 snapshot 时取快照，否则取重建该节点
 /// 所读的子边增量（多个子节点时取最小的一条），最后回退兼容列 `delta_path`。
-pub(crate) fn node_storage_path(root: &Path, history_id: &str) -> Result<Option<String>, String> {
-    Ok(storage::open(root)?
+pub(crate) fn node_storage_path(
+    handle: &ArtworkHandle,
+    history_id: &str,
+) -> Result<Option<String>, String> {
+    Ok(handle
+        .open_data()?
         .query_row(
             "SELECT COALESCE(
                         NULLIF(TRIM(node.snapshot_path), ''),
@@ -50,8 +55,12 @@ pub(crate) fn node_storage_path(root: &Path, history_id: &str) -> Result<Option<
 /// 历史节点自身只保存 ChunkFile 容器，读不出原始格式，因此「格式是否支持缩略图」
 /// 按这条路径的扩展名判断（见 `preview::supports_preview`）。分支事后改指到另一种
 /// 格式的文件时，老节点会跟着按新扩展名回答。
-pub(crate) fn node_source_path(root: &Path, history_id: &str) -> Result<Option<String>, String> {
-    Ok(storage::open(root)?
+pub(crate) fn node_source_path(
+    handle: &ArtworkHandle,
+    history_id: &str,
+) -> Result<Option<String>, String> {
+    Ok(handle
+        .open_data()?
         .query_row(
             "SELECT NULLIF(TRIM(branch.source_path), '')
                FROM history_nodes node
@@ -71,8 +80,11 @@ pub(crate) fn node_source_path(root: &Path, history_id: &str) -> Result<Option<S
 /// 路径消费（物化从这份 snapshot 起步），提交与精简都不必写它；取消检查点时再
 /// 按需重建。分支 head 的 snapshot 会在下一次提交时释放，不属于这一类——那时
 /// 子边增量就是节点的唯一表示，必须照常写入。
-pub(crate) fn checkpoint_snapshot_holder(root: &Path, history_id: &str) -> Result<bool, String> {
-    checkpoint_snapshot_holder_in(&storage::open(root)?, history_id)
+pub(crate) fn checkpoint_snapshot_holder(
+    handle: &ArtworkHandle,
+    history_id: &str,
+) -> Result<bool, String> {
+    checkpoint_snapshot_holder_in(&handle.open_data()?, history_id)
 }
 
 /// 同一判定的事务内版本：提交在事务里读它，与登记空边在同一可见性下。
@@ -124,10 +136,10 @@ fn load_node_from(connection: &Connection, history_id: &str) -> Result<HistoryRe
 /// resolves the snapshot pick and the parent walk, so deep chains no longer
 /// issue one SQL query per node.
 pub(crate) fn materialization_chain(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
 ) -> Result<Vec<HistoryRecord>, String> {
-    let connection = storage::open(root)?;
+    let connection = handle.open_data()?;
     let target = load_node_from(&connection, history_id)?;
     if target.snapshot_path.is_some() {
         return Ok(vec![target]);
@@ -195,7 +207,10 @@ pub(crate) fn materialization_chain(
 /// 分支引用时）。该文件不再在提交后由调用方直接删除，而是在同一事务内入队
 /// `pending_file_cleanup`（引用复查见 `cleanup::enqueue_released_repository_files`），
 /// 由调用方在提交成功后重放；返回已入队的 cleanup id。
-pub(crate) fn commit(root: &Path, commit: HistoryCommit<'_>) -> Result<Vec<String>, String> {
+pub(crate) fn commit(
+    handle: &ArtworkHandle,
+    commit: HistoryCommit<'_>,
+) -> Result<Vec<String>, String> {
     storage::validate_title(commit.title, "历史节点标题")?;
     if commit.note.chars().count() > 500 {
         return Err("提交备注不能超过 500 个字符".into());
@@ -204,7 +219,7 @@ pub(crate) fn commit(root: &Path, commit: HistoryCommit<'_>) -> Result<Vec<Strin
         return Err("提交类型无效".into());
     }
     storage::validate_sha256(commit.sha256)?;
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch: Option<(String, Option<String>)> = transaction
         .query_row(
@@ -345,12 +360,17 @@ pub(crate) fn commit(root: &Path, commit: HistoryCommit<'_>) -> Result<Vec<Strin
     Ok(cleanup_ids)
 }
 
-pub(crate) fn rename_node(root: &Path, history_id: &str, title: &str) -> Result<(), String> {
+pub(crate) fn rename_node(
+    handle: &ArtworkHandle,
+    history_id: &str,
+    title: &str,
+) -> Result<(), String> {
     storage::validate_title(title, "历史节点标题")?;
     if title.chars().count() > 500 {
         return Err("历史节点标题不能超过 500 个字符".into());
     }
-    let changed = storage::open(root)?
+    let changed = handle
+        .open_data()?
         .execute(
             "UPDATE history_nodes SET title = ?2 WHERE id = ?1",
             params![history_id, title.trim()],
@@ -363,8 +383,8 @@ pub(crate) fn rename_node(root: &Path, history_id: &str, title: &str) -> Result<
     }
 }
 
-pub(crate) fn mark_checkpoint(root: &Path, history_id: &str) -> Result<(), String> {
-    let mut connection = storage::open(root)?;
+pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Result<(), String> {
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id: Option<String> = transaction
         .query_row(
@@ -402,10 +422,10 @@ pub(crate) struct CheckpointReleasePlan {
 /// [`unmark_checkpoint`] 完全一致：分支 head、分支起点与分叉点必须保留检查点，
 /// 该检查点是恢复祖先历史所需的唯一 snapshot 时也不能取消。
 pub(crate) fn plan_checkpoint_release(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
 ) -> Result<Option<CheckpointReleasePlan>, String> {
-    let connection = storage::open(root)?;
+    let connection = handle.open_data()?;
     ensure_checkpoint_releasable(&connection, history_id)?;
     let marked: Option<bool> = connection
         .query_row(
@@ -436,7 +456,7 @@ pub(crate) fn plan_checkpoint_release(
     // 文件不在就按「需要重建」处理。
     let delta_path = delta_path.trim().to_owned();
     let present = !delta_path.is_empty()
-        && storage::resolve_path(root, &delta_path)
+        && storage::resolve_path(handle.repository_root(), &delta_path)
             .map(|path| path.is_file())
             .unwrap_or(false);
     Ok(Some(CheckpointReleasePlan {
@@ -487,11 +507,11 @@ fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Re
 /// 表示已释放，被释放的 snapshot 在同一事务内入队 `pending_file_cleanup`
 /// （原因 `history_checkpoint_release`），由调用方在提交成功后重放。
 pub(crate) fn unmark_checkpoint(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     rebuilt_delta: Option<(&str, u64)>,
 ) -> Result<Option<Vec<String>>, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     ensure_checkpoint_releasable(&transaction, history_id)?;
     let value: Option<(bool, Option<String>, String)> = transaction
@@ -589,8 +609,11 @@ pub(crate) fn unmark_checkpoint(
     Ok(Some(cleanup_ids))
 }
 
-pub(crate) fn compaction_target(root: &Path, history_id: &str) -> Result<CompactionTarget, String> {
-    let connection = storage::open(root)?;
+pub(crate) fn compaction_target(
+    handle: &ArtworkHandle,
+    history_id: &str,
+) -> Result<CompactionTarget, String> {
+    let connection = handle.open_data()?;
     let row: Option<(String, Option<String>, String, bool, i64)> = connection
         .query_row(
             "SELECT node.artwork_id, node.parent_id, child.id, node.is_checkpoint,
@@ -635,12 +658,12 @@ pub(crate) fn compaction_target(root: &Path, history_id: &str) -> Result<Compact
 /// 在提交成功后重放；返回已入队的 cleanup id。新 delta 已被本事务的边引用，
 /// 因此不会被入队。
 pub(crate) fn apply_compaction(
-    root: &Path,
+    handle: &ArtworkHandle,
     target: &CompactionTarget,
     delta_path: &str,
     delta_size: u64,
 ) -> Result<Vec<String>, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let valid: bool = transaction
         .query_row(
@@ -715,10 +738,12 @@ mod tests {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "node", None, 1);
 
-        let path = node_source_path(&fixture.root, "node").unwrap().unwrap();
+        let path = node_source_path(&fixture.handle(), "node")
+            .unwrap()
+            .unwrap();
         assert!(path.ends_with("main.psd"), "{path}");
         // 未知节点没有工作文件可回查，调用方据此按「不支持预览」处理。
-        assert!(node_source_path(&fixture.root, "missing")
+        assert!(node_source_path(&fixture.handle(), "missing")
             .unwrap()
             .is_none());
     }
@@ -727,10 +752,10 @@ mod tests {
     fn only_a_checkpoint_parent_may_commit_without_a_reverse_delta() {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
-        mark_checkpoint(&fixture.root, "root").unwrap();
+        mark_checkpoint(&fixture.handle(), "root").unwrap();
 
         commit(
-            &fixture.root,
+            &fixture.handle(),
             HistoryCommit {
                 id: "child-a",
                 branch_id: &fixture.main_branch_id,
@@ -751,7 +776,7 @@ mod tests {
             },
         )
         .unwrap();
-        let edge: (String, i64) = storage::open(&fixture.root)
+        let edge: (String, i64) = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row(
                 "SELECT delta_path, delta_size FROM history_edges WHERE child_history_id = 'child-a'",
@@ -760,10 +785,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(edge, (String::new(), 0), "检查点父节点的边应留空");
-        assert!(checkpoint_snapshot_holder(&fixture.root, "root").unwrap());
+        assert!(checkpoint_snapshot_holder(&fixture.handle(), "root").unwrap());
 
         let rejected = commit(
-            &fixture.root,
+            &fixture.handle(),
             HistoryCommit {
                 id: "child-b",
                 branch_id: &fixture.main_branch_id,
@@ -793,12 +818,17 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
         fixture.commit_node(&fixture.main_branch_id, "middle", Some("root"), 2);
         fixture.commit_node(&fixture.main_branch_id, "child", Some("middle"), 3);
-        let target = compaction_target(&fixture.root, "middle").unwrap();
+        let target = compaction_target(&fixture.handle(), "middle").unwrap();
 
-        let cleanup_ids =
-            apply_compaction(&fixture.root, &target, "artworks/child-to-root.delta", 9).unwrap();
+        let cleanup_ids = apply_compaction(
+            &fixture.handle(),
+            &target,
+            "artworks/child-to-root.delta",
+            9,
+        )
+        .unwrap();
 
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let child: (Option<String>, Option<String>, i64) = connection
             .query_row(
                 "SELECT parent_id, delta_path, chunk_file_size FROM history_nodes WHERE id = 'child'",
@@ -864,14 +894,20 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "child", Some("middle"), 3);
         // Compact the older pair first so both the parent and the child lose
         // their snapshots, which is the state that previously kept stale sizes.
-        let inner = compaction_target(&fixture.root, "middle").unwrap();
-        apply_compaction(&fixture.root, &inner, "artworks/child-to-root.delta", 9).unwrap();
+        let inner = compaction_target(&fixture.handle(), "middle").unwrap();
+        apply_compaction(&fixture.handle(), &inner, "artworks/child-to-root.delta", 9).unwrap();
         fixture.commit_node(&fixture.main_branch_id, "head", Some("child"), 4);
-        let target = compaction_target(&fixture.root, "child").unwrap();
+        let target = compaction_target(&fixture.handle(), "child").unwrap();
 
-        apply_compaction(&fixture.root, &target, "artworks/head-to-root.delta", 21).unwrap();
+        apply_compaction(
+            &fixture.handle(),
+            &target,
+            "artworks/head-to-root.delta",
+            21,
+        )
+        .unwrap();
 
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let rows = {
             let mut statement = connection
                 .prepare("SELECT id, delta_path, chunk_file_size FROM history_nodes ORDER BY id")

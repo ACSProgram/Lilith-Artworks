@@ -36,7 +36,7 @@ pub(crate) fn scrub_board_dds(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<BoardDdsReport, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let records = {
         let mut statement = connection
             .prepare(
@@ -229,7 +229,7 @@ mod tests {
         crate::library::initialize(&root).unwrap();
         let artwork_id = storage::new_id();
         let now = storage::now_ms().unwrap();
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         connection
             .execute(
                 "INSERT INTO library_nodes (id, kind, title, position, created_ms, updated_ms)
@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn insert_image(root: &Path, board_id: i64, item_id: i64, width: u32, height: u32) {
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .execute_batch(&format!(
                 "INSERT INTO pin_board_items (id, board_id, kind, created_ms)
@@ -336,7 +336,7 @@ mod tests {
         let board = board_directory(&root, &artwork_id, board_id);
         fs::create_dir_all(&board).unwrap();
         insert_image(&root, board_id, 1, 8, 8);
-        storage::open(&root)
+        storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE pin_board_bitmaps SET file_path = 'elsewhere.dds' WHERE item_id = 1",

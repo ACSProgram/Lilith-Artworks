@@ -123,8 +123,18 @@ pub(crate) fn preview_tile(
             if branch_id.is_empty() {
                 return Err(AuthenticityError::InvalidInput("缺少分支标识".into()));
             }
+            let artwork_id = request
+                .artwork_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            if artwork_id.is_empty() {
+                return Err(AuthenticityError::InvalidInput("缺少作品标识".into()));
+            }
+            let handle = storage::ArtworkHandle::new(root, artwork_id)
+                .map_err(AuthenticityError::message)?;
             let artifact = PathBuf::from(
-                publication_repository::publication_target(root, branch_id)
+                publication_repository::publication_target(&handle, branch_id)
                     .map_err(AuthenticityError::Task)?
                     .artifact_path,
             );
@@ -216,6 +226,7 @@ mod tests {
         PreviewTileRequest {
             source: PreviewTileSource::Compressed,
             cache_token: Some(token.into()),
+            artwork_id: Some("artwork".into()),
             branch_id: None,
             path: None,
             x,
@@ -235,6 +246,7 @@ mod tests {
         PreviewTileRequest {
             source: PreviewTileSource::Original,
             cache_token: None,
+            artwork_id: Some(crate::authenticity::test_support::FIXTURE_ARTWORK_ID.into()),
             branch_id: Some(branch_id.into()),
             path: None,
             x: 0,
@@ -256,6 +268,7 @@ mod tests {
         PreviewTileRequest {
             source: PreviewTileSource::External,
             cache_token: None,
+            artwork_id: None,
             branch_id: None,
             path: Some(path.to_string_lossy().into_owned()),
             x,

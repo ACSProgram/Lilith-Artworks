@@ -960,9 +960,10 @@ fn create_branch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, 
 }
 
 fn delete_branch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch").map_err(CommandError::from)?;
     let history = runtime.run(OperationDomain::History, |context| {
-        usecases::history::delete_branch(context, branch_id)
+        usecases::history::delete_branch(context, artwork_id, branch_id)
     })?;
     Ok(json!({ "artworkId": history.artwork_id }))
 }
@@ -1000,16 +1001,8 @@ fn import_board_images(
     options: &Options,
     runtime: &HeadlessRuntime,
 ) -> Result<Value, CommandError> {
-    let board_id = options
-        .require("board")
-        .map_err(CommandError::from)?
-        .parse::<i64>()
-        .map_err(|_| {
-            CommandError::invalid_input(format!(
-                "--board 必须是整数，收到 {:?}",
-                options.value("board")
-            ))
-        })?;
+    let artwork_id = artwork_id_option(options)?;
+    let board_id = board_id_option(options)?;
     let revision = options.require("revision").map_err(CommandError::from)?;
     let paths = options
         .path_list("paths", "画板导入源图")
@@ -1022,6 +1015,7 @@ fn import_board_images(
     let (view, image_ids) = runtime.run(OperationDomain::PinBoard, |context| {
         usecases::pin_board::import_images(
             context,
+            artwork_id,
             board_id,
             &paths,
             0.0,
@@ -1087,6 +1081,7 @@ fn create_board_stroke(
     options: &Options,
     runtime: &HeadlessRuntime,
 ) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let board_id = board_id_option(options)?;
     let revision = options.require("revision").map_err(CommandError::from)?;
     let tool = options
@@ -1119,6 +1114,7 @@ fn create_board_stroke(
     let (view, item_ids) = runtime.run(OperationDomain::PinBoard, |context| {
         usecases::pin_board::create_stroke(
             context,
+            artwork_id,
             board_id,
             tool,
             color,
@@ -1151,6 +1147,7 @@ fn create_board_strokes(
     options: &Options,
     runtime: &HeadlessRuntime,
 ) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let board_id = board_id_option(options)?;
     let revision = options.require("revision").map_err(CommandError::from)?;
     let color = options.value("color").unwrap_or("#e5484d");
@@ -1176,7 +1173,7 @@ fn create_board_strokes(
 
     let started = Instant::now();
     let (view, item_ids) = runtime.run(OperationDomain::PinBoard, |context| {
-        usecases::pin_board::create_strokes(context, board_id, &strokes, revision)
+        usecases::pin_board::create_strokes(context, artwork_id, board_id, &strokes, revision)
     })?;
     Ok(json!({
         "itemIds": item_ids,
@@ -1191,10 +1188,11 @@ fn create_board_strokes(
 /// 不把整份载荷塞进 JSON（5000 笔约 7 MB，转成十六进制再翻一倍）：调用方拿摘要与
 /// 自己按同一布局拼出的期望载荷比对，既验证了字节布局，也不用搬运数据。
 fn read_board_strokes(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let board_id = board_id_option(options)?;
     let started = Instant::now();
     let payload = runtime.run(OperationDomain::PinBoard, |context| {
-        usecases::pin_board::read_strokes(context, board_id)
+        usecases::pin_board::read_strokes(context, artwork_id, board_id)
     })?;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let count = payload
@@ -1207,6 +1205,12 @@ fn read_board_strokes(options: &Options, runtime: &HeadlessRuntime) -> Result<Va
         "digest": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&payload)),
         "elapsedMs": elapsed_ms,
     }))
+}
+
+/// 解析 `--artwork`：作品级子命令一律显式携带作品 ID，与 Tauri 命令边界同一口径，
+/// 也由同一处校验 UUID 格式。无头进程不按分支/节点/画板 ID 反查作品。
+fn artwork_id_option(options: &Options) -> Result<&str, CommandError> {
+    options.require("artwork").map_err(CommandError::from)
 }
 
 /// 解析 `--board`：所有画板子命令共用同一条错误文案。
@@ -1310,11 +1314,12 @@ fn parse_stroke_spec(spec: &[u8]) -> Result<Vec<StrokeSpecRecord>, CommandError>
 }
 
 fn commit(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch").map_err(CommandError::from)?;
     let note = options.value("note").unwrap_or_default();
     let commit_kind = options.value("commit-kind").unwrap_or("manual");
     let result = runtime.run(OperationDomain::Backup, |context| {
-        usecases::backup::commit(context, branch_id, note, commit_kind, false)
+        usecases::backup::commit(context, artwork_id, branch_id, note, commit_kind, false)
     })?;
     Ok(json!({
         "created": result.created,
@@ -1324,29 +1329,32 @@ fn commit(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Command
 }
 
 fn restore_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let history_id = options.require("history").map_err(CommandError::from)?;
     let output = options
         .path_within("output", "恢复输出")
         .map_err(CommandError::from)?;
     let output = output.to_string_lossy().into_owned();
     let path = runtime.run(OperationDomain::Backup, |context| {
-        usecases::backup::restore(context, history_id, &output)
+        usecases::backup::restore(context, artwork_id, history_id, &output)
     })?;
     Ok(json!({ "outputPath": path }))
 }
 
 fn compact_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let history_id = options.require("history").map_err(CommandError::from)?;
     runtime.run(OperationDomain::Backup, |context| {
-        usecases::backup::compact(context, history_id)
+        usecases::backup::compact(context, artwork_id, history_id)
     })?;
     Ok(Value::Null)
 }
 
 fn checkpoint(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let history_id = options.require("history").map_err(CommandError::from)?;
     runtime.run(OperationDomain::Backup, |context| {
-        usecases::backup::set_checkpoint(context, history_id, true)
+        usecases::backup::set_checkpoint(context, artwork_id, history_id, true)
     })?;
     Ok(Value::Null)
 }
@@ -1451,6 +1459,7 @@ fn repository_backup(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
 /// `get_publication`，在同一把运行锁下执行。最终成品路径经无头作用域授权，与其它
 /// 命令一致地只允许工作区之内的路径。
 fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch").map_err(CommandError::from)?;
     let artifact = options
         .path_within("artifact", "最终成品")
@@ -1458,6 +1467,7 @@ fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
     authenticity::ensure_dialog_authorized(&options.authorization_scope(), &artifact, "最终成品")
         .map_err(|error| CommandError::from_legacy(error.to_string()))?;
     let request = authenticity::EnterPublicationRequest {
+        artwork_id: artwork_id.to_owned(),
         branch_id: branch_id.to_owned(),
         artifact_path: artifact.to_string_lossy().into_owned(),
     };
@@ -1474,6 +1484,7 @@ fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
 /// 在同一把运行锁与认证操作锁下执行。取消检查点在流水线内部（headless-only 门控），
 /// 因此 `--cancel-on-stdin` 的闸门能精确命中渲染 / 编码 / 签名三个阶段。
 fn publish(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch").map_err(CommandError::from)?;
     let output = options
         .path_within("output", "发布输出路径")
@@ -1520,6 +1531,7 @@ fn publish(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Comman
         updated_ms: 0,
     };
     let request = authenticity::PublishBranchRequest {
+        artwork_id: artwork_id.to_owned(),
         branch_id: branch_id.to_owned(),
         output_path: output.to_string_lossy().into_owned(),
         private_key_pem: private_key,
@@ -1540,9 +1552,10 @@ fn publish(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Comman
 /// 提交后单遍 `cleanup::run`；被替换的文件留在仓库里交给垃圾扫描。首次导出的
 /// JPG 是用户产物，不在回收范围（与 GUI 语义一致）。
 fn cancel_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch").map_err(CommandError::from)?;
     let report = runtime.run(OperationDomain::Authenticity, |context| {
-        usecases::authenticity::cancel_publication(context, branch_id)
+        usecases::authenticity::cancel_publication(context, artwork_id, branch_id)
     })?;
     serde_json::to_value(&report)
         .map_err(|error| CommandError::internal(format!("无法序列化清理结果：{error}")))

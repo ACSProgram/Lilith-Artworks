@@ -257,6 +257,7 @@ describe("usePinBoardController", () => {
       pending = result.current.importImages();
     });
     await waitFor(() => expect(api.importPinBoardImages).toHaveBeenCalledWith(
+      "artwork-1",
       1,
       ["C:\\images\\a.png"],
       0,
@@ -505,6 +506,7 @@ describe("usePinBoardController", () => {
       pending = result.current.importImages();
     });
     await waitFor(() => expect(api.importPinBoardImages).toHaveBeenCalledWith(
+      "artwork-1",
       1,
       ["C:\\images\\a.png"],
       0,

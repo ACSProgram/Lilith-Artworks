@@ -12,6 +12,7 @@ use super::{
     state::AuthenticityState,
 };
 
+pub(crate) const FIXTURE_ARTWORK_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub(crate) const FIXTURE_RECORD_ID: &str = "fixture-record-0001";
 pub(crate) const FIXTURE_WATERMARK_ID: &str = "1010101010101010101010101010101010101010";
 const ZERO_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -59,37 +60,38 @@ pub(crate) fn fixture_config() -> CertificationConfig {
     }
 }
 
-/// 最小发布仓库：作品 `artwork`、分支 `branch`、历史节点 `history`，并让分支指向该节点。
+/// 最小发布仓库：作品 `FIXTURE_ARTWORK_ID`、分支 `branch`、历史节点 `history`，
+/// 并让分支指向该节点。作品 ID 必须是合法 UUID，生产入口会校验。
 pub(crate) fn initialize_publication(root: &Path) {
     crate::library::initialize(root).unwrap();
-    storage::open(root)
+    storage::open_repository(root)
         .unwrap()
-        .execute_batch(
+        .execute_batch(&format!(
             "INSERT INTO library_nodes
                (id, kind, title, position, created_ms, updated_ms)
-             VALUES ('artwork', 'artwork', 'Artwork', 0, 0, 0);
+             VALUES ('{FIXTURE_ARTWORK_ID}', 'artwork', 'Artwork', 0, 0, 0);
              INSERT INTO artworks (id, description, created_ms, updated_ms)
-             VALUES ('artwork', '', 0, 0);
+             VALUES ('{FIXTURE_ARTWORK_ID}', '', 0, 0);
              INSERT INTO branches
                (id, artwork_id, title, source_path, source_path_key,
                 backup_enabled, backup_interval_minutes, created_ms, updated_ms)
-             VALUES ('branch', 'artwork', 'Main', 'source.psd', 'source.psd', 1, 5, 0, 0);
+             VALUES ('branch', '{FIXTURE_ARTWORK_ID}', 'Main', 'source.psd', 'source.psd', 1, 5, 0, 0);
              INSERT INTO history_nodes
                (id, artwork_id, created_on_branch_id, title, note, commit_kind,
                 is_checkpoint, created_ms, logical_size, chunk_file_size, sha256,
                 chunk_count, snapshot_path)
-             VALUES ('history', 'artwork', 'branch', 'History', '', 'manual',
+             VALUES ('history', '{FIXTURE_ARTWORK_ID}', 'branch', 'History', '', 'manual',
                      1, 0, 1, 1,
                      '0000000000000000000000000000000000000000000000000000000000000000',
                      1, 'artworks/snapshot.chunk');
-             UPDATE branches SET head_history_id = 'history' WHERE id = 'branch';",
-        )
+             UPDATE branches SET head_history_id = 'history' WHERE id = 'branch';"
+        ))
         .unwrap();
 }
 
 /// 为 `initialize_publication` 建立的分支登记一条最终成品。
 pub(crate) fn insert_final_artifact(root: &Path, relative_path: &str, source_sha256: &str) {
-    storage::open(root)
+    storage::open_repository(root)
         .unwrap()
         .execute(
             "INSERT INTO final_artifacts
@@ -104,7 +106,7 @@ pub(crate) fn insert_final_artifact(root: &Path, relative_path: &str, source_sha
 /// 最小认证记录夹具：最终成品、认证配置与一条记录。
 pub(crate) fn initialize_record_fixture(root: &Path, stored_path: &str, output_sha256: &str) {
     initialize_publication(root);
-    let connection = storage::open(root).unwrap();
+    let connection = storage::open_repository(root).unwrap();
     connection
         .execute(
             "INSERT INTO final_artifacts

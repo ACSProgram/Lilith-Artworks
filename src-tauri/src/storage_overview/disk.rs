@@ -26,7 +26,7 @@ pub(crate) fn scan_disk(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<RepositoryStorageDiskScan, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let plan = disk_plan(&connection)?;
     // 目录遍历是长任务：先关掉数据库连接，扫描期间不再占用 SQLite 句柄。
     drop(connection);

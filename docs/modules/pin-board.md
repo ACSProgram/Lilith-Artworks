@@ -97,8 +97,10 @@ SQLite:
                     transform_json(points/uv)
 ```
 
-- **0.4 计划（未实施）**：素材板表将随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
-  `pin_board_texts` 增加粗体/斜体/下划线列；当前仍为单库 v6，字体栏只有字号、颜色与对齐。v7 与迁移细节见
+- **0.4 计划（进行中）**：素材板表将随作品搬进 `artworks/<id>/artwork.sqlite3`，v7 建表同时给
+  `pin_board_texts` 增加粗体/斜体/下划线列；当前仍为单库 v6，字体栏只有字号、颜色与对齐。
+  批 2 已让全部作品级素材板命令与仓储入口显式携带作品 ID，并把回收站从跨作品列表改为
+  **按当前作品**列出与清空；句柄在过渡期仍打开根库。v7 与迁移细节见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `revision` 每次画板内容写库（`save_pin_board`/`finalize_pin_board`）后单调更新，用于保存冲突检测；`reorder_pin_boards` 只调整 `sort_order`，`rename_pin_board` 只更新 `name` 与 `updated_ms`，都不改 `revision`，因此重排或改名不会让已打开画板的下一次保存被误判为冲突；
 - 笔迹是第三种条目（`kind = 2`）：只落数据库，不建纹理、不落实体文件，因此不进入 DDS 引用清单、清理、scrub、孤儿扫描、磁盘空间统计与系统剪贴板复制（系统剪贴板仍只认位图）；**画板内复制/粘贴支持三种条目**（载荷只记来源，见「命令面」）；
@@ -416,11 +418,11 @@ SQLite:
 
 ## 命令面
 
-- 画板管理（`api.ts` → Tauri 命令）：
-  - `list_pin_boards(artworkId)`、`list_pin_board_trash()`（全局列表，含原属作品标题）
-  - `create_pin_board`、`rename_pin_board`、`reorder_pin_boards(artworkId, boardIds)`（侧栏拖放排序）、`trash_pin_board`、`restore_pin_board`（恢复回原 Artwork）、`delete_pin_board_permanently`、`empty_pin_board_trash`
+- 画板管理（`api.ts` → Tauri 命令，全部带 `artworkId`）：
+  - `list_pin_boards(artworkId)`、`list_pin_board_trash(artworkId)`（**按当前作品**列出回收站）
+  - `create_pin_board`、`rename_pin_board`、`reorder_pin_boards(artworkId, boardIds)`（侧栏拖放排序）、`trash_pin_board`、`restore_pin_board`（恢复回原 Artwork）、`delete_pin_board_permanently`、`empty_pin_board_trash`（只清空当前作品的回收站）
 
-画板内容：
+画板内容（除 `arrange_pin_board_images`、`read_pin_board_clipboard_paths`、`cancel_pin_board_transfer` 与整画布导出外，均带 `artworkId`）：
 
 - `load_pin_board`、`save_pin_board`（`items` 为变换 DTO；文字条目可携带可选的文字载荷，非文字条目不得携带）、`finalize_pin_board`
 - `paste_pin_board_items`（画板内粘贴）、`import_pin_board_images`（文件路径）、`import_pin_board_clipboard_image`（剪贴板位图素材，也承接拖入导入的字节）——三者统一写入归一化 BC7 DDS，导入/导出进度经 `CommandContext` 广播 `AppEvent.operationProgress` 回传（不再使用 `Channel`，只保留给需要传输大块载荷的通道）

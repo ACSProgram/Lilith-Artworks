@@ -16,12 +16,14 @@ use crate::{
 pub(crate) fn publication(
     context: &CommandContext,
     state: &AuthenticityState,
+    artwork_id: String,
     branch_id: String,
 ) -> Result<BranchPublication, CommandError> {
     let models_ready = state.model_files_ready();
     let model_info = state.model_info();
     context.run_read("get_branch_publication", |session| {
-        authenticity::get_publication(session.root(), &branch_id, models_ready, model_info)
+        let handle = super::artwork_handle(session, &artwork_id)?;
+        authenticity::get_publication(&handle, &branch_id, models_ready, model_info)
             .map_err(CommandError::from)
     })
 }
@@ -50,10 +52,12 @@ pub(crate) fn preview_external_image(
 
 pub(crate) fn preview_branch_artifact(
     context: &CommandContext,
+    artwork_id: String,
     branch_id: String,
 ) -> Result<PreviewImage, CommandError> {
     context.run_read("preview_branch_artifact", |session| {
-        let source = authenticity::publication_target(session.root(), branch_id.trim())
+        let handle = super::artwork_handle(session, &artwork_id)?;
+        let source = authenticity::publication_target(&handle, branch_id.trim())
             .map_err(CommandError::from)?
             .artifact_path;
         authenticity::make_preview(PathBuf::from(source)).map_err(CommandError::from)
@@ -71,10 +75,12 @@ pub(crate) fn preview_tile(
 
 pub(crate) fn preview_certification_record(
     context: &CommandContext,
+    artwork_id: String,
     record_id: String,
 ) -> Result<PreviewImage, CommandError> {
     context.run_read("preview_certification_record", |session| {
-        let source = authenticity::record_source_path(session.root(), record_id.trim())
+        let handle = super::artwork_handle(session, &artwork_id)?;
+        let source = authenticity::record_source_path(&handle, record_id.trim())
             .map_err(CommandError::from)?;
         authenticity::make_preview(source).map_err(CommandError::from)
     })
@@ -105,11 +111,13 @@ pub(crate) fn enter_publication(
     let models_ready = state.model_files_ready();
     let model_info = state.model_info();
     context.run_foreground(Some(&request.branch_id), |session| {
-        let (_, history_id) = authenticity::branch_head(session.root(), &request.branch_id)
-            .map_err(CommandError::from)?;
+        let handle = super::artwork_handle(session, &request.artwork_id)?;
+        let (_, history_id) =
+            authenticity::branch_head(&handle, &request.branch_id).map_err(CommandError::from)?;
         context.report_progress("正在固化发布检查点", 0, 2);
         backup::ensure_checkpoint(
             session.root(),
+            &request.artwork_id,
             &history_id,
             context.cancel(),
             context.chunk_write_options(),
@@ -117,14 +125,14 @@ pub(crate) fn enter_publication(
         .map_err(|error| context.cancelled_or("进入发布已取消", error))?;
         context.report_progress("正在保存最终成品", 1, 2);
         authenticity::store_final_artifact(
-            session.root(),
+            &handle,
             &request.branch_id,
             &history_id,
             &request.artifact_path,
         )
         .map_err(CommandError::from)?;
         context.report_progress("分支已进入发布状态", 2, 2);
-        authenticity::get_publication(session.root(), &request.branch_id, models_ready, model_info)
+        authenticity::get_publication(&handle, &request.branch_id, models_ready, model_info)
             .map_err(CommandError::from)
     })
 }
@@ -137,8 +145,8 @@ pub(crate) fn publish(
     let operation = state.begin_operation("认证签名发布")?;
     let branch_id = request.branch_id.clone();
     context.run_foreground(Some(&branch_id), |session| {
-        authenticity::publish(session.root(), state, &operation, request)
-            .map_err(CommandError::from)
+        let handle = super::artwork_handle(session, &request.artwork_id)?;
+        authenticity::publish(&handle, state, &operation, request).map_err(CommandError::from)
     })
 }
 
@@ -167,7 +175,8 @@ pub(crate) fn export_record(
     request: ExportCertificationRecordRequest,
 ) -> Result<(), CommandError> {
     context.run_read("export_certification_record", |session| {
-        let source = authenticity::record_source_path(session.root(), request.record_id.trim())
+        let handle = super::artwork_handle(session, &request.artwork_id)?;
+        let source = authenticity::record_source_path(&handle, request.record_id.trim())
             .map_err(CommandError::from)?;
         authenticity::export_record(session.root(), &source, &request.output_path)
             .map_err(CommandError::from)
@@ -185,11 +194,13 @@ pub(crate) fn estimate_output(
 
 pub(crate) fn cancel_publication(
     context: &CommandContext,
+    artwork_id: &str,
     branch_id: &str,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     context.run_write_scoped(Some(branch_id), |session| {
+        let handle = super::artwork_handle(session, artwork_id)?;
         let removed =
-            authenticity::remove_artifact(session.root(), branch_id).map_err(CommandError::from)?;
+            authenticity::remove_artifact(&handle, branch_id).map_err(CommandError::from)?;
         for relative in &removed.retained_paths {
             log::warn!(
                 "[cleanup] retained {}：内容已变化或文件不存在",
@@ -203,16 +214,19 @@ pub(crate) fn cancel_publication(
 
 pub(crate) fn delete_certification_record(
     context: &CommandContext,
+    artwork_id: &str,
     record_id: &str,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     let record_id = record_id.trim().to_owned();
     // 先读取记录所属分支用于运行锁作用域；真正的删除在独占锁内进行。
     let branch_id = context.run_read("delete_certification_record", |session| {
-        authenticity::record_branch(session.root(), &record_id).map_err(CommandError::from)
+        let handle = super::artwork_handle(session, artwork_id)?;
+        authenticity::record_branch(&handle, &record_id).map_err(CommandError::from)
     })?;
     context.run_write_scoped(Some(&branch_id), |session| {
+        let handle = super::artwork_handle(session, artwork_id)?;
         let cleanup_ids =
-            authenticity::remove_record(session.root(), &record_id).map_err(CommandError::from)?;
+            authenticity::remove_record(&handle, &record_id).map_err(CommandError::from)?;
         cleanup::run_cancellable(session.root(), &cleanup_ids, context.cancel())
             .map_err(CommandError::from)
     })

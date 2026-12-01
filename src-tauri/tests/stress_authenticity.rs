@@ -94,6 +94,7 @@ impl Fixture {
 
         // 进入发布状态要求分支已有 head，因此先做一次提交。
         headless(&workspace, "commit")
+            .arg("artwork", &artwork_id)
             .arg("branch", &branch_id)
             .arg("note", "initial")
             .arg("commit-kind", "manual")
@@ -129,9 +130,14 @@ impl Fixture {
             .timeout(SCENARIO_TIMEOUT)
     }
 
+    /// 作品级子命令：发布相关命令都要求显式作品作用域。
+    fn artwork_command(&self, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", &self.artwork_id)
+    }
+
     /// 进入发布状态，最终成品取 `artifact`。
     fn enter_publication(&self, artifact: &Path) -> Outcome {
-        self.command("enter-publication")
+        self.artwork_command("enter-publication")
             .arg("branch", &self.branch_id)
             .arg("artifact", artifact.to_string_lossy())
             .finish()
@@ -139,7 +145,7 @@ impl Fixture {
 
     /// 认证签名发布的公共参数；`region` 是归一化坐标的 TrustMark 区域。
     fn publish_command(&self, output: &Path, region: &str) -> Spawn<'_> {
-        self.command("publish")
+        self.artwork_command("publish")
             .arg("branch", &self.branch_id)
             .arg("output", output.to_string_lossy())
             .arg("certificate", self.certificate.to_string_lossy())
@@ -169,7 +175,7 @@ impl Fixture {
     }
 
     fn cancel_publication(&self) -> Outcome {
-        self.command("cancel-publication")
+        self.artwork_command("cancel-publication")
             .arg("branch", &self.branch_id)
             .finish()
     }

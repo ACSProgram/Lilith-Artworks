@@ -23,47 +23,57 @@ import type {
 export const pinBoardApi = {
   listPinBoards: (artworkId: string) =>
     invokeCommand<PinBoardSummary[]>("list_pin_boards", { artworkId }),
-  listPinBoardTrash: () => invokeCommand<PinBoardSummary[]>("list_pin_board_trash"),
+  listPinBoardTrash: (artworkId: string) =>
+    invokeCommand<PinBoardSummary[]>("list_pin_board_trash", { artworkId }),
   createPinBoard: (artworkId: string, name: string) =>
     invokeCommand<PinBoardSummary[]>("create_pin_board", { artworkId, name }),
   reorderPinBoards: (artworkId: string, boardIds: number[]) =>
     invokeCommand<PinBoardSummary[]>("reorder_pin_boards", { artworkId, boardIds }),
-  renamePinBoard: (boardId: number, name: string) =>
-    invokeCommand<PinBoardSummary>("rename_pin_board", { boardId, name }),
-  trashPinBoard: (boardId: number) =>
-    invokeCommand<void>("trash_pin_board", { boardId }),
-  restorePinBoard: (boardId: number) =>
-    invokeCommand<PinBoardSummary>("restore_pin_board", { boardId }),
-  deletePinBoardPermanently: (boardId: number) =>
+  renamePinBoard: (artworkId: string, boardId: number, name: string) =>
+    invokeCommand<PinBoardSummary>("rename_pin_board", { artworkId, boardId, name }),
+  trashPinBoard: (artworkId: string, boardId: number) =>
+    invokeCommand<void>("trash_pin_board", { artworkId, boardId }),
+  restorePinBoard: (artworkId: string, boardId: number) =>
+    invokeCommand<PinBoardSummary>("restore_pin_board", { artworkId, boardId }),
+  deletePinBoardPermanently: (artworkId: string, boardId: number) =>
     invokeCommand<{ cleanedCount: number; pendingCount: number }>(
       "delete_pin_board_permanently",
-      { boardId },
+      { artworkId, boardId },
     ),
-  emptyPinBoardTrash: () =>
-    invokeCommand<{ cleanedCount: number; pendingCount: number }>("empty_pin_board_trash"),
-  loadPinBoard: (boardId: number) =>
-    invokeCommand<PinBoardView>("load_pin_board", { boardId }),
+  emptyPinBoardTrash: (artworkId: string) =>
+    invokeCommand<{ cleanedCount: number; pendingCount: number }>("empty_pin_board_trash", {
+      artworkId,
+    }),
+  loadPinBoard: (artworkId: string, boardId: number) =>
+    invokeCommand<PinBoardView>("load_pin_board", { artworkId, boardId }),
   savePinBoard: (
+    artworkId: string,
     boardId: number,
     items: PinBoardEditableItem[],
     expectedRevision: string,
-  ) => invokeCommand<SavePinBoardResult>("save_pin_board", { boardId, items, expectedRevision }),
-  finalizePinBoard: (boardId: number, expectedRevision: string) =>
-    invokeCommand<SavePinBoardResult>("finalize_pin_board", { boardId, expectedRevision }),
+  ) => invokeCommand<SavePinBoardResult>("save_pin_board", {
+    artworkId, boardId, items, expectedRevision,
+  }),
+  finalizePinBoard: (artworkId: string, boardId: number, expectedRevision: string) =>
+    invokeCommand<SavePinBoardResult>("finalize_pin_board", {
+      artworkId, boardId, expectedRevision,
+    }),
   /**
    * 画板内粘贴：位图、文字与笔迹共一条命令、一次事务、一次 revision 推进。
    * 落位按「整组保持相对位置」处理，因此不需要阵列间距参数。
    */
   pastePinBoardItems: (
+    artworkId: string,
     boardId: number,
     items: PinBoardClipboardItem[],
     centerX: number,
     centerY: number,
     expectedRevision: string,
   ) => invokeCommand<PinBoardMutationResult>("paste_pin_board_items", {
-    boardId, items, centerX, centerY, expectedRevision,
+    artworkId, boardId, items, centerX, centerY, expectedRevision,
   }),
   importPinBoardImages: (
+    artworkId: string,
     boardId: number,
     paths: string[],
     centerX: number,
@@ -71,18 +81,20 @@ export const pinBoardApi = {
     gapRatio: number,
     expectedRevision: string,
   ) => invokeCommand<PinBoardMutationResult>("import_pin_board_images", {
-    boardId, paths, centerX, centerY, gapRatio, expectedRevision,
+    artworkId, boardId, paths, centerX, centerY, gapRatio, expectedRevision,
   }),
   importPinBoardClipboardImage: (
+    artworkId: string,
     boardId: number,
     bytes: number[],
     centerX: number,
     centerY: number,
     expectedRevision: string,
   ) => invokeCommand<PinBoardMutationResult>("import_pin_board_clipboard_image", {
-    boardId, bytes, centerX, centerY, expectedRevision,
+    artworkId, boardId, bytes, centerX, centerY, expectedRevision,
   }),
   createPinBoardText: (
+    artworkId: string,
     boardId: number,
     text: string,
     fontSize: number,
@@ -94,6 +106,7 @@ export const pinBoardApi = {
     centerY: number,
     expectedRevision: string,
   ) => invokeCommand<PinBoardMutationResult>("create_pin_board_text", {
+    artworkId,
     boardId,
     text,
     fontSize,
@@ -111,6 +124,7 @@ export const pinBoardApi = {
    * 图层由原生端强制写成标注层，这里不传。
    */
   createPinBoardStroke: (
+    artworkId: string,
     boardId: number,
     tool: PinBoardStrokeTool,
     color: string,
@@ -122,6 +136,7 @@ export const pinBoardApi = {
     centerY: number,
     expectedRevision: string,
   ) => invokeCommand<PinBoardMutationResult>("create_pin_board_stroke", {
+    artworkId,
     boardId,
     tool,
     color,
@@ -134,14 +149,15 @@ export const pinBoardApi = {
     expectedRevision,
   }),
   /** 整板笔迹几何的二进制载荷，由 `parseStrokeBatch` 一次解析。 */
-  readPinBoardStrokes: (boardId: number) =>
-    invokeCommand<Uint8Array>("read_pin_board_strokes", { boardId }),
+  readPinBoardStrokes: (artworkId: string, boardId: number) =>
+    invokeCommand<Uint8Array>("read_pin_board_strokes", { artworkId, boardId }),
   exportPinBoardImages: (
+    artworkId: string,
     boardId: number,
     itemIds: number[],
     outputDirectory: string,
   ) => invokeCommand<number>("export_pin_board_images", {
-    boardId, itemIds, outputDirectory,
+    artworkId, boardId, itemIds, outputDirectory,
   }),
   readPinBoardClipboardPaths: () => invokeCommand<string[]>("read_pin_board_clipboard_paths"),
   /**
@@ -150,10 +166,16 @@ export const pinBoardApi = {
    */
   arrangePinBoardImages: (items: PinBoardArrangeItem[], gapRatio: number) =>
     invokeCommand<PinBoardArrangeResult[]>("arrange_pin_board_images", { items, gapRatio }),
-  readPinBoardImagePng: (boardId: number, itemId: number) =>
-    invokeCommand<Uint8Array>("read_pin_board_image_png", { boardId, itemId }),
-  readPinBoardTexture: (boardId: number, itemId: number, maxDimension: number) =>
-    invokeCommand<Uint8Array>("read_pin_board_texture", { boardId, itemId, maxDimension }),
+  readPinBoardImagePng: (artworkId: string, boardId: number, itemId: number) =>
+    invokeCommand<Uint8Array>("read_pin_board_image_png", { artworkId, boardId, itemId }),
+  readPinBoardTexture: (
+    artworkId: string,
+    boardId: number,
+    itemId: number,
+    maxDimension: number,
+  ) => invokeCommand<Uint8Array>("read_pin_board_texture", {
+    artworkId, boardId, itemId, maxDimension,
+  }),
   /**
    * 整画布导出的四个命令共用一个单并发会话：`begin` 建临时文件与 PNG 头，`write` 逐块
    * 送原始 RGBA（坐标走 header），`finish` 写 IEND 并原子改名，`cancel` 丢弃会话。

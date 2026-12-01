@@ -5,7 +5,10 @@
 
 use std::{fs, path::Path};
 
-use crate::{cleanup, storage};
+use crate::{
+    cleanup,
+    storage::{self, ArtworkHandle},
+};
 
 use super::{
     file_ops::stage_copy_with_sha256,
@@ -14,11 +17,12 @@ use super::{
 };
 
 pub(crate) fn store_final_artifact(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     history_id: &str,
     source_value: &str,
 ) -> Result<(), String> {
+    let root = handle.repository_root();
     let source = Path::new(source_value.trim());
     if !source.is_file() {
         return Err("最终成品不存在或不是普通文件".into());
@@ -35,7 +39,10 @@ pub(crate) fn store_final_artifact(
     let media_type = image_media_type(&extension)
         .ok_or_else(|| "最终成品仅支持 PNG、JPEG、WebP 或 TIFF".to_owned())?;
     let artifact_id = storage::new_id();
-    let (artwork_id, _) = publication_repository::branch_head(root, branch_id)?;
+    let (artwork_id, _) = publication_repository::branch_head(handle, branch_id)?;
+    if artwork_id != handle.artwork_id() {
+        return Err("分支不属于当前作品，请重新加载发布页".into());
+    }
     let artifact_directory =
         publication_repository::final_artifact_directory(root, &artwork_id, branch_id);
     fs::create_dir_all(&artifact_directory)
@@ -48,7 +55,7 @@ pub(crate) fn store_final_artifact(
     let stored_path = storage::relative_path(root, &final_path)?;
     let created_ms = storage::now_ms()?;
     let cleanup_id = {
-        let mut connection = storage::open(root)?;
+        let mut connection = handle.open_data()?;
         let transaction = connection.transaction().map_err(storage::database_error)?;
         let id = cleanup::enqueue_repository_file_with_hash(
             &transaction,
@@ -79,7 +86,8 @@ pub(crate) fn store_final_artifact(
         byte_size,
         created_ms,
     };
-    if let Err(error) = publication_repository::insert_final_artifact(root, &artifact, &cleanup_id)
+    if let Err(error) =
+        publication_repository::insert_final_artifact(handle, &artifact, &cleanup_id)
     {
         return Err(recover_failed_artifact(root, &cleanup_id, error));
     }

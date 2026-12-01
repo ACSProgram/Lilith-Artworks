@@ -7,6 +7,8 @@ use std::{io::Write, path::Path};
 
 use image::codecs::jpeg::JpegEncoder;
 
+use crate::storage::ArtworkHandle;
+
 use super::{
     error::{AuthenticityError, AuthenticityResult},
     image_resource,
@@ -22,7 +24,9 @@ pub(crate) fn estimate_output_size(
     if !(1..=100).contains(&request.jpeg_quality) {
         return Err(AuthenticityError::message("JPEG 质量必须在 1 到 100 之间"));
     }
-    let target = publication_repository::publication_target(root, request.branch_id.trim())
+    let handle =
+        ArtworkHandle::new(root, request.artwork_id.trim()).map_err(AuthenticityError::message)?;
+    let target = publication_repository::publication_target(&handle, request.branch_id.trim())
         .map_err(AuthenticityError::message)?;
     let path = Path::new(&target.artifact_path);
     let source = image_resource::open(path)?;
@@ -58,7 +62,9 @@ mod tests {
     use sha2::Digest;
 
     use super::*;
-    use crate::authenticity::test_support::{initialize_publication, insert_final_artifact};
+    use crate::authenticity::test_support::{
+        initialize_publication, insert_final_artifact, FIXTURE_ARTWORK_ID,
+    };
     use crate::storage;
 
     #[test]
@@ -78,6 +84,7 @@ mod tests {
         let estimate = estimate_output_size(
             &root,
             &EstimateRequest {
+                artwork_id: FIXTURE_ARTWORK_ID.into(),
                 branch_id: "branch".into(),
                 jpeg_quality: 90,
                 background_color: "#FFFFFF".into(),
@@ -102,6 +109,7 @@ mod tests {
         initialize_publication(&root);
 
         let mut request = EstimateRequest {
+            artwork_id: FIXTURE_ARTWORK_ID.into(),
             branch_id: "branch".into(),
             jpeg_quality: 0,
             background_color: "#FFFFFF".into(),

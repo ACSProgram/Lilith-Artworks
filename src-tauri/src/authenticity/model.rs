@@ -12,6 +12,7 @@ pub(crate) struct NormalizedRegion {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EnterPublicationRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) artifact_path: String,
 }
@@ -38,6 +39,7 @@ pub(crate) struct CertificationConfig {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PublishBranchRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) output_path: String,
     pub(crate) private_key_pem: String,
@@ -49,6 +51,7 @@ pub(crate) struct PublishBranchRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PublicationPreviewRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) config: CertificationConfig,
     pub(crate) watermark_id: Option<String>,
@@ -57,6 +60,7 @@ pub(crate) struct PublicationPreviewRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExportCertificationRecordRequest {
+    pub(crate) artwork_id: String,
     pub(crate) record_id: String,
     pub(crate) output_path: String,
 }
@@ -96,6 +100,7 @@ pub(crate) struct PublicationPreview {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EstimateRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) jpeg_quality: u8,
     pub(crate) background_color: String,
@@ -120,6 +125,9 @@ pub(crate) struct PreviewTileRequest {
     pub(crate) source: PreviewTileSource,
     #[serde(default)]
     pub(crate) cache_token: Option<String>,
+    /// 作品级源（压缩/原始成品）所属作品；外部源不需要。
+    #[serde(default)]
+    pub(crate) artwork_id: Option<String>,
     #[serde(default)]
     pub(crate) branch_id: Option<String>,
     /// 外部源的绝对路径；仅 `External` 使用，且必须已由文件选择器或拖放导入授权。

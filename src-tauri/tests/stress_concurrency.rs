@@ -352,7 +352,7 @@ fn j4_reads_answer_while_a_compaction_holds_the_lock() {
 
         let mut reads: Vec<(String, Outcome)> = Vec::new();
         let outcome = fixture
-            .command("compact")
+            .artwork_command("compact")
             .arg("history", &middle)
             .gate()
             .drive(|index, _stage| {
@@ -377,7 +377,7 @@ fn j4_reads_answer_while_a_compaction_holds_the_lock() {
         assert_eq!(fixture.healthy(), 3);
         let output = fixture.workspace.out(&format!("j4-{target}.bin"));
         fixture
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", &first)
             .arg("output", output.to_string_lossy())
             .finish()
@@ -404,7 +404,7 @@ fn j4_reads_answer_while_a_compaction_holds_the_lock() {
     let middle = fixture.commit(80 * 1024, 2, "middle");
     fixture.commit(64 * 1024, 3, "head");
     fixture
-        .command("compact")
+        .artwork_command("compact")
         .arg("history", &middle)
         .finish()
         .expect_ok();
@@ -447,8 +447,12 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
         ];
 
         let (compaction, scrub) = thread::scope(|scope| {
-            let compaction =
-                scope.spawn(|| fixture.command("compact").arg("history", &middle).finish());
+            let compaction = scope.spawn(|| {
+                fixture
+                    .artwork_command("compact")
+                    .arg("history", &middle)
+                    .finish()
+            });
             let scrub = scope.spawn(|| fixture.command("scrub").finish());
             (
                 compaction.join().expect("精简线程不应 panic"),
@@ -513,7 +517,7 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
         // 仓库必须完整，且仍存在的节点都能逐位恢复。
         if compact_refused {
             fixture
-                .command("compact")
+                .artwork_command("compact")
                 .arg("history", &middle)
                 .finish()
                 .expect_ok();
@@ -522,7 +526,7 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
         for (node, bytes) in &expected {
             let output = fixture.workspace.out(&format!("j5-{round}.bin"));
             fixture
-                .command("restore")
+                .artwork_command("restore")
                 .arg("history", node)
                 .arg("output", output.to_string_lossy())
                 .finish()

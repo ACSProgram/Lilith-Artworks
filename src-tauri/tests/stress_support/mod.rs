@@ -279,6 +279,20 @@ impl ArtworkFixture {
         headless(&self.workspace, command).repository(&self.repository)
     }
 
+    /// 作品级子命令：自动带上夹具的作品 ID。
+    ///
+    /// 作品级命令在 0.4 起显式携带作品作用域（与 GUI 命令边界同一口径），压力测试脚本
+    /// 因此不再能只给分支/节点/画板 ID。单作品夹具的作品 ID 是固定的，收在这里避免
+    /// 每个调用点重复一行；同一夹具里另建了作品的用例改用 [`Self::artwork_command_for`]。
+    pub fn artwork_command(&self, command: &str) -> Spawn<'_> {
+        self.artwork_command_for(&self.artwork_id, command)
+    }
+
+    /// 作品级子命令，作品 ID 由调用点显式给出（一个夹具里可能建了多个作品）。
+    pub fn artwork_command_for(&self, artwork_id: &str, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", artwork_id)
+    }
+
     /// 该 Artwork 的仓库目录（`snapshots/`、`deltas/`、`temp/` 所在处）。
     pub fn artwork_directory(&self) -> PathBuf {
         self.repository.join("artworks").join(&self.artwork_id)
@@ -350,7 +364,7 @@ impl ArtworkFixture {
 
     /// 提交命令的公共参数（分支与提交类型）。
     pub fn commit_command(&self) -> Spawn<'_> {
-        self.command("commit")
+        self.artwork_command("commit")
             .arg("branch", &self.branch_id)
             .arg("commit-kind", "manual")
     }

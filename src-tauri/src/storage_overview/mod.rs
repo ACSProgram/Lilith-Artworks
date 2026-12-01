@@ -232,7 +232,7 @@ pub(crate) struct RepositoryStorageDiskScan {
 }
 
 pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     overview_from_connection(&connection)
 }
 

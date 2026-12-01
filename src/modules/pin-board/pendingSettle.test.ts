@@ -68,12 +68,13 @@ afterEach(() => {
 
 describe("pin-board pending settle", () => {
   it("writes the staged snapshot with its base revision and drains the queue", async () => {
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1), item(2)] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1), item(2)] });
 
     await settleMicrotasks();
 
     expect(api.savePinBoard).toHaveBeenCalledOnce();
-    const [boardId, items, revision] = api.savePinBoard.mock.calls[0];
+    const [artworkId, boardId, items, revision] = api.savePinBoard.mock.calls[0];
+    expect(artworkId).toBe("artwork-1");
     expect(boardId).toBe(4);
     expect(revision).toBe("r1");
     // 位图只提交位置/层级/删除态与两个四边形；文字载荷由下一条用例覆盖。
@@ -113,10 +114,10 @@ describe("pin-board pending settle", () => {
       align: "center",
     };
 
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [text] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [text] });
     await settleMicrotasks();
 
-    const items = api.savePinBoard.mock.calls[0][1];
+    const items = api.savePinBoard.mock.calls[0][2];
     expect(items).toEqual([
       expect.objectContaining({
         itemId: 9,
@@ -150,10 +151,10 @@ describe("pin-board pending settle", () => {
       strokeWidth: 6,
     };
 
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [stroke] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [stroke] });
     await settleMicrotasks();
 
-    const [sent] = api.savePinBoard.mock.calls[0][1];
+    const [sent] = api.savePinBoard.mock.calls[0][2];
     expect(sent).toEqual({
       itemId: 11,
       order: 11,
@@ -169,7 +170,7 @@ describe("pin-board pending settle", () => {
     vi.useFakeTimers();
     api.savePinBoard.mockRejectedValueOnce(busyError()).mockResolvedValueOnce(saved("r2"));
 
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     await vi.advanceTimersByTimeAsync(0);
     expect(api.savePinBoard).toHaveBeenCalledOnce();
     // 重试期间没有任何用户可见的失败。
@@ -187,7 +188,7 @@ describe("pin-board pending settle", () => {
       { code: "operation_failed", retryable: false },
     ));
 
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     await vi.advanceTimersByTimeAsync(0);
     expect(pendingSettleState().failure?.boardId).toBe(4);
     expect(pendingSettleState().failure?.message).toContain("其他窗口");
@@ -209,7 +210,7 @@ describe("pin-board pending settle", () => {
       finishSave = resolve;
     });
 
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] }, inFlight);
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] }, inFlight);
     await settleMicrotasks();
     // 前一次保存还没落地：这时写回会拿到旧 revision，被后端判成冲突。
     expect(api.savePinBoard).not.toHaveBeenCalled();
@@ -219,7 +220,7 @@ describe("pin-board pending settle", () => {
     finishSave(true);
     await settleMicrotasks();
     expect(api.savePinBoard).toHaveBeenCalledOnce();
-    expect(api.savePinBoard.mock.calls[0][2]).toBe("r2");
+    expect(api.savePinBoard.mock.calls[0][3]).toBe("r2");
   });
 
   it("hands the content back to the renderer instead of writing it again", async () => {
@@ -227,7 +228,7 @@ describe("pin-board pending settle", () => {
     const inFlight = new Promise<boolean>((resolve) => {
       finishSave = resolve;
     });
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] }, inFlight);
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] }, inFlight);
     await settleMicrotasks();
 
     const taken = takeBoardSettle(4);
@@ -241,17 +242,17 @@ describe("pin-board pending settle", () => {
   });
 
   it("prunes soft-deleted rows after the save lands", async () => {
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1), item(2, true)] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1), item(2, true)] });
 
     await settleMicrotasks();
 
     expect(api.finalizePinBoard).toHaveBeenCalledOnce();
-    expect(api.finalizePinBoard).toHaveBeenCalledWith(4, "r2");
+    expect(api.finalizePinBoard).toHaveBeenCalledWith("artwork-1", 4, "r2");
   });
 
   it("reports a flush that cannot drain inside its budget", async () => {
     api.savePinBoard.mockRejectedValue(busyError());
-    stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
 
     await expect(flushPendingSettle(20)).resolves.toBe(false);
     expect(pendingSettleState().count).toBe(1);

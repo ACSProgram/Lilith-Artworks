@@ -18,6 +18,7 @@ use super::super::{
     state::{AuthenticityOperation, AuthenticityState},
 };
 use super::thumbnail::{publication_export_preview, publication_original_preview};
+use crate::storage::ArtworkHandle;
 
 pub(crate) fn preview(
     root: &Path,
@@ -28,7 +29,9 @@ pub(crate) fn preview(
     ensure_not_cancelled(operation)?;
     normalize_config(&mut request.config, &request.branch_id);
     validate_publication_config(&request.config)?;
-    let target = publication_repository::publication_target(root, &request.branch_id)
+    let handle =
+        ArtworkHandle::new(root, request.artwork_id.trim()).map_err(AuthenticityError::message)?;
+    let target = publication_repository::publication_target(&handle, &request.branch_id)
         .map_err(AuthenticityError::Task)?;
     let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
     let identity = rendition_identity(&target, &request.config, request.watermark_id.as_deref())?;

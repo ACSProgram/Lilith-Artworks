@@ -19,7 +19,7 @@ pub(super) fn test_repository() -> (tempfile::TempDir, Connection) {
     let root = directory.path().join("repository");
     std::fs::create_dir(&root).unwrap();
     crate::library::initialize(&root).unwrap();
-    let connection = crate::storage::open(&root).unwrap();
+    let connection = crate::storage::open_repository(&root).unwrap();
     (directory, connection)
 }
 

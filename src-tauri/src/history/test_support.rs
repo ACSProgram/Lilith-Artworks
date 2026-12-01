@@ -41,6 +41,10 @@ impl HistoryFixture {
         }
     }
 
+    pub(crate) fn handle(&self) -> storage::ArtworkHandle {
+        storage::ArtworkHandle::new(&self.root, &self.artwork_id).unwrap()
+    }
+
     pub(crate) fn commit_node(
         &self,
         branch_id: &str,
@@ -51,7 +55,7 @@ impl HistoryFixture {
         let snapshot = format!("artworks/{id}.snapshot");
         let delta = parent_id.map(|parent| format!("artworks/{id}-to-{parent}.delta"));
         commit(
-            &self.root,
+            &self.handle(),
             HistoryCommit {
                 id,
                 branch_id,
@@ -76,7 +80,7 @@ impl HistoryFixture {
 }
 
 pub(crate) fn queued_paths(root: &Path) -> Vec<String> {
-    let connection = storage::open(root).unwrap();
+    let connection = storage::open_repository(root).unwrap();
     let mut statement = connection
         .prepare("SELECT path FROM pending_file_cleanup ORDER BY path")
         .unwrap();

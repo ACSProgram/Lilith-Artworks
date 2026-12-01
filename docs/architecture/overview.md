@@ -23,10 +23,10 @@ src-tauri/src/digest.rs               跨模块整文件 SHA-256 与首尾 64 Ki
 src-tauri/src/app/usecases/            GUI 与 headless 共享的业务入口
 src-tauri/src/app/workflows.rs         跨领域 Tauri 命令适配器
 src-tauri/src/app/command_registry.rs  全部 Tauri 命令的注册表（按领域分组）
-src-tauri/src/storage.rs               SQLite 连接配置、路径、ID、时间与基础校验，不含领域流程
+src-tauri/src/storage.rs               SQLite 连接配置、仓库/作品库路径、作品库句柄、ID、时间与基础校验，不含领域流程
 src-tauri/src/platform/                跨平台差异唯一入口：路径表示、文件管理器、剪贴板与进程信息（规范见 docs/guides/platform.md）
 src-tauri/src/library/mod.rs           作品树 Tauri 命令边界
-src-tauri/src/library/schema/         仓库格式与建表（`mod.rs`）、迁移（`migrate.rs`）、校验（`validate.rs`）
+src-tauri/src/library/schema/         仓库格式与建表（`mod.rs`）、v7 双库建表与表归属（`v7.rs`）、迁移（`migrate.rs`）、校验（`validate.rs`）
 src-tauri/src/library/repository/     仓库定位（`discovery.rs`）、作品树（`tree.rs`）、回收站（`trash.rs`）
 src-tauri/src/history/repository/     分支读写（`branches.rs`）、提交/链/检查点/精简（`graph.rs`）、存储元数据与缩略图（`storage.rs`）
 src-tauri/src/history/                 分支、历史节点、创建分支、裁剪和历史图契约
@@ -288,10 +288,26 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 
 ## 存储布局
 
-> **0.4 计划（未实施）**：作品数据将拆到 `artworks/<artwork-id>/artwork.sqlite3`，根库只保留
-> 作品目录、跨作品投影与队列，打开旧仓库改为显式升级与回退。当前仍是下面的单库布局，契约
-> 以本节为准；计划正文见
+> **0.4 计划（进行中）**：作品数据将拆到 `artworks/<artwork-id>/artwork.sqlite3`，根库只保留
+> 作品目录、跨作品投影与队列，打开旧仓库改为显式升级与回退。批 1 已把 v7 根库/作品库的
+> 建表 SQL、表归属清单与作品库句柄（`storage::ArtworkHandle`）定稿，并把全部开库调用点改成
+> 显式的 `storage::open_repository`；批 2 已让历史、认证与素材板的作品级仓储统一收
+> `&ArtworkHandle`（`backup` 以 root + 作品 ID 自行解析句柄），作品级命令与 DTO 显式携带
+> 作品 ID。运行期仍是下面的单库布局
+> （schema v6），句柄在过渡期打开根库，作品库要到批 3 的拆库迁移才出现。计划正文见
 > `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
+
+- **开库按作用域显式区分**：根级仓储（作品树、根投影、根队列）只经 `storage::open_repository(root)`
+  打开根库；作品级入口是 `storage::ArtworkHandle`（仓库根 + 作品 ID），它解析
+  `artworks/<id>/artwork.sqlite3`、统一连接参数，并在打开作品库时校验 `artwork_meta` 身份。
+  领域模块不自行拼作品库路径，取连接一律经 `open_repository` 或句柄；`storage` 之外的裸
+  `Connection::open` 只出现在初始化、锁库与只读旁路文件（`.clip`）上。
+- **v7 双库 DDL 与表归属**：`library/schema/v7.rs` 分组定义根库（作品树、`branch_index`、
+  `certification_index`、根清理队列、整仓备份结果）与作品库（历史、认证、素材板、
+  `artwork_meta`、`pending_projection`、作品内清理队列）的建表 SQL。`TABLE_OWNERSHIP` 登记
+  每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup`
+  在两库各有一份，按「数据库 + 表名」判定归属。`pin_board_texts` 的 `bold` / `italic` /
+  `underline` 三列属于 v7 初始形状。
 
 ```text
 <repository>/

@@ -86,8 +86,12 @@ pub(crate) fn list_boards(
     list_boards_inner(connection, artwork_id, false)
 }
 
-pub(crate) fn list_trash(connection: &Connection) -> Result<Vec<PinBoardSummary>, String> {
-    list_boards_inner(connection, "", true)
+/// 当前作品的画板回收站。跨作品列表在拆库后要逐个打开作品库，改为按作品列出。
+pub(crate) fn list_trash(
+    connection: &Connection,
+    artwork_id: &str,
+) -> Result<Vec<PinBoardSummary>, String> {
+    list_boards_inner(connection, artwork_id, true)
 }
 
 fn list_boards_inner(
@@ -95,10 +99,13 @@ fn list_boards_inner(
     artwork_id: &str,
     trash: bool,
 ) -> Result<Vec<PinBoardSummary>, String> {
-    // Artwork 进入项目回收站时其画板随之隐藏（trashed_ms 非空）。回收站列表跨作品，
-    // 因此只有工作列表带 artwork_id 过滤、也只有它绑定参数 ?1。
+    // Artwork 进入项目回收站时其画板随之隐藏（trashed_ms 非空）。工作列表与回收站
+    // 列表都按作品过滤：回收站从「跨作品」改为「当前作品」是本计划唯一有意的行为变化。
     let (filter, order) = if trash {
-        ("AND b.deleted_at IS NOT NULL", "b.deleted_at DESC, b.id")
+        (
+            "AND b.artwork_id = ?1 AND b.deleted_at IS NOT NULL",
+            "b.deleted_at DESC, b.id",
+        )
     } else {
         (
             "AND b.artwork_id = ?1 AND b.deleted_at IS NULL",
@@ -117,15 +124,9 @@ fn list_boards_inner(
           ORDER BY {order}"
     );
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
-    let rows = if trash {
-        statement
-            .query_map([], row_summary)
-            .map_err(storage::database_error)?
-    } else {
-        statement
-            .query_map([artwork_id], row_summary)
-            .map_err(storage::database_error)?
-    };
+    let rows = statement
+        .query_map([artwork_id], row_summary)
+        .map_err(storage::database_error)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(storage::database_error)
 }
@@ -313,13 +314,16 @@ pub(crate) fn delete_board_permanently(
     Ok(cleanup_ids)
 }
 
-pub(crate) fn empty_trash(connection: &mut Connection) -> Result<Vec<String>, String> {
+pub(crate) fn empty_trash(
+    connection: &mut Connection,
+    artwork_id: &str,
+) -> Result<Vec<String>, String> {
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let mut statement = transaction
-        .prepare("SELECT id FROM pin_boards WHERE deleted_at IS NOT NULL")
+        .prepare("SELECT id FROM pin_boards WHERE artwork_id = ?1 AND deleted_at IS NOT NULL")
         .map_err(storage::database_error)?;
     let ids = statement
-        .query_map([], |row| row.get(0))
+        .query_map([artwork_id], |row| row.get(0))
         .map_err(storage::database_error)?
         .collect::<Result<Vec<i64>, _>>()
         .map_err(storage::database_error)?;
@@ -475,7 +479,7 @@ mod tests {
 
         let boards = list_boards(&connection, &artwork_id).unwrap();
         assert_eq!(boards.len(), 1);
-        assert!(list_trash(&connection).unwrap().is_empty());
+        assert!(list_trash(&connection, &artwork_id).unwrap().is_empty());
 
         let second = create_board(&mut connection, &artwork_id, "第二块").unwrap();
         assert_eq!(second.sort_order, 1);
@@ -605,7 +609,7 @@ mod tests {
 
         trash_board(&mut connection, board.board_id).unwrap();
         assert!(list_boards(&connection, &artwork_id).unwrap().is_empty());
-        let trash = list_trash(&connection).unwrap();
+        let trash = list_trash(&connection, &artwork_id).unwrap();
         assert_eq!(trash.len(), 1);
         assert!(trash[0].deleted);
 
@@ -616,7 +620,7 @@ mod tests {
         trash_board(&mut connection, board.board_id).unwrap();
         let cleanup_ids = delete_board_permanently(&mut connection, board.board_id).unwrap();
         assert_eq!(cleanup_ids.len(), 1);
-        assert!(list_trash(&connection).unwrap().is_empty());
+        assert!(list_trash(&connection, &artwork_id).unwrap().is_empty());
     }
 
     #[test]
@@ -639,8 +643,8 @@ mod tests {
         let second = create_board(&mut connection, &artwork_id, "二").unwrap();
         trash_board(&mut connection, first.board_id).unwrap();
         trash_board(&mut connection, second.board_id).unwrap();
-        let cleanup_ids = empty_trash(&mut connection).unwrap();
+        let cleanup_ids = empty_trash(&mut connection, &artwork_id).unwrap();
         assert_eq!(cleanup_ids.len(), 2);
-        assert!(list_trash(&connection).unwrap().is_empty());
+        assert!(list_trash(&connection, &artwork_id).unwrap().is_empty());
     }
 }

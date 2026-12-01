@@ -7,12 +7,17 @@ use std::{collections::HashSet, path::Path};
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::storage;
+use crate::storage::{self, ArtworkHandle};
 
 use super::{BackupDisableNoticeTarget, CheckMode, ScheduledBranch};
 
-pub(crate) fn mark_unchanged(root: &Path, branch_id: &str, checked_ms: i64) -> Result<(), String> {
-    storage::open(root)?
+pub(crate) fn mark_unchanged(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+    checked_ms: i64,
+) -> Result<(), String> {
+    handle
+        .open_data()?
         .execute(
             "UPDATE branches SET last_check_ms = ?2, last_success_ms = ?2, last_error = NULL,
                 consecutive_backup_failures = 0, backup_retry_at_ms = NULL, updated_ms = ?2
@@ -26,7 +31,7 @@ pub(crate) fn mark_unchanged(root: &Path, branch_id: &str, checked_ms: i64) -> R
 /// 记录一次成功自动检查的耗时与方式。只由调度器在成功路径调用；失败、取消与
 /// 让位不写，避免把半途而废的检查当成代价依据。
 pub(crate) fn record_check_result(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     elapsed_ms: i64,
     mode: CheckMode,
@@ -35,7 +40,8 @@ pub(crate) fn record_check_result(
     // （内容包括变化、快速检查退回全量或主动强制确认）都完整读过文件，
     // 盲区归零。
     let quick = i64::from(mode == CheckMode::Quick);
-    storage::open(root)?
+    handle
+        .open_data()?
         .execute(
             "UPDATE branches SET
                 last_check_elapsed_ms = ?2,
@@ -50,8 +56,9 @@ pub(crate) fn record_check_result(
 
 /// 完整确认过工作文件后清零连续快速命中计数。任何提交（含手动提交）无论是否
 /// 产生新节点都已经读过整份文件，因此与自动全量检查一样清掉盲区。
-pub(crate) fn reset_quick_hit_count(root: &Path, branch_id: &str) -> Result<(), String> {
-    storage::open(root)?
+pub(crate) fn reset_quick_hit_count(handle: &ArtworkHandle, branch_id: &str) -> Result<(), String> {
+    handle
+        .open_data()?
         .execute(
             "UPDATE branches SET quick_hit_count = 0 WHERE id = ?1 AND quick_hit_count <> 0",
             [branch_id],
@@ -63,10 +70,11 @@ pub(crate) fn reset_quick_hit_count(root: &Path, branch_id: &str) -> Result<(), 
 /// 读取上次全量检查成功后记录的工作文件元数据。
 /// `last_source_size` 为 NULL 表示还没有可信任的基线，快速检查必须退回全量。
 pub(crate) fn load_source_metadata(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<Option<(i64, Option<i64>)>, String> {
-    Ok(storage::open(root)?
+    Ok(handle
+        .open_data()?
         .query_row(
             "SELECT last_source_size, last_source_modified_ms FROM branches WHERE id = ?1",
             [branch_id],
@@ -79,12 +87,13 @@ pub(crate) fn load_source_metadata(
 
 /// 在全量检查或提交成功后记录工作文件的大小与修改时间，作为快速检查的基线。
 pub(crate) fn record_source_metadata(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     length: u64,
     modified_ms: Option<i64>,
 ) -> Result<(), String> {
-    storage::open(root)?
+    handle
+        .open_data()?
         .execute(
             "UPDATE branches SET last_source_size = ?2, last_source_modified_ms = ?3 WHERE id = ?1",
             params![
@@ -112,14 +121,15 @@ pub(crate) enum BranchFailure<'a> {
 
 /// 写入一次分支状态。只有 [`BranchFailure::Automatic`] 返回「本次是否关闭了自动备份」。
 pub(crate) fn record_branch_failure(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     failure: BranchFailure<'_>,
 ) -> Result<bool, String> {
     match failure {
         BranchFailure::Ineligible { reason } => {
             // 原因未变时不写库：调度器每轮都会调用，不能因此产生写入。
-            storage::open(root)?
+            handle
+                .open_data()?
                 .execute(
                     "UPDATE branches SET last_error = ?2, consecutive_backup_failures = 0,
                         backup_retry_at_ms = NULL
@@ -131,7 +141,7 @@ pub(crate) fn record_branch_failure(
         }
         BranchFailure::Automatic { error, failed_ms } => {
             const MAX_CONSECUTIVE_FAILURES: u32 = 5;
-            let mut connection = storage::open(root)?;
+            let mut connection = handle.open_data()?;
             let transaction = connection.transaction().map_err(storage::database_error)?;
             let (previous_failures, interval_minutes): (u32, u32) = transaction
                 .query_row(
@@ -180,7 +190,7 @@ pub(crate) fn acknowledge_backup_disable_notices(
     root: &Path,
     artwork_ids: &[String],
 ) -> Result<(), String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     for artwork_id in artwork_ids {
         transaction
@@ -198,7 +208,7 @@ pub(crate) fn acknowledge_backup_disable_notices(
 pub(crate) fn next_backup_disable_notice_target(
     root: &Path,
 ) -> Result<Option<BackupDisableNoticeTarget>, String> {
-    storage::open(root)?
+    storage::open_repository(root)?
         .query_row(
             "SELECT b.artwork_id, b.id
              FROM branches b
@@ -252,7 +262,7 @@ fn scheduled_branch(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledBranch
 }
 
 pub(crate) fn list_scheduled(root: &Path) -> Result<Vec<ScheduledBranch>, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(&scheduled_sql(false))
         .map_err(storage::database_error)?;
@@ -268,7 +278,7 @@ pub(crate) fn load_scheduled(
     root: &Path,
     branch_id: &str,
 ) -> Result<Option<ScheduledBranch>, String> {
-    storage::open(root)?
+    storage::open_repository(root)?
         .query_row(&scheduled_sql(true), [branch_id], scheduled_branch)
         .optional()
         .map_err(storage::database_error)
@@ -282,7 +292,7 @@ pub(crate) fn load_scheduled(
 /// 分支会让静默条件永不满足。精简、检查点与快照修复不改这个时间戳，但它们已在
 /// 前台运行锁内完成，且不会与空闲批次并发。
 pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String> {
-    storage::open(root)?
+    storage::open_repository(root)?
         .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
             row.get(0)
         })
@@ -290,7 +300,7 @@ pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String
 }
 
 pub(crate) fn count_scheduled_files(root: &Path) -> Result<usize, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let sql = format!("SELECT DISTINCT b.source_path_key, b.source_path {SCHEDULED_SCOPE}");
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     // 与调度器同一口径：网络位置与设备命名空间的工作文件不参与自动备份，因此
@@ -321,7 +331,7 @@ mod tests {
         assert_eq!(count_scheduled_files(&fixture.root).unwrap(), 1);
 
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             true,
@@ -337,9 +347,9 @@ mod tests {
     #[test]
     fn automatic_backup_failures_follow_interval_and_eventually_disable() {
         let fixture = HistoryFixture::new();
-        mark_unchanged(&fixture.root, &fixture.main_branch_id, 100).unwrap();
+        mark_unchanged(&fixture.handle(), &fixture.main_branch_id, 100).unwrap();
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Main",
             true,
@@ -354,7 +364,7 @@ mod tests {
         for (index, delay_minutes) in expected_delays.into_iter().enumerate() {
             let failed_ms = 1_000 + index as i64;
             assert!(!record_branch_failure(
-                &fixture.root,
+                &fixture.handle(),
                 &fixture.main_branch_id,
                 BranchFailure::Automatic {
                     error: "temporary failure",
@@ -362,7 +372,7 @@ mod tests {
                 },
             )
             .unwrap());
-            let retry_at: i64 = storage::open(&fixture.root)
+            let retry_at: i64 = storage::open_repository(&fixture.root)
                 .unwrap()
                 .query_row(
                     "SELECT backup_retry_at_ms FROM branches WHERE id = ?1",
@@ -373,7 +383,7 @@ mod tests {
             assert_eq!(retry_at, failed_ms + delay_minutes * 60_000);
         }
         assert!(record_branch_failure(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             BranchFailure::Automatic {
                 error: "persistent failure",
@@ -383,7 +393,7 @@ mod tests {
         .unwrap());
 
         let state: (Option<i64>, Option<i64>, Option<String>, u32, bool, bool) =
-            storage::open(&fixture.root)
+            storage::open_repository(&fixture.root)
                 .unwrap()
                 .query_row(
                     "SELECT last_check_ms, last_success_ms, last_error,
@@ -418,7 +428,7 @@ mod tests {
         );
 
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Renamed while stale",
             true,
@@ -428,7 +438,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let stale_update: (String, bool, u32, bool) = storage::open(&fixture.root)
+        let stale_update: (String, bool, u32, bool) = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row(
                 "SELECT title, backup_enabled, consecutive_backup_failures,
@@ -444,7 +454,7 @@ mod tests {
         assert!(stale_update.3);
 
         update_branch(
-            &fixture.root,
+            &fixture.handle(),
             &fixture.main_branch_id,
             "Renamed while stale",
             false,
@@ -454,7 +464,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let reenabled: (bool, u32, bool) = storage::open(&fixture.root)
+        let reenabled: (bool, u32, bool) = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row(
                 "SELECT backup_enabled, consecutive_backup_failures,
@@ -469,7 +479,7 @@ mod tests {
         assert!(!reenabled.2);
 
         acknowledge_backup_disable_notices(&fixture.root, &[fixture.artwork_id.clone()]).unwrap();
-        let pending: bool = storage::open(&fixture.root)
+        let pending: bool = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row(
                 "SELECT backup_disable_notice_pending FROM branches WHERE id = ?1",

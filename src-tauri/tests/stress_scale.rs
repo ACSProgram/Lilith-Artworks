@@ -49,6 +49,11 @@ impl Scale {
             .timeout(SCENARIO_TIMEOUT)
     }
 
+    /// 作品级子命令：本文件会建多个作品，作品 ID 由调用点显式给出。
+    fn artwork_command(&self, artwork_id: &str, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", artwork_id)
+    }
+
     fn create_artwork(
         &self,
         parent: Option<&str>,
@@ -73,9 +78,9 @@ impl Scale {
         (artwork_id, branch_id)
     }
 
-    fn commit(&self, branch: &str, note: &str) -> String {
+    fn commit(&self, artwork_id: &str, branch: &str, note: &str) -> String {
         let outcome = self
-            .command("commit")
+            .artwork_command(artwork_id, "commit")
             .arg("branch", branch)
             .arg("commit-kind", "manual")
             .arg("note", note)
@@ -159,7 +164,7 @@ fn d1_deep_chain_resolves_and_compacts() {
             tweak(&work, index as u64);
         }
         let outcome = scale
-            .command("commit")
+            .artwork_command(&artwork, "commit")
             .arg("branch", &branch)
             .arg("commit-kind", "manual")
             .arg("note", &format!("commit {index}"))
@@ -195,7 +200,7 @@ fn d1_deep_chain_resolves_and_compacts() {
     let oldest_out = scale.workspace.out("deep-oldest.bin");
     let restore_started = Instant::now();
     let restored = scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", &nodes[0])
         .arg("output", oldest_out.to_string_lossy())
         .finish();
@@ -207,7 +212,7 @@ fn d1_deep_chain_resolves_and_compacts() {
     // 恢复最新节点：内容等于当前工作文件。
     let newest_out = scale.workspace.out("deep-newest.bin");
     scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", nodes.last().unwrap())
         .arg("output", newest_out.to_string_lossy())
         .finish()
@@ -217,13 +222,13 @@ fn d1_deep_chain_resolves_and_compacts() {
 
     // 精简中间节点改接历史图后，最深节点仍可恢复且逐位一致。
     scale
-        .command("compact")
+        .artwork_command(&artwork, "compact")
         .arg("history", &nodes[COMMITS / 2])
         .finish()
         .expect_ok();
     let compacted_out = scale.workspace.out("deep-oldest-compacted.bin");
     scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", &nodes[0])
         .arg("output", compacted_out.to_string_lossy())
         .finish()
@@ -288,7 +293,7 @@ fn d2_multi_branch_graph_deletes_only_its_own_files() {
         if index > 0 {
             tweak(&main_work, index as u64);
         }
-        main_nodes.push(scale.commit(&main_branch, &format!("main {index}")));
+        main_nodes.push(scale.commit(&artwork, &main_branch, &format!("main {index}")));
     }
     let fork_point = main_nodes.last().unwrap().clone();
 
@@ -314,7 +319,7 @@ fn d2_multi_branch_graph_deletes_only_its_own_files() {
             if commit > 0 {
                 tweak(&work, (index * 10 + commit) as u64);
             }
-            head = scale.commit(&branch, &format!("fork {index} commit {commit}"));
+            head = scale.commit(&artwork, &branch, &format!("fork {index} commit {commit}"));
         }
         branch_ids.push(branch);
         branch_heads.push(head);
@@ -345,7 +350,7 @@ fn d2_multi_branch_graph_deletes_only_its_own_files() {
 
     // 删除一条分支：只回收该分支独占的文件，其余分支不受影响。
     scale
-        .command("delete-branch")
+        .artwork_command(&artwork, "delete-branch")
         .arg("branch", &branch_ids[0])
         .finish()
         .expect_ok();
@@ -373,7 +378,7 @@ fn d2_multi_branch_graph_deletes_only_its_own_files() {
     // 正向对照：另一条分支的 head 仍可完整恢复，内容与其工作文件逐位一致。
     let survivor_out = scale.workspace.out("graph-survivor.bin");
     scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", &branch_heads[1])
         .arg("output", survivor_out.to_string_lossy())
         .finish()
@@ -571,13 +576,13 @@ fn e1_repository_backup_of_a_populated_repository() {
             64 * 1024
         };
         write_work_file(&work, size, index as u64 + 1);
-        let (_artwork, branch) =
+        let (artwork, branch) =
             scale.create_artwork(None, &format!("Backup {index}"), "Main", &work);
-        scale.commit(&branch, "initial");
+        scale.commit(&artwork, &branch, "initial");
         expected_nodes += 1;
         for commit in 1..COMMITS_PER_ARTWORK {
             tweak(&work, (index * 10 + commit) as u64);
-            scale.commit(&branch, &format!("commit {commit}"));
+            scale.commit(&artwork, &branch, &format!("commit {commit}"));
             expected_nodes += 1;
         }
     }
@@ -653,8 +658,8 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     let scale = Scale::new();
     let work = scale.workspace.work("bounds.bin");
     write_work_file(&work, 32 * 1024, 1);
-    let (_artwork, branch) = scale.create_artwork(None, "Bounds", "Main", &work);
-    let node = scale.commit(&branch, "initial");
+    let (artwork, branch) = scale.create_artwork(None, "Bounds", "Main", &work);
+    let node = scale.commit(&artwork, &branch, "initial");
 
     let expect_rejected = |outcome: &Outcome, what: &str| {
         assert!(
@@ -673,7 +678,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     let note_500 = "n".repeat(500);
     tweak(&work, 1);
     scale
-        .command("commit")
+        .artwork_command(&artwork, "commit")
         .arg("branch", &branch)
         .arg("commit-kind", "manual")
         .arg("note", &note_500)
@@ -682,7 +687,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     let note_501 = "n".repeat(501);
     tweak(&work, 2);
     let over_note = scale
-        .command("commit")
+        .artwork_command(&artwork, "commit")
         .arg("branch", &branch)
         .arg("commit-kind", "manual")
         .arg("note", &note_501)
@@ -692,7 +697,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     // 提交类型：非法值拒绝。
     tweak(&work, 3);
     let bad_kind = scale
-        .command("commit")
+        .artwork_command(&artwork, "commit")
         .arg("branch", &branch)
         .arg("commit-kind", "bogus")
         .arg("note", "bad kind")
@@ -735,7 +740,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     // 恢复：不存在的历史节点拒绝；已存在的输出路径拒绝（不覆盖语义）。
     let missing_out = scale.workspace.out("bounds-missing.bin");
     let missing = scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", "00000000-0000-0000-0000-000000000000")
         .arg("output", missing_out.to_string_lossy())
         .finish();
@@ -744,7 +749,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     let existing_out = scale.workspace.out("bounds-existing.bin");
     fs::write(&existing_out, b"occupied").expect("无法创建已存在的输出");
     let occupied = scale
-        .command("restore")
+        .artwork_command(&artwork, "restore")
         .arg("history", &node)
         .arg("output", existing_out.to_string_lossy())
         .finish();
@@ -759,7 +764,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     // 移动：目标分组不存在拒绝。
     let bad_move = scale
         .command("move-node")
-        .arg("ids", &_artwork)
+        .arg("ids", &artwork)
         .arg("parent", "00000000-0000-0000-0000-000000000000")
         .finish();
     expect_rejected(&bad_move, "移动到不存在的分组");

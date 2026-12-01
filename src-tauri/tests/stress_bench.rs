@@ -515,7 +515,7 @@ fn p1_node_chain_commit_and_restore_baseline() {
     let oldest = fixture.workspace.out("p1-oldest.bin");
     let restore_started = Instant::now();
     let restored_oldest = fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", &nodes[0])
         .arg("output", oldest.to_string_lossy())
         .finish();
@@ -535,7 +535,7 @@ fn p1_node_chain_commit_and_restore_baseline() {
     let head = fixture.workspace.out("p1-head.bin");
     let head_started = Instant::now();
     let restored_head = fixture
-        .command("restore")
+        .artwork_command("restore")
         .arg("history", nodes.last().expect("链上至少一个节点"))
         .arg("output", head.to_string_lossy())
         .finish();
@@ -589,6 +589,7 @@ fn percentile(samples: &mut [f64], p: f64) -> f64 {
 #[track_caller]
 fn timed_restore(
     fixture: &ArtworkFixture,
+    artwork_id: &str,
     history_id: &str,
     name: &str,
     expected: &[u8],
@@ -596,7 +597,7 @@ fn timed_restore(
     let output = fixture.workspace.out(name);
     let started = Instant::now();
     let outcome = fixture
-        .command("restore")
+        .artwork_command_for(artwork_id, "restore")
         .arg("history", history_id)
         .arg("output", output.to_string_lossy())
         .finish();
@@ -636,7 +637,9 @@ fn p1b_segment_reads_baseline() {
         .finish();
     created.expect_ok();
     let branch_id = created.data_str("branchId");
+    let artwork_id = created.data_str("artworkId");
     assert!(!branch_id.is_empty(), "{}", created.describe());
+    assert!(!artwork_id.is_empty(), "{}", created.describe());
 
     let build_started = Instant::now();
     let mut nodes = Vec::with_capacity(SEGMENT_NODES);
@@ -645,7 +648,7 @@ fn p1b_segment_reads_baseline() {
         // 每个版本内容全变：delta 无法靠重复块缩小，段数才是真实的。
         write_work_file(&source, SEGMENT_FILE_BYTES, 0xD00 + index as u64 + 1);
         let committed = fixture
-            .command("commit")
+            .artwork_command_for(&artwork_id, "commit")
             .arg("branch", &branch_id)
             .arg("commit-kind", "manual")
             .arg("note", &format!("segment node {index}"))
@@ -665,12 +668,14 @@ fn p1b_segment_reads_baseline() {
     for repeat in 0..SEGMENT_RESTORES {
         oldest_samples.push(timed_restore(
             &fixture,
+            &artwork_id,
             &oldest,
             &format!("p1b-oldest-{repeat}.bin"),
             &oldest_expected,
         ));
         head_samples.push(timed_restore(
             &fixture,
+            &artwork_id,
             &head,
             &format!("p1b-head-{repeat}.bin"),
             &head_expected,
@@ -752,6 +757,7 @@ fn authenticity_fixture_directory() -> PathBuf {
 struct AuthFixture {
     workspace: Workspace,
     repository: PathBuf,
+    artwork_id: String,
     branch_id: String,
     certificate: PathBuf,
     private_key: PathBuf,
@@ -774,8 +780,11 @@ impl AuthFixture {
         created.expect_ok();
         let branch_id = created.data_str("branchId");
         assert!(!branch_id.is_empty(), "{}", created.describe());
+        let artwork_id = created.data_str("artworkId");
+        assert!(!artwork_id.is_empty(), "{}", created.describe());
         // 进入发布状态要求分支已有 head。
         headless(&workspace, "commit")
+            .arg("artwork", &artwork_id)
             .arg("branch", &branch_id)
             .arg("note", "initial")
             .arg("commit-kind", "manual")
@@ -802,6 +811,7 @@ impl AuthFixture {
         Self {
             workspace,
             repository,
+            artwork_id,
             branch_id,
             certificate,
             private_key,
@@ -811,6 +821,11 @@ impl AuthFixture {
 
     fn command(&self, command: &str) -> Spawn<'_> {
         headless(&self.workspace, command).repository(&self.repository)
+    }
+
+    /// 作品级子命令：发布相关命令都要求显式作品作用域。
+    fn artwork_command(&self, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", &self.artwork_id)
     }
 }
 
@@ -823,7 +838,7 @@ fn p2_authenticity_publish_and_decode_baseline() {
     let fixture = AuthFixture::new(AUTH_EDGE);
 
     fixture
-        .command("enter-publication")
+        .artwork_command("enter-publication")
         .arg("branch", &fixture.branch_id)
         .arg("artifact", fixture.artifact.to_string_lossy())
         .finish()
@@ -836,7 +851,7 @@ fn p2_authenticity_publish_and_decode_baseline() {
         let target = fixture.workspace.out(&format!("published-{index}.jpg"));
         let started = Instant::now();
         let published = fixture
-            .command("publish")
+            .artwork_command("publish")
             .arg("branch", &fixture.branch_id)
             .arg("output", target.to_string_lossy())
             .arg("certificate", fixture.certificate.to_string_lossy())
@@ -974,7 +989,7 @@ fn p3_board_dds_import_and_scrub_baseline() {
         .join(",");
     let import_started = Instant::now();
     let imported = fixture
-        .command("import-board-images")
+        .artwork_command("import-board-images")
         .arg("board", board_id.to_string())
         .arg("revision", &revision)
         .arg("paths", joined)
@@ -1191,7 +1206,9 @@ fn build_repository(
             .finish();
         created.expect_ok();
         let branch = created.data_str("branchId");
+        let artwork_id = created.data_str("artworkId");
         assert!(!branch.is_empty(), "{}", created.describe());
+        assert!(!artwork_id.is_empty(), "{}", created.describe());
         for commit in 0..commits {
             write_work_file(
                 &source,
@@ -1199,7 +1216,7 @@ fn build_repository(
                 0xB00 + (artwork as u64) * 16 + commit as u64,
             );
             fixture
-                .command("commit")
+                .artwork_command_for(&artwork_id, "commit")
                 .arg("branch", &branch)
                 .arg("commit-kind", "manual")
                 .arg("note", &format!("io {commit}"))
@@ -1360,7 +1377,7 @@ fn p7_scheduler_candidate_scan_baseline() {
         let main_branch = created.data_str("branchId");
         write_work_file(&source, 4 * 1024, 0xC80 + artwork as u64);
         let committed = fixture
-            .command("commit")
+            .artwork_command_for(&artwork_id, "commit")
             .arg("branch", &main_branch)
             .arg("commit-kind", "manual")
             .arg("note", "scheduler base")
@@ -1609,7 +1626,7 @@ fn p9_stroke_write_and_read_baseline() {
 
         let write_started = Instant::now();
         let created = fixture
-            .command("create-board-strokes")
+            .artwork_command("create-board-strokes")
             .arg("board", board_id.to_string())
             .arg("revision", &revision)
             .arg("spec", spec_path.to_string_lossy())
@@ -1626,7 +1643,7 @@ fn p9_stroke_write_and_read_baseline() {
 
         let read_started = Instant::now();
         let read = fixture
-            .command("read-board-strokes")
+            .artwork_command("read-board-strokes")
             .arg("board", board_id.to_string())
             .finish();
         let read_total = read_started.elapsed();

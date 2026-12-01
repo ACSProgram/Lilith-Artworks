@@ -35,8 +35,8 @@ pub(crate) use schedule_repository::{
     record_source_metadata, reset_quick_hit_count, BranchFailure,
 };
 pub(crate) use verification_repository::{
-    branch_verification_inventory, clear_branch_verify_errors, count_pending_verify_nodes,
-    list_pending_verify_nodes, verification_inventory, VerificationWriter,
+    artwork_verification_inventory, branch_verification_inventory, clear_branch_verify_errors,
+    count_pending_verify_nodes, list_pending_verify_nodes, VerificationWriter,
 };
 // 单节点校验写入只由测试直接使用；生产路径走 `VerificationWriter`。
 #[cfg(test)]

@@ -7,6 +7,7 @@
 | 问题 | 起点文档 | 实现位置 |
 | --- | --- | --- |
 | 作品树、搜索、拖放、回收站 | `docs/modules/library.md` | `src/modules/library/`、`src-tauri/src/library/` |
+| 仓库格式、v7 双库布局、表归属、作品库句柄 | `docs/modules/library.md` 的「仓库打开与初始化」 | `src-tauri/src/library/schema/`（`mod.rs`、`v7.rs`、`migrate.rs`、`validate.rs`）、`src-tauri/src/storage.rs` |
 | 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
 | 发布、成品、C2PA、TrustMark、识别 | `docs/modules/authenticity.md` | `src/modules/authenticity/`、`src-tauri/src/authenticity/` |
 | 素材板、画板、图片导入导出、画板回收站、笔迹、图层、整画布导出 | `docs/modules/pin-board.md` | `src/modules/pin-board/`、`src-tauri/src/pin_board/` |

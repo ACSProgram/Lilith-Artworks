@@ -15,9 +15,17 @@
 //! 两者各自由操作模块维护，原子性由对应回滚测试锁定；schema 只定义表与约束。
 
 mod migrate;
+mod v7;
 mod validate;
 
 use rusqlite::{Connection, OptionalExtension};
+
+// v7 双库建表与表归属清单：批 1 定稿，批 3 的拆库迁移开始使用。
+#[allow(unused_imports)]
+pub(in crate::library) use v7::{
+    create_artwork as create_v7_artwork, create_root as create_v7_root, DbKind, TableDomain,
+    TableOwnership, TABLE_OWNERSHIP, V7_SCHEMA_VERSION,
+};
 
 pub(super) use migrate::migrate;
 #[cfg(test)]

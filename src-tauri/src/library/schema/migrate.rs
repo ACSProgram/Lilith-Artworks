@@ -609,13 +609,13 @@ mod migration_tests {
         let root = directory.path().join("repository");
         initialize(&root);
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             downgrade_to_v1(&connection);
         }
 
         crate::library::open_existing(&root).unwrap();
 
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         let version: i64 = connection
             .query_row(
                 "SELECT CAST(value AS INTEGER) FROM repository_meta
@@ -677,14 +677,14 @@ mod migration_tests {
         initialize(&root);
         let artwork_id = crate::storage::new_id();
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             insert_board_fixture(&connection, &artwork_id);
             downgrade_to_v4(&connection);
         }
 
         crate::library::open_existing(&root).unwrap();
 
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
             connection
                 .query_row::<i64, _, _>(
@@ -799,7 +799,7 @@ mod migration_tests {
         initialize(&root);
         let artwork_id = crate::storage::new_id();
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             insert_board_fixture(&connection, &artwork_id);
             downgrade_to_v4(&connection);
             connection
@@ -815,7 +815,7 @@ mod migration_tests {
         let error = crate::library::open_existing(&root).unwrap_err();
         assert!(error.contains("外键完整性检查失败"), "{error}");
 
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
             connection
                 .query_row::<i64, _, _>(
@@ -841,7 +841,7 @@ mod migration_tests {
         let artwork_id = crate::storage::new_id();
         let branch_id = crate::storage::new_id();
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             insert_board_fixture(&connection, &artwork_id);
             let transform = r#"{"points":[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]],"uv":[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]]}"#;
             connection
@@ -881,7 +881,7 @@ mod migration_tests {
 
         crate::library::open_existing(&root).unwrap();
 
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
             connection
                 .query_row::<i64, _, _>(
@@ -1018,7 +1018,7 @@ mod migration_tests {
         initialize(&root);
         let artwork_id = crate::storage::new_id();
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             insert_board_fixture(&connection, &artwork_id);
             downgrade_to_v5(&connection);
             connection
@@ -1034,7 +1034,7 @@ mod migration_tests {
         let error = crate::library::open_existing(&root).unwrap_err();
         assert!(error.contains("外键完整性检查失败"), "{error}");
 
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
             connection
                 .query_row::<i64, _, _>(
@@ -1060,7 +1060,7 @@ mod migration_tests {
         let root = directory.path().join("repository");
         initialize(&root);
         {
-            let connection = crate::storage::open(&root).unwrap();
+            let connection = crate::storage::open_repository(&root).unwrap();
             connection
                 .execute(
                     "UPDATE repository_meta SET value = '7' WHERE key = 'schema_version'",
@@ -1071,7 +1071,7 @@ mod migration_tests {
 
         let error = crate::library::open_existing(&root).unwrap_err();
         assert!(error.contains("更新版本"), "{error}");
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         let version: String = connection
             .query_row(
                 "SELECT value FROM repository_meta WHERE key = 'schema_version'",

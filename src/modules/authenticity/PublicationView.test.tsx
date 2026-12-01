@@ -29,6 +29,7 @@ const mainBranch = [{ id: "branch-1", title: "Main", headHistoryId: "history-1" 
 
 function renderPublication(overrides: Partial<PublicationViewProps> = {}) {
   return render(<PublicationView
+    artworkId="artwork-1"
     artworkTitle="Artwork"
     branches={mainBranch}
     selectedBranchId="branch-1"
@@ -78,7 +79,7 @@ describe("PublicationView", () => {
     expect(api.cancelPublication).not.toHaveBeenCalled();
 
     dragSlideToEnd("拖动到底删除本地数据");
-    await waitFor(() => expect(api.cancelPublication).toHaveBeenCalledWith("branch-1"));
+    await waitFor(() => expect(api.cancelPublication).toHaveBeenCalledWith("artwork-1", "branch-1"));
   });
 
   it("shows preview generation separately from its cancel action", async () => {
@@ -150,13 +151,14 @@ describe("PublicationView", () => {
     expect(screen.getByText(/认证 JPG 副本/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "确认删除记录" }));
-    await waitFor(() => expect(api.deleteRecord).toHaveBeenCalledWith("record-1"));
+    await waitFor(() => expect(api.deleteRecord).toHaveBeenCalledWith("artwork-1", "record-1"));
     await waitFor(() => expect(screen.queryByText("发布记录 · 只读")).toBeNull());
   });
 
   it("distinguishes loading, error and empty branch states on the publish view", async () => {
     const onRetryBranches = vi.fn();
     const base = {
+      artworkId: "artwork-1",
       artworkTitle: "Artwork",
       selectedBranchId: null,
       onSelectBranch: vi.fn(),

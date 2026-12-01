@@ -113,6 +113,11 @@ impl Fixture {
             .timeout(SCENARIO_TIMEOUT)
     }
 
+    /// 作品级子命令：画板内容命令都要求显式作品作用域。
+    fn artwork_command(&self, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", &self.artwork_id)
+    }
+
     /// 生成一张确定性内容的 PNG 源图（尺寸取 4 的倍数，BC7 编码无边界余量问题）。
     fn write_png(&self, index: usize, size: u32) -> PathBuf {
         let path = self.images_dir.join(format!("img_{index:04}.png"));
@@ -133,7 +138,7 @@ impl Fixture {
             .collect::<Vec<_>>()
             .join(",");
         let outcome = self
-            .command("import-board-images")
+            .artwork_command("import-board-images")
             .arg("board", self.board_id.to_string())
             .arg("revision", &self.revision)
             .arg("paths", joined)
@@ -168,7 +173,7 @@ impl Fixture {
         width: f64,
         height: f64,
     ) -> Outcome {
-        self.command("create-board-stroke")
+        self.artwork_command("create-board-stroke")
             .arg("board", self.board_id.to_string())
             .arg("revision", revision)
             .arg("tool", TOOL_PEN.to_string())
@@ -183,7 +188,7 @@ impl Fixture {
 
     /// 读取整板笔迹载荷的摘要。
     fn read_strokes(&self) -> Outcome {
-        self.command("read-board-strokes")
+        self.artwork_command("read-board-strokes")
             .arg("board", self.board_id.to_string())
             .finish()
     }
@@ -528,7 +533,7 @@ fn h4_stroke_geometry_boundaries() {
     let max_path = fixture.workspace.work("max-stroke.bin");
     fs::write(&max_path, &max_points).expect("无法写入几何文件");
     let accepted = fixture
-        .command("create-board-stroke")
+        .artwork_command("create-board-stroke")
         .arg("board", fixture.board_id.to_string())
         .arg("revision", &revision)
         .arg("tool", TOOL_PEN.to_string())
@@ -594,7 +599,7 @@ fn h4_stroke_geometry_boundaries() {
     let oversized_path = fixture.workspace.work("oversized-stroke.bin");
     fs::write(&oversized_path, &oversized).expect("无法写入超长几何文件");
     let too_long = fixture
-        .command("create-board-stroke")
+        .artwork_command("create-board-stroke")
         .arg("board", fixture.board_id.to_string())
         .arg("revision", &revision)
         .arg("tool", TOOL_PEN.to_string())
@@ -652,7 +657,7 @@ fn h5_stroke_batch_read_write_roundtrip() {
     fs::write(&spec_path, stroke_spec(&records)).expect("无法写入笔迹清单");
 
     let created = fixture
-        .command("create-board-strokes")
+        .artwork_command("create-board-strokes")
         .arg("board", fixture.board_id.to_string())
         .arg("revision", &fixture.revision)
         .arg("spec", spec_path.to_string_lossy())
@@ -707,7 +712,7 @@ fn h5_stroke_batch_read_write_roundtrip() {
     let broken_spec = fixture.workspace.work("strokes-broken.bin");
     fs::write(&broken_spec, stroke_spec(&broken)).expect("无法写入畸形清单");
     let rejected = fixture
-        .command("create-board-strokes")
+        .artwork_command("create-board-strokes")
         .arg("board", fixture.board_id.to_string())
         .arg("revision", &revision)
         .arg("spec", broken_spec.to_string_lossy())

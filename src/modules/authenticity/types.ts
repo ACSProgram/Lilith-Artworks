@@ -85,6 +85,7 @@ export interface BranchPublication {
 }
 
 export interface PublishBranchRequest {
+  artworkId: string;
   branchId: string;
   outputPath: string;
   privateKeyPem: string;
@@ -94,6 +95,7 @@ export interface PublishBranchRequest {
 }
 
 export interface PublicationPreviewRequest {
+  artworkId: string;
   branchId: string;
   config: CertificationConfig;
   watermarkId: string | null;
@@ -107,6 +109,8 @@ export type OutputPreviewTileSource = Exclude<PreviewTileSource, "external">;
 export interface PreviewTileRequest {
   source: PreviewTileSource;
   cacheToken: string | null;
+  /** 作品级源（压缩/原始成品）所属作品；外部源不需要。 */
+  artworkId?: string | null;
   branchId: string | null;
   /** 外部源（识别页待识别图片）的绝对路径；仅 `source === "external"` 时使用。 */
   path?: string | null;

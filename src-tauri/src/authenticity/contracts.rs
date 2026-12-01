@@ -167,7 +167,7 @@ mod tests {
             seed_artifact_copies(&root);
 
         let referenced_paths = ArtifactReferenceInventory
-            .collect_targets(&storage::open(&root).unwrap())
+            .collect_targets(&storage::open_repository(&root).unwrap())
             .unwrap()
             .into_iter()
             .map(|target| target.path)

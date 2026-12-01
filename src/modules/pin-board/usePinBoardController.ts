@@ -169,6 +169,7 @@ export function usePinBoardController({
 
   const transfers = usePinBoardTransfers({
     active,
+    artworkId,
     rendererRef,
     selected,
     selectedBoardRef,
@@ -181,7 +182,7 @@ export function usePinBoardController({
   const refreshBoards = useCallback(async () => {
     const [nextBoards, nextTrash] = await Promise.all([
       pinBoardApi.listPinBoards(artworkId),
-      pinBoardApi.listPinBoardTrash(),
+      pinBoardApi.listPinBoardTrash(artworkId),
     ]);
     if (artworkIdRef.current === artworkId) {
       setBoards(nextBoards);
@@ -210,7 +211,7 @@ export function usePinBoardController({
           "info",
           `pin-board artwork switch done: artworkId=${artworkId}, boards=${next.length}`,
         );
-        setTrash(await pinBoardApi.listPinBoardTrash().catch(() => []));
+        setTrash(await pinBoardApi.listPinBoardTrash(artworkId).catch(() => []));
         const preferredId = getSelectedBoardId(artworkId);
         const first = next.find((board) => board.boardId === preferredId) ?? next[0];
         if (!first) {
@@ -219,7 +220,7 @@ export function usePinBoardController({
         }
         setSelected(first.boardId);
         setSelectedBoardId(artworkId, first.boardId);
-        void pinBoardApi.loadPinBoard(first.boardId)
+        void pinBoardApi.loadPinBoard(artworkId, first.boardId)
           .then((loaded) => {
             if (isLoadCurrent(sequence)) setView(loaded);
           })
@@ -245,7 +246,7 @@ export function usePinBoardController({
       `pin-board board select start: artworkId=${artworkId}, boardId=${board.boardId}`,
     );
     try {
-      const loaded = await pinBoardApi.loadPinBoard(board.boardId);
+      const loaded = await pinBoardApi.loadPinBoard(artworkId, board.boardId);
       if (!isLoadCurrent(sequence)) return;
       const current = rendererRef.current;
       if (current) {
@@ -318,7 +319,7 @@ export function usePinBoardController({
         if (first) {
           setSelected(first.boardId);
           setSelectedBoardId(artworkId, first.boardId);
-          const loaded = await pinBoardApi.loadPinBoard(first.boardId);
+          const loaded = await pinBoardApi.loadPinBoard(artworkId, first.boardId);
           if (artworkIdRef.current === artworkId) setView(loaded);
         }
       }
@@ -331,12 +332,12 @@ export function usePinBoardController({
     const trimmed = name.trim();
     if (!trimmed) return;
     try {
-      await pinBoardApi.renamePinBoard(boardId, trimmed);
+      await pinBoardApi.renamePinBoard(artworkId, boardId, trimmed);
       await refreshBoards();
     } catch (error) {
       setStatus(errorMessage(error));
     }
-  }, [refreshBoards]);
+  }, [artworkId, refreshBoards]);
 
   const trashBoard = useCallback(async (board: PinBoardSummary) => {
     // 移入回收站会推进画板 revision：导入正在写这块画板时，原生那笔长事务会被判成
@@ -346,7 +347,7 @@ export function usePinBoardController({
       return;
     }
     try {
-      await pinBoardApi.trashPinBoard(board.boardId);
+      await pinBoardApi.trashPinBoard(artworkId, board.boardId);
       // 移入回收站会换 revision，但命令不把新值交回前端：账本里的旧值必须丢掉，否则
       // 恢复后打开这块画板会拿着旧 revision 去写，被判「画板已被其他窗口修改」。
       forgetBoardRevision(board.boardId);
@@ -360,7 +361,7 @@ export function usePinBoardController({
         setInteraction(DEFAULT_PIN_BOARD_INTERACTION);
         const fallback = next[0];
         if (fallback) {
-          const loaded = await pinBoardApi.loadPinBoard(fallback.boardId);
+          const loaded = await pinBoardApi.loadPinBoard(artworkId, fallback.boardId);
           // 旧画板已被移入回收站：不再为它写库（快照也不暂存）。
           current?.loadBoard(loaded, getBoardSession(artworkId, loaded.boardId), false);
           setSelected(fallback.boardId);
@@ -378,7 +379,7 @@ export function usePinBoardController({
 
   const restoreBoard = useCallback(async (boardId: number) => {
     try {
-      await pinBoardApi.restorePinBoard(boardId);
+      await pinBoardApi.restorePinBoard(artworkId, boardId);
       // 恢复同样会换 revision（并重排 sort_order）：账本里的旧值作废，下次装载以查询
       // 结果为准。
       forgetBoardRevision(boardId);
@@ -386,11 +387,11 @@ export function usePinBoardController({
     } catch (error) {
       setStatus(errorMessage(error));
     }
-  }, [refreshBoards]);
+  }, [artworkId, refreshBoards]);
 
   const permanentlyDeleteBoard = useCallback(async (boardId: number) => {
     try {
-      const report = await pinBoardApi.deletePinBoardPermanently(boardId);
+      const report = await pinBoardApi.deletePinBoardPermanently(artworkId, boardId);
       await refreshBoards();
       if (artworkIdRef.current !== artworkId) return;
       if (report.pendingCount > 0) {
@@ -403,7 +404,7 @@ export function usePinBoardController({
 
   const emptyTrash = useCallback(async () => {
     try {
-      const report = await pinBoardApi.emptyPinBoardTrash();
+      const report = await pinBoardApi.emptyPinBoardTrash(artworkId);
       await refreshBoards();
       if (artworkIdRef.current !== artworkId) return;
       if (report.pendingCount > 0) {
@@ -449,7 +450,7 @@ export function usePinBoardController({
     const imageId = current?.copyImageToClipboardId() ?? null;
     if (!current || selected === null || imageId === null) return;
     try {
-      const response = await pinBoardApi.readPinBoardImagePng(selected, imageId);
+      const response = await pinBoardApi.readPinBoardImagePng(artworkId, selected, imageId);
       const bytes = response instanceof Uint8Array ? response : new Uint8Array(response);
       const buffer = bytes.slice().buffer as ArrayBuffer;
       await navigator.clipboard.write([
@@ -459,7 +460,7 @@ export function usePinBoardController({
     } catch (error) {
       setStatus(`无法复制图片到系统剪贴板：${errorMessage(error)}`);
     }
-  }, [selected]);
+  }, [artworkId, selected]);
 
   /**
    * 画板内粘贴：三类条目走同一条命令、一次事务，混合选择不会只粘进来一半。
@@ -475,6 +476,7 @@ export function usePinBoardController({
     void transfers.replaceAfterImageMutation(selected, (current, revision) => {
       const [centerX, centerY] = current.placementPoint;
       return pinBoardApi.pastePinBoardItems(
+        artworkId,
         selected,
         clipboardRef.current,
         centerX,
@@ -482,7 +484,7 @@ export function usePinBoardController({
         revision,
       );
     }, (count) => `已粘贴 ${count} 个条目`);
-  }, [selected, transfers.isTransferBusy, transfers.replaceAfterImageMutation]);
+  }, [artworkId, selected, transfers.isTransferBusy, transfers.replaceAfterImageMutation]);
 
   const setTool = useCallback((tool: PinBoardTool) => {
     const current = rendererRef.current;

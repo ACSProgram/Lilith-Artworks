@@ -12,7 +12,14 @@ pub(crate) async fn run_branch_backup(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::backup::commit(context, &request.branch_id, &request.note, "manual", true)
+            usecases::backup::commit(
+                context,
+                &request.artwork_id,
+                &request.branch_id,
+                &request.note,
+                "manual",
+                true,
+            )
         })
         .await
         .map_err(String::from)
@@ -20,6 +27,7 @@ pub(crate) async fn run_branch_backup(
 
 #[tauri::command]
 pub(crate) async fn restore_history_node(
+    artwork_id: String,
     history_id: String,
     output_path: String,
     coordinator: State<'_, OperationCoordinator>,
@@ -27,7 +35,7 @@ pub(crate) async fn restore_history_node(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::backup::restore(context, &history_id, &output_path)
+            usecases::backup::restore(context, &artwork_id, &history_id, &output_path)
         })
         .await
         .map_err(String::from)
@@ -35,13 +43,14 @@ pub(crate) async fn restore_history_node(
 
 #[tauri::command]
 pub(crate) async fn compact_history_node(
+    artwork_id: String,
     history_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<(), String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::backup::compact(context, &history_id)
+            usecases::backup::compact(context, &artwork_id, &history_id)
         })
         .await
         .map_err(String::from)
@@ -49,6 +58,7 @@ pub(crate) async fn compact_history_node(
 
 #[tauri::command]
 pub(crate) async fn delete_history_subtree(
+    artwork_id: String,
     history_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
@@ -56,7 +66,7 @@ pub(crate) async fn delete_history_subtree(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::backup::delete_subtree(context, &history_id, &branch_id)
+            usecases::backup::delete_subtree(context, &artwork_id, &history_id, &branch_id)
         })
         .await
         .map_err(String::from)
@@ -64,6 +74,7 @@ pub(crate) async fn delete_history_subtree(
 
 #[tauri::command]
 pub(crate) async fn set_history_checkpoint(
+    artwork_id: String,
     history_id: String,
     enabled: bool,
     coordinator: State<'_, OperationCoordinator>,
@@ -71,7 +82,7 @@ pub(crate) async fn set_history_checkpoint(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::backup::set_checkpoint(context, &history_id, enabled)
+            usecases::backup::set_checkpoint(context, &artwork_id, &history_id, enabled)
         })
         .await
         .map_err(String::from)
@@ -79,13 +90,14 @@ pub(crate) async fn set_history_checkpoint(
 
 #[tauri::command]
 pub(crate) async fn reverify_branch_history(
+    artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<crate::history::ArtworkHistory, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Backup, move |context| {
-            usecases::history::reverify_branch(context, &branch_id)
+            usecases::history::reverify_branch(context, &artwork_id, &branch_id)
         })
         .await
         .map_err(String::from)

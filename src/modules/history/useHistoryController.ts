@@ -189,7 +189,7 @@ export function useHistoryController({
   /** 详情面板的格式版本按选中节点读取；文件不可读时返回 null，不进入全局错误提示。 */
   const readNodeFormat = useCallback(async (historyId: string): Promise<string | null> => {
     try {
-      return await historyApi.nodeFormat(historyId);
+      return await historyApi.nodeFormat(artworkIdRef.current, historyId);
     } catch {
       return null;
     }
@@ -201,7 +201,7 @@ export function useHistoryController({
    */
   const readNodeThumbnail = useCallback(async (historyId: string): Promise<NodePreview> => {
     try {
-      return await historyApi.nodeThumbnail(historyId);
+      return await historyApi.nodeThumbnail(artworkIdRef.current, historyId);
     } catch {
       return { dataUrl: null, supported: true };
     }
@@ -341,21 +341,21 @@ export function useHistoryController({
   const refreshNodeThumbnail = useCallback(async (historyId: string): Promise<string | null> => {
     let value: string | null = null;
     const succeeded = await runOperation("thumbnail", "正在重新提取缩略图", async () => {
-      value = await historyApi.refreshNodeThumbnail(historyId);
+      value = await historyApi.refreshNodeThumbnail(artworkIdRef.current, historyId);
     });
     return succeeded ? value : null;
   }, [runOperation]);
 
-  const saveBranch = useCallback(async (request: UpdateBranchBackupRequest) => {
+  const saveBranch = useCallback(async (request: Omit<UpdateBranchBackupRequest, "artworkId">) => {
     invalidateReads();
     onErrorRef.current(null);
     try {
-      replaceHistory(await historyApi.updateBranch(request));
+      replaceHistory(await historyApi.updateBranch({ ...request, artworkId }));
     } catch (error) {
       reportError(error);
       throw error;
     }
-  }, [invalidateReads, replaceHistory, reportError]);
+  }, [artworkId, invalidateReads, replaceHistory, reportError]);
 
   const clearCommitError = useCallback(() => setCommitError(null), []);
 
@@ -364,7 +364,7 @@ export function useHistoryController({
     setCommitError(null);
     let result: BackupCommitResult | null = null;
     const succeeded = await runOperation("commit", "正在提交工作文件", async () => {
-      result = await historyApi.commit(branchId, note);
+      result = await historyApi.commit(artworkId, branchId, note);
       try {
         await reload();
       } catch (error) {
@@ -373,12 +373,12 @@ export function useHistoryController({
       }
     }, (error) => setCommitError(errorMessage(error)));
     return succeeded ? result : null;
-  }, [reload, runOperation]);
+  }, [artworkId, reload, runOperation]);
 
   const restoreNode = useCallback((historyId: string, outputPath: string) =>
     runOperation("restore", "正在准备恢复历史节点", async () => {
-      await historyApi.restore(historyId, outputPath);
-    }), [runOperation]);
+      await historyApi.restore(artworkId, historyId, outputPath);
+    }), [artworkId, runOperation]);
 
   /**
    * 精简在取消后停下：先刷新历史，让已删除的节点立刻从列表消失，再以「永不返回」的
@@ -401,7 +401,7 @@ export function useHistoryController({
         if (cancelRequested.current) await stopCompact(remaining);
         setLocalOperation({ operation: "compact", label: `正在精简节点 ${index + 1}/${nodes.length}` });
         try {
-          await historyApi.compact(node.id);
+          await historyApi.compact(artworkId, node.id);
         } catch (error) {
           // 取消不比对错误文案——原生侧有多份取消文案，判定一律以取消闸门自身为准
           // （`src-tauri/src/headless.rs` 的闸门说明）；前端同理，只看用户是否请求过
@@ -412,18 +412,18 @@ export function useHistoryController({
         }
       }
       await reload();
-    }), [reload, runOperation, stopCompact]);
+    }), [artworkId, reload, runOperation, stopCompact]);
 
   const reverifyBranch = useCallback((branchId: string) =>
     runOperation("verify", "正在重新校验分支历史", async () => {
       // 前台立即执行：逐节点物化并验哈希，同时写回节点级校验状态。
-      replaceHistory(await historyApi.reverifyBranch(branchId));
-    }), [replaceHistory, runOperation]);
+      replaceHistory(await historyApi.reverifyBranch(artworkId, branchId));
+    }), [artworkId, replaceHistory, runOperation]);
 
   const deleteBranch = useCallback((branchId: string) =>
     runOperation("delete-branch", "正在删除分支", async () => {
-      replaceHistory(await historyApi.deleteBranch(branchId));
-    }), [replaceHistory, runOperation]);
+      replaceHistory(await historyApi.deleteBranch(artworkId, branchId));
+    }), [artworkId, replaceHistory, runOperation]);
 
   const resetArtworkHistory = useCallback(() =>
     runOperation("reset-artwork", "正在重置作品历史", async () => {
@@ -432,25 +432,25 @@ export function useHistoryController({
 
   const deleteSubtree = useCallback((historyId: string, branchId: string) =>
     runOperation("delete", "正在删除节点与后续历史", async () => {
-      await historyApi.deleteSubtree(historyId, branchId);
+      await historyApi.deleteSubtree(artworkId, historyId, branchId);
       await reload();
-    }), [reload, runOperation]);
+    }), [artworkId, reload, runOperation]);
 
   const setCheckpoint = useCallback((historyId: string, enabled: boolean) =>
     runOperation("checkpoint", enabled ? "正在生成检查点" : "正在恢复增量存储", async () => {
-      await historyApi.checkpoint(historyId, enabled);
+      await historyApi.checkpoint(artworkId, historyId, enabled);
       await reload();
-    }), [reload, runOperation]);
+    }), [artworkId, reload, runOperation]);
 
   const forkBranch = useCallback((request: ForkBranchRequest) =>
     runOperation("fork", "正在创建分支", async () => {
       replaceHistory(await historyApi.fork(request));
     }), [replaceHistory, runOperation]);
 
-  const renameNode = useCallback((request: RenameHistoryNodeRequest) =>
+  const renameNode = useCallback((request: Omit<RenameHistoryNodeRequest, "artworkId">) =>
     runOperation("rename", "正在保存节点名称", async () => {
-      replaceHistory(await historyApi.renameNode(request));
-    }), [replaceHistory, runOperation]);
+      replaceHistory(await historyApi.renameNode({ ...request, artworkId }));
+    }), [artworkId, replaceHistory, runOperation]);
 
   const cancelOperation = useCallback(async () => {
     // 批级取消：置位后逐节点循环不会再启动下一个节点。原生命令的取消检查点只覆盖

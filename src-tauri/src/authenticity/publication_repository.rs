@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, OptionalExtension, Row};
 
-use crate::{cleanup, platform::path::display_path, storage};
+use crate::{
+    cleanup,
+    platform::path::display_path,
+    storage::{self, ArtworkHandle},
+};
 
 use super::model::FinalArtifact;
 
@@ -67,8 +71,12 @@ pub(crate) struct NewFinalArtifact<'a> {
     pub(crate) created_ms: i64,
 }
 
-pub(crate) fn branch_head(root: &Path, branch_id: &str) -> Result<(String, String), String> {
-    let value: Option<(String, Option<String>)> = storage::open(root)?
+pub(crate) fn branch_head(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<(String, String), String> {
+    let value: Option<(String, Option<String>)> = handle
+        .open_data()?
         .query_row(
             "SELECT artwork_id, head_history_id FROM branches WHERE id = ?1",
             [branch_id],
@@ -84,11 +92,11 @@ pub(crate) fn branch_head(root: &Path, branch_id: &str) -> Result<(String, Strin
 }
 
 pub(crate) fn insert_final_artifact(
-    root: &Path,
+    handle: &ArtworkHandle,
     artifact: &NewFinalArtifact<'_>,
     cleanup_id: &str,
 ) -> Result<(), String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let current_head: Option<String> = transaction
         .query_row(
@@ -127,17 +135,19 @@ pub(crate) fn insert_final_artifact(
 }
 
 pub(crate) fn publication_target(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<BranchPublicationTarget, String> {
-    let mut target = storage::open(root)?
+    let root = handle.repository_root();
+    let mut target = handle
+        .open_data()?
         .query_row(
             "SELECT f.history_id, f.id, f.source_path, f.source_sha256
              FROM branches b
              JOIN library_nodes artwork ON artwork.id = b.artwork_id
              JOIN final_artifacts f ON f.branch_id = b.id
-             WHERE b.id = ?1 AND artwork.trashed_ms IS NULL",
-            [branch_id],
+             WHERE b.id = ?1 AND b.artwork_id = ?2 AND artwork.trashed_ms IS NULL",
+            params![branch_id, handle.artwork_id()],
             |row| {
                 Ok(BranchPublicationTarget {
                     history_id: row.get(0)?,
@@ -159,8 +169,13 @@ pub(crate) fn publication_target(
     Ok(target)
 }
 
-pub(crate) fn find_artifact(root: &Path, branch_id: &str) -> Result<Option<FinalArtifact>, String> {
-    let mut artifact = storage::open(root)?
+pub(crate) fn find_artifact(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<Option<FinalArtifact>, String> {
+    let root = handle.repository_root();
+    let mut artifact = handle
+        .open_data()?
         .query_row(
             "SELECT id, branch_id, history_id, source_path, source_sha256, media_type, byte_size, created_ms
              FROM final_artifacts WHERE branch_id = ?1",
@@ -184,8 +199,12 @@ pub(crate) fn find_artifact(root: &Path, branch_id: &str) -> Result<Option<Final
 ///
 /// 摘要就在事务内读取：取消发布本身已持独占运行锁，期间没有别的写者，成品与副本各读
 /// 一次不会额外争锁；这样「登记清理意图」与「删除发布态数据」仍留在同一个事务里。
-pub(crate) fn remove_artifact(root: &Path, branch_id: &str) -> Result<RemovedPublication, String> {
-    let mut connection = storage::open(root)?;
+pub(crate) fn remove_artifact(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<RemovedPublication, String> {
+    let root = handle.repository_root();
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artifact: Option<(String, String)> = transaction
         .query_row(
@@ -289,7 +308,7 @@ mod tests {
     /// 写入一条已发布分支的成品行与配置行；`record` 给定时再写一条认证记录
     /// （仓库副本相对路径、副本摘要）。
     fn seed_publication(root: &Path, artifact_sha: &str, record: Option<(&str, &str)>) {
-        let connection = storage::open(root).unwrap();
+        let connection = storage::open_repository(root).unwrap();
         connection
             .execute(
                 "INSERT INTO final_artifacts
@@ -329,7 +348,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         initialize_publication(&root);
-        let mut connection = storage::open(&root).unwrap();
+        let mut connection = storage::open_repository(&root).unwrap();
         let transaction = connection.transaction().unwrap();
         let cleanup_id = cleanup::enqueue_repository_file_with_hash(
             &transaction,
@@ -339,10 +358,11 @@ mod tests {
         )
         .unwrap();
         transaction.commit().unwrap();
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
-        insert_final_artifact(&root, &artifact("artworks/artifact.jpg"), &cleanup_id).unwrap();
+        insert_final_artifact(&handle, &artifact("artworks/artifact.jpg"), &cleanup_id).unwrap();
 
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         let values: (i64, i64) = connection
             .query_row(
                 "SELECT
@@ -361,14 +381,15 @@ mod tests {
         let root = directory.path().join("repository");
         initialize_publication(&root);
 
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
         let error = insert_final_artifact(
-            &root,
+            &handle,
             &artifact("artworks/artifact.jpg"),
             "missing-cleanup-intent",
         )
         .unwrap_err();
 
-        let count: i64 = storage::open(&root)
+        let count: i64 = storage::open_repository(&root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM final_artifacts", [], |row| row.get(0))
             .unwrap();
@@ -388,10 +409,11 @@ mod tests {
             &artifact_sha,
             Some(("artworks/certified.jpg", &record_sha)),
         );
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
-        let removed = remove_artifact(&root, "branch").unwrap();
+        let removed = remove_artifact(&handle, "branch").unwrap();
 
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         let counts: (i64, i64, i64) = connection
             .query_row(
                 "SELECT
@@ -445,8 +467,9 @@ mod tests {
         let record_path = storage::resolve_path(&root, "artworks/certified.jpg").unwrap();
         fs::write(&artifact_path, b"replaced artifact").unwrap();
         fs::remove_file(&record_path).unwrap();
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
-        let removed = remove_artifact(&root, "branch").unwrap();
+        let removed = remove_artifact(&handle, "branch").unwrap();
 
         assert!(removed.cleanup_ids.is_empty());
         assert_eq!(
@@ -459,7 +482,7 @@ mod tests {
         // 被替换的文件留在仓库里，消失的文件不会被登记成一条永远失败的清理项。
         assert!(artifact_path.exists());
         // 取消发布本身仍然成功：没有待清理项，发布态数据也全部解除。
-        let values: (i64, i64, i64) = storage::open(&root)
+        let values: (i64, i64, i64) = storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT

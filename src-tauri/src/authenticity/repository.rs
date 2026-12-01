@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
-use crate::{cleanup, storage};
+use crate::{
+    cleanup,
+    storage::{self, ArtworkHandle},
+};
 
 use super::model::{BranchPublication, CertificationConfig, CertificationRecord, NormalizedRegion};
 
@@ -23,13 +26,13 @@ pub(crate) struct NewCertificationRecord<'a> {
 }
 
 pub(crate) fn get_publication(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     models_ready: bool,
     model_info: (String, Option<String>, Option<String>),
 ) -> Result<BranchPublication, String> {
-    let connection = storage::open(root)?;
-    let artifact = super::publication_repository::find_artifact(root, branch_id)?;
+    let connection = handle.open_data()?;
+    let artifact = super::publication_repository::find_artifact(handle, branch_id)?;
     let config = load_config(&connection, branch_id)?;
     let records = records_for_branch(&connection, branch_id)?;
     Ok(BranchPublication {
@@ -118,11 +121,11 @@ fn default_config(connection: &Connection, branch_id: &str) -> Result<Certificat
 }
 
 pub(crate) fn insert_record(
-    root: &Path,
+    handle: &ArtworkHandle,
     record: &NewCertificationRecord<'_>,
     cleanup_ids: &[String],
 ) -> Result<CertificationRecord, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     save_config(&transaction, record.config, record.created_ms)?;
     transaction
@@ -226,7 +229,7 @@ pub(crate) fn records_by_identifier(
     identifier: &str,
 ) -> Result<Vec<CertificationRecord>, String> {
     query_records(
-        &storage::open(root)?,
+        &storage::open_repository(root)?,
         "WHERE record.id = ?1 OR record.watermark_id = ?1 ORDER BY record.created_ms DESC",
         identifier,
     )
@@ -235,7 +238,7 @@ pub(crate) fn records_by_identifier(
 pub(crate) fn search_records(root: &Path, query: &str) -> Result<Vec<CertificationRecord>, String> {
     let pattern = format!("%{}%", query.trim());
     query_records(
-        &storage::open(root)?,
+        &storage::open_repository(root)?,
         "WHERE record.id LIKE ?1 OR record.watermark_id LIKE ?1 OR record.title LIKE ?1
            OR record.creator LIKE ?1 OR record.output_path LIKE ?1
          ORDER BY record.created_ms DESC LIMIT 100",
@@ -244,11 +247,12 @@ pub(crate) fn search_records(root: &Path, query: &str) -> Result<Vec<Certificati
 }
 
 pub(crate) fn certification_storage_path(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
     record_id: &str,
 ) -> Result<PathBuf, String> {
-    let artwork_id: String = storage::open(root)?
+    let artwork_id: String = handle
+        .open_data()?
         .query_row(
             "SELECT artwork_id FROM branches WHERE id = ?1",
             [branch_id],
@@ -258,15 +262,19 @@ pub(crate) fn certification_storage_path(
         .map_err(storage::database_error)?
         .ok_or("找不到发布记录所属分支")?;
     Ok(super::publication_repository::certification_copy_path(
-        root,
+        handle.repository_root(),
         &artwork_id,
         branch_id,
         record_id,
     ))
 }
 
-pub(crate) fn record_source_path(root: &Path, record_id: &str) -> Result<PathBuf, String> {
-    let stored: Option<(String, String)> = storage::open(root)?
+pub(crate) fn record_source_path(
+    handle: &ArtworkHandle,
+    record_id: &str,
+) -> Result<PathBuf, String> {
+    let stored: Option<(String, String)> = handle
+        .open_data()?
         .query_row(
             "SELECT stored_path, output_sha256 FROM certification_records WHERE id = ?1",
             [record_id],
@@ -275,13 +283,14 @@ pub(crate) fn record_source_path(root: &Path, record_id: &str) -> Result<PathBuf
         .optional()
         .map_err(storage::database_error)?;
     let (stored_path, output_sha256) = stored.ok_or("找不到发布记录")?;
-    let path = storage::resolve_path(root, &stored_path)?;
+    let path = storage::resolve_path(handle.repository_root(), &stored_path)?;
     storage::verify_file_sha256(&path, &output_sha256, "认证仓库副本")?;
     Ok(path)
 }
 
-pub(crate) fn record_branch(root: &Path, record_id: &str) -> Result<String, String> {
-    storage::open(root)?
+pub(crate) fn record_branch(handle: &ArtworkHandle, record_id: &str) -> Result<String, String> {
+    handle
+        .open_data()?
         .query_row(
             "SELECT branch_id FROM certification_records WHERE id = ?1",
             [record_id],
@@ -294,8 +303,11 @@ pub(crate) fn record_branch(root: &Path, record_id: &str) -> Result<String, Stri
 
 /// 删除单条发布记录：事务内为仓库内认证 JPG 副本登记带哈希的清理意图，
 /// 再删除记录行；提交后由调用方执行清理，失败项留在队列中可重试。
-pub(crate) fn remove_record(root: &Path, record_id: &str) -> Result<Vec<String>, String> {
-    let mut connection = storage::open(root)?;
+pub(crate) fn remove_record(
+    handle: &ArtworkHandle,
+    record_id: &str,
+) -> Result<Vec<String>, String> {
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let stored: Option<(String, String)> = transaction
         .query_row(
@@ -435,8 +447,9 @@ mod tests {
         let absolute = storage::resolve_path(&root, stored_path).unwrap();
         fs::create_dir_all(absolute.parent().unwrap()).unwrap();
         fs::write(&absolute, b"replacement").unwrap();
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
-        let error = record_source_path(&root, "record").unwrap_err();
+        let error = record_source_path(&handle, "record").unwrap_err();
 
         assert!(error.contains("已损坏或被替换"), "{error}");
     }
@@ -451,18 +464,19 @@ mod tests {
         let absolute = storage::resolve_path(&root, stored_path).unwrap();
         fs::create_dir_all(absolute.parent().unwrap()).unwrap();
         fs::write(&absolute, b"original").unwrap();
+        let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
-        assert_eq!(record_branch(&root, "record").unwrap(), "branch");
+        assert_eq!(record_branch(&handle, "record").unwrap(), "branch");
         assert_eq!(
-            record_branch(&root, "missing").unwrap_err(),
+            record_branch(&handle, "missing").unwrap_err(),
             "找不到发布记录"
         );
 
-        let cleanup_ids = remove_record(&root, "record").unwrap();
+        let cleanup_ids = remove_record(&handle, "record").unwrap();
         assert_eq!(cleanup_ids.len(), 1);
 
         // 提交后记录行已删除，带哈希的清理意图仍留在队列中等待执行。
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         let remaining: i64 = connection
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM certification_records)
@@ -472,14 +486,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 1);
-        assert!(remove_record(&root, "record").is_err());
+        assert!(remove_record(&handle, "record").is_err());
         assert!(absolute.exists());
 
         // 执行清理：副本哈希匹配，文件与队列项一并移除。
         let report = cleanup::run(&root, &cleanup_ids).unwrap();
         assert!(report.failures.is_empty());
         assert!(!absolute.exists());
-        let pending: i64 = storage::open(&root)
+        let pending: i64 = storage::open_repository(&root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
                 row.get(0)

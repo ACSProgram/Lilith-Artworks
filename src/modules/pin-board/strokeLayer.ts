@@ -120,13 +120,14 @@ export class StrokeLayer {
    * 不会为了几 KB 几何数据多等一次往返。
    */
   async load(
+    artworkId: string,
     boardId: number,
     isCurrent: () => boolean,
     onError: (message: string) => void,
   ): Promise<boolean> {
     const token = ++this.loadToken;
     try {
-      const response = await pinBoardApi.readPinBoardStrokes(boardId);
+      const response = await pinBoardApi.readPinBoardStrokes(artworkId, boardId);
       const bytes = response instanceof Uint8Array ? response : new Uint8Array(response as ArrayBuffer);
       const strokes = parseStrokeBatch(bytes);
       if (!isCurrent() || token !== this.loadToken) return false;

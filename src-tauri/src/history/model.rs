@@ -188,6 +188,7 @@ pub(crate) struct ForkBranchRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateBranchBackupRequest {
+    pub(crate) artwork_id: String,
     pub(crate) branch_id: String,
     pub(crate) title: String,
     pub(crate) expected_backup_enabled: bool,
@@ -200,12 +201,15 @@ pub(crate) struct UpdateBranchBackupRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RenameHistoryNodeRequest {
+    pub(crate) artwork_id: String,
     pub(crate) history_id: String,
     pub(crate) title: String,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct BranchRecord {
+    /// 拆库后按作品定位分支库的唯一依据；批 2 的调用点已先由句柄确定作品。
+    #[allow(dead_code)]
     pub(crate) artwork_id: String,
     pub(crate) source_path: String,
     pub(crate) head_history_id: Option<String>,
@@ -214,6 +218,8 @@ pub(crate) struct BranchRecord {
 #[derive(Debug, Clone)]
 pub(crate) struct HistoryRecord {
     pub(crate) id: String,
+    /// 拆库后按作品定位节点库的唯一依据。
+    #[allow(dead_code)]
     pub(crate) artwork_id: String,
     pub(crate) parent_id: Option<String>,
     pub(crate) sha256: String,
@@ -249,6 +255,7 @@ pub(crate) struct ScheduledBranch {
 /// 最高的节点。
 #[derive(Debug, Clone)]
 pub(crate) struct VerifyNodeTarget {
+    pub(crate) artwork_id: String,
     pub(crate) history_id: String,
 }
 

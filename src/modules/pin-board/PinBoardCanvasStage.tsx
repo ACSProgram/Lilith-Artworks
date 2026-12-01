@@ -268,6 +268,7 @@ function GpuCanvas({
         },
         (request) => onContextMenuRef.current(request),
         (request) => onStrokeCommitRef.current(request),
+        artworkIdRef.current,
         cacheBudgetsRef.current,
       )
         .then((created) => {
@@ -311,6 +312,11 @@ function GpuCanvas({
       }, 0);
     };
   }, []);
+
+  // 作品切换：渲染器常驻（不随作品重建），保存/最终化/读纹理都要用当前作品 ID。
+  useEffect(() => {
+    rendererRef.current?.setArtworkId(artworkId);
+  }, [artworkId, readyVersion]);
 
   // 画板装载：view 变化或渲染器就绪时装载（按 boardId 幂等）。装载是同步的——旧画板的
   // 未保存改动交给后台结算队列，画布不会因为仓库写锁被占而停在上一块画板。

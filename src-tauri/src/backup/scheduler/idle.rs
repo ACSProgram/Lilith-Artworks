@@ -3,6 +3,7 @@
 //! 调度主循环只负责选择第二优先级并处理批次结果；本模块不发送完成事件。
 
 use std::{
+    collections::{hash_map::Entry, HashMap},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -178,7 +179,9 @@ fn run_verify_batch_locked(
     let mut verified = 0_u64;
     let mut failed = 0_u64;
     let mut blocked = 0_u64;
-    let mut writer = history::VerificationWriter::open(root)?;
+    // 结论写入器按作品复用：拆库后一批可能横跨多个作品库，各库各自缓存、各自成批
+    // 提交，同库节点仍走 `VerificationWriter` 的批量阈值而不是一节点一事务。
+    let mut writers: HashMap<String, history::VerificationWriter> = HashMap::new();
     state.report_progress("verify", "正在校验历史节点", 0, total);
     log::info!("idle integrity batch started: nodes={total}");
     for target in &targets {
@@ -193,7 +196,23 @@ fn run_verify_batch_locked(
             let state = state.clone();
             move || state.should_yield_background() || state.cancelled()
         });
-        match verify_history_node(root, &target.history_id, &cancel) {
+        // 校验结论写回该节点所属作品的库；目标已显式带作品 ID，不必反查。作品 ID
+        // 只影响这一个节点：它坏掉时跳过并记日志，不让整批（以及后续每一轮）退回重试。
+        let handle = match storage::ArtworkHandle::new(root, &target.artwork_id) {
+            Ok(handle) => handle,
+            Err(error) => {
+                log::warn!(
+                    "idle integrity check skipped: history_id={}, artwork_id={}, reason={error}",
+                    target.history_id,
+                    target.artwork_id
+                );
+                blocked += 1;
+                checked += 1;
+                state.report_progress("verify", "正在校验历史节点", checked, total);
+                continue;
+            }
+        };
+        match verify_history_node(&handle, &target.history_id, &cancel) {
             Ok(()) => {
                 if state.should_yield_background() || state.cancelled() {
                     log::debug!(
@@ -203,7 +222,8 @@ fn run_verify_batch_locked(
                     break;
                 }
                 let verified_ms = storage::now_ms()?;
-                writer.record_verified(&target.history_id, verified_ms)?;
+                writer_for(&mut writers, &handle)?
+                    .record_verified(&target.history_id, verified_ms)?;
                 verified += 1;
             }
             Err(failure) => {
@@ -217,7 +237,7 @@ fn run_verify_batch_locked(
                 // 真正坏掉的可能是更深的节点：只有它算「校验失败」，被它挡住的
                 // 那些节点写入「无法检查」，不再重复记成同一个故障。
                 let message = failure.message_for(&target.history_id);
-                writer.record_error(&target.history_id, &message)?;
+                writer_for(&mut writers, &handle)?.record_error(&target.history_id, &message)?;
                 if failure.blames(&target.history_id) {
                     failed += 1;
                     log::warn!(
@@ -240,14 +260,27 @@ fn run_verify_batch_locked(
             break;
         }
     }
-    // 正常结束（含被前台抢占而提前停止）提交已完成的节点；本批最多 8 个，
-    // 未走满批量阈值时由这里统一落库。
-    writer.finish()?;
+    // 正常结束与被前台抢占都提交已完成节点：本批最多 8 个，未走满批量阈值的部分
+    // 由这里统一落库。
+    for (_, writer) in writers {
+        writer.finish()?;
+    }
     log::info!(
         "idle integrity batch finished: checked={checked}, verified={verified}, failed={failed}, blocked={blocked}, elapsed_ms={}",
         started.elapsed().as_millis()
     );
     Ok(())
+}
+
+/// 取该作品的结论写入器：同一作品一批只开一次连接，失败结论与成功结论共用。
+fn writer_for<'a>(
+    writers: &'a mut HashMap<String, history::VerificationWriter>,
+    handle: &storage::ArtworkHandle,
+) -> Result<&'a mut history::VerificationWriter, String> {
+    match writers.entry(handle.artwork_id().to_owned()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => Ok(entry.insert(history::VerificationWriter::open(handle)?)),
+    }
 }
 
 /// 批次开始与每个节点边界共用的门控复查：设置仍开启、窗口仍空闲、没有前台

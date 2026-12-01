@@ -13,7 +13,31 @@ pub(crate) mod pin_board;
 pub(crate) mod settings;
 pub(crate) mod storage;
 
-use crate::app::command_runtime::{CommandContext, CommandError};
+use crate::app::command_runtime::{CommandContext, CommandError, RepositorySession};
+
+/// 从会话根目录与作品 ID 解析作品库句柄。
+///
+/// 作品级 use-case 一律先经这里取得句柄，再把句柄交给领域仓储；命令边界已经要求
+/// 显式传入作品 ID，因此这里只做身份格式校验，不扫描作品目录去猜作品。
+pub(crate) fn artwork_handle(
+    session: &RepositorySession<'_>,
+    artwork_id: &str,
+) -> Result<crate::storage::ArtworkHandle, CommandError> {
+    crate::storage::ArtworkHandle::new(session.root(), artwork_id).map_err(CommandError::from)
+}
+
+/// 作品级连接：经句柄打开该作品的数据连接。
+///
+/// 拆库前作品数据仍在根库，因此与 [`artwork_handle`] 指向同一文件；拆库后自然
+/// 落到作品库，调用方不需要再改。
+pub(crate) fn artwork_connection(
+    session: &RepositorySession<'_>,
+    artwork_id: &str,
+) -> Result<rusqlite::Connection, CommandError> {
+    artwork_handle(session, artwork_id)?
+        .open_data()
+        .map_err(CommandError::from)
+}
 
 /// 重放清理队列后广播待清理数量。Library、Pin-board 与 Cleanup 三个入口共用同一
 /// 口径：计数失败只让事件缺少数量，不改变命令结果。

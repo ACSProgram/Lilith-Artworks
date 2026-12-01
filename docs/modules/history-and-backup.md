@@ -33,6 +33,13 @@
 
 `backup` 通过 `history` 切换分支 head，不直接操作作品树；`history` 不读取 ChunkFile；C2PA 与 TrustMark 实现彼此独立，只由认证流水线编排。
 
+作品级仓储入口按「是否需要产物路径」分成两种形状。历史、认证与素材板的作品级仓储直接收
+`&storage::ArtworkHandle`（仓库根 + 作品 ID）；`backup` 的作品级函数仍收 `root: &Path` 加
+`artwork_id`，并在函数内用两者解析句柄——它们同时要读写 `artworks/<id>/` 下的分块文件与作品库，
+产物路径比句柄更常用。跨作品查询（调度候选、整库扫描的作品枚举）一律以仓库根为入口。作品级
+Tauri 命令（节点格式/缩略图、恢复、精简、检查点、重新校验）与请求 DTO 显式携带 `artworkId`，
+不再由节点或分支 ID 反查作品。批 2 的句柄在过渡期仍打开根库，拆库后自然落到作品库。
+
 ## ChunkFile
 
 `backup/chunk_file/` 完整迁移自 LilithClient `backup_agent/chunk_file.rs`，按职责拆为：`mod.rs`（结果类型、错误分类、`FormatVersion`/`ChunkWriteOptions`/`ChunkingConfig`、`ChunkDigest`/`ChunkRecord`、`ChunkTask` 与格式常量）、`format.rs`（头与块记录的读写、长度与能力校验）、`store.rs`（虚拟偏移段与 reader 游标）、`chunking.rs`（CDC 与容器对齐分块）、`snapshot.rs`（快照写入/打开/物化）、`delta.rs`（反向增量、payload 落盘与链解析）、`tests.rs`。snapshot 使用内容定义分块，默认 min/avg/max 为 2 KiB / 16 KiB / 64 KiB，整文件与块摘要均为 SHA-256。delta 是从当前子 snapshot 还原父节点的反向增量，并使用 zstd level 6 包装。反向增量只在父节点没有永久 snapshot 时写入：父节点是检查点（或检查点已持有 snapshot）时提交不生成它，取消该检查点时才重建。
@@ -122,7 +129,7 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 - 当前 `SCHEMA_VERSION = 6`，新建仓库直接以 v6 落库。打开旧仓库时沿 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级。
 - **更新版本的仓库一律拒绝打开**：例如 0.2 线（支持到 v4）遇到 v5 或更高的仓库会直接返回“由更新版本的 Lilith Artworks 创建”并停止，不尝试读写或降级，避免旧程序按旧结构写入造成损坏；轻量版本检查同样要求精确匹配当前版本。
-- **0.4 计划（未实施）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。当前仍为 v6 单库；升级协议与批次见
+- **0.4 计划（进行中）**：目标 schema v7，把历史、认证与素材板表搬进每作品一库；v1–v6 迁移链保持冻结，只在暂存区把旧库迁到 v6 再拆库。批 2 已把作品级仓储入口切到 `ArtworkHandle` 并让作品级命令显式携带作品 ID；句柄在过渡期仍打开根库，当前仍为 v6 单库。升级协议与批次见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 - `v4 → v5` 是 0.3 的第一次表重建：画板改为 `pin_board_items` + `pin_board_bitmaps` / `pin_board_texts` 多态结构，旧 `pin_board_images` 与 `image_id` 历史原位迁移；`history_nodes` 追加 `thumbnail`、`thumbnail_version`、`verified_ms`、`verify_error`；删除 `branches` 上 0.2 遗留的 `verified_history_id` / `verified_ms` / `verify_error`；建立 snapshot/delta/认证路径索引与 `repository_backup_runs`。
 - `v5 → v6` 是第二次，一次完成两组互不相关的改动：素材板加入笔迹条目（重建 `pin_board_items` 放开 `kind IN (0,1,2)`、重建 `pin_board_history` 放开 `layer BETWEEN 0 AND 3`，新建 `pin_board_strokes`，见 `docs/modules/pin-board.md`）；`branches` 追加 `last_check_elapsed_ms` / `last_check_mode`（`quick` / `full` / `fallback`）/ `quick_hit_count` 三列，旧行不必回填（两列取 NULL、计数取默认 0）。四张画板表必须一起重建：它们的外键指向 `pin_board_items`，只重建父表会留下指向已删除表的悬空引用。素材板结构口径见 `docs/modules/pin-board.md` 的「存储布局」。
@@ -190,7 +197,7 @@ History 公开只读的 `next_backup_disable_notice_target` 查询，按分支�
 
 **三态与标记**：`verify_error` 一列承载三态，靠文案前缀分类（`history::classify_verify_failure`），不另建列。链上的受控文件打不开且 `ErrorKind::NotFound` 时写 `文件缺失：`（`VERIFY_MISSING_MARKER`）→ 文件丢失；其余读不出来、摘要不符的情形没有标记 → 文件损坏；目标被别人挡住时写 `无法检查：`（`VERIFY_UNVERIFIABLE_MARKER`）→ 没有结论，文案里点名挡住它的节点及其原因（不再叠加归类标记，避免一句话里出现两个前缀），用户据此知道先修哪一个。判定顺序必须是「无法检查」优先：被挡住的文案会引用原始原因，可能连 `os error 2` 一起带上，否则会被误判成「文件丢失」。旧记录（没有标记）按 `os error 2` 兜底，重查一次后即换用新文案。通过则写 `verified_ms` 并清空错误。
 
-**全库扫描按链走**：`scrub_history` 不再逐节点各自回到 snapshot，而是一次读出全部节点的链元数据（`history::verification_inventory`），从每个持有 snapshot 的节点出发沿父链往上走一趟，走过的节点顺带拿到结论。结论经 `history::VerificationWriter` 每 128 条批量提交一次；扫描取消时未提交的一批丢弃，已提交批次保留。一个节点的内容本来就是由「更新版本的快照 + 一路反向增量」还原出来的，所以这趟遍历与逐节点校验等价，但共享前缀只解析一次：分叉后的共同祖先在一条分支上走过之后，另一条分支到那里就停下，不必每个节点都从 snapshot 重新回溯。走到已有确定结论的节点、或走到自带 snapshot 的祖先（它有独立的物化起点）就停。单步失败时只有那一步的父节点被标成丢失/损坏，它更早的祖先先记「无法检查」；若某个祖先还能经另一条分支到达，那条链会把它校验通过并覆盖掉灰色。块表与载荷分开判断：块表/摘要对不上才终止回溯，单块载荷损坏只影响该节点自己——祖先可能根本不引用那个坏块。没有可达 snapshot 的孤立节点退回单节点内核，归因仍然准确。手动重查复用同一个遍历内核（`walk_verification_inventory`），只是元数据换成分支范围的 `history::branch_verification_inventory`：分支内每个 head、检查点与分支起点都是独立起点，走到下一个 snapshot 或根节点为止，因此一条长链也只需把共享前缀解析一次。
+**全库扫描按链走**：`scrub_history` 不再逐节点各自回到 snapshot，而是按作品逐个读出链元数据（`history::artwork_verification_inventory`，作品清单在拆库前取自根库），从每个持有 snapshot 的节点出发沿父链往上走一趟，走过的节点顺带拿到结论。结论经 `history::VerificationWriter` 每 128 条批量提交一次，每个作品一个写入器，作品扫完即提交；扫描取消时未提交的一批丢弃，已提交批次保留。一个节点的内容本来就是由「更新版本的快照 + 一路反向增量」还原出来的，所以这趟遍历与逐节点校验等价，但共享前缀只解析一次：分叉后的共同祖先在一条分支上走过之后，另一条分支到那里就停下，不必每个节点都从 snapshot 重新回溯。走到已有确定结论的节点、或走到自带 snapshot 的祖先（它有独立的物化起点）就停。单步失败时只有那一步的父节点被标成丢失/损坏，它更早的祖先先记「无法检查」；若某个祖先还能经另一条分支到达，那条链会把它校验通过并覆盖掉灰色。块表与载荷分开判断：块表/摘要对不上才终止回溯，单块载荷损坏只影响该节点自己——祖先可能根本不引用那个坏块。没有可达 snapshot 的孤立节点退回单节点内核，归因仍然准确。手动重查复用同一个遍历内核（`walk_verification_inventory`），只是元数据换成分支范围的 `history::branch_verification_inventory`：分支内每个 head、检查点与分支起点都是独立起点，走到下一个 snapshot 或根节点为止，因此一条长链也只需把共享前缀解析一次。
 
 **失效规则**：新提交的节点天然未验证；精简、检查点建立/取消与 snapshot 替换会改写链文件，在同一事务内按作品粗粒度清空 `verified_ms` 与 `verify_error`，受影响节点重新进入待查集合。粗清的代价只是部分节点被重查，正确性无损。
 
@@ -267,7 +274,7 @@ get_repository_storage_overview
 scan_repository_storage_disk
 ```
 
-应用工作流通过公开 `backup::ensure_checkpoint` 固化分支起点或发布节点，再调用 History/Authenticity 领域服务；history 不导入 backup、成品文件或认证 manifest。当前批次状态见 `docs/planning/current-handoff.md`。
+应用工作流通过公开 `backup::ensure_checkpoint` 固化分支起点或发布节点，再调用 History/Authenticity 领域服务；history 不导入 backup、成品文件或认证 manifest。除 `get_artwork_history` 与 `reset_artwork_history` 本就只收作品 ID 外，其余作品级命令都同时携带 `artworkId` 与节点/分支 ID；跨作品的 `scrub_repository_integrity`、`create_repository_backup` 与清理/空间命令保持只收仓库作用域。当前批次状态见 `docs/planning/current-handoff.md`。
 
 ## 可靠性不变量与覆盖
 

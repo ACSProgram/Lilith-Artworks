@@ -723,10 +723,12 @@ mod tests {
         crate::library::initialize(&root).unwrap();
 
         let created = create_artwork(&root, None, "Artwork", "Main", Path::new(""), false).unwrap();
-        let branch = crate::history::list(&root, &created.artwork_id)
-            .unwrap()
-            .branches
-            .remove(0);
+        let branch = crate::history::list(
+            &crate::storage::ArtworkHandle::new(&root, &created.artwork_id).unwrap(),
+        )
+        .unwrap()
+        .branches
+        .remove(0);
         assert_eq!(branch.source_path, "");
 
         // 空工作文件分支不进入自动备份调度，且同一仓库可创建多个无源 Artwork。

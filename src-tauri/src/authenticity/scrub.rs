@@ -20,7 +20,7 @@ pub(crate) fn scrub_controlled_files(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(u64, u64), String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let artifacts = {
         let mut statement = connection
             .prepare("SELECT source_path, source_sha256 FROM final_artifacts ORDER BY id")
@@ -141,7 +141,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"original").unwrap();
         let sha256 = hex::encode_upper(Sha256::digest(b"original"));
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         connection
             .execute(
                 "INSERT INTO history_nodes
@@ -206,7 +206,7 @@ mod tests {
         fs::create_dir_all(artifact.parent().unwrap()).unwrap();
         fs::write(&artifact, b"artifact").unwrap();
         let artifact_sha = hex::encode_upper(Sha256::digest(b"artifact"));
-        let connection = storage::open(&root).unwrap();
+        let connection = storage::open_repository(&root).unwrap();
         connection
             .execute(
                 "UPDATE final_artifacts SET source_sha256 = ?1, byte_size = 8",

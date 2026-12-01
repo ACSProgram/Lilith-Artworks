@@ -69,7 +69,7 @@ describe("usePendingSettle", () => {
     const { result } = renderHook(() => usePendingSettle(DELAY_MS));
 
     act(() => {
-      stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+      stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     });
     // 写回在延迟窗口内完成：提示从未出现，完成后的空队列也不出现。
     await act(async () => {
@@ -93,7 +93,7 @@ describe("usePendingSettle", () => {
     const { result } = renderHook(() => usePendingSettle(DELAY_MS));
 
     act(() => {
-      stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+      stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     });
     // 延迟窗口内（含边界前一毫秒）保持安静。
     await act(async () => {
@@ -120,7 +120,7 @@ describe("usePendingSettle", () => {
     const { result } = renderHook(() => usePendingSettle(DELAY_MS));
 
     act(() => {
-      stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+      stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -143,7 +143,7 @@ describe("usePendingSettle", () => {
     const { result } = renderHook(() => usePendingSettle(DELAY_MS));
 
     act(() => {
-      stageBoardSettle({ boardId: 4, revision: "r1", items: [item(1)] });
+      stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);

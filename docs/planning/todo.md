@@ -14,6 +14,10 @@
 （批 7–9）；正文见
 `0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
+- 当前批次：批 3（拆库迁移：只读探测、v1–v6 冻结链复用、逐作品搬运与投影初建、迁移
+  夹具）。批 2 已完成作品级命令与 DTO 带作品 ID、前端 `api.ts` / `types.ts` 同步、仓储切到
+  `ArtworkHandle`；记录见 `archive/records/2026-12-01-0.4-batch-2-artwork-scope-commands.md`。
+
 - alpha.1：v7 双库、作品库句柄、作品级命令带作品 ID、拆库迁移、升级执行器与开始界面、
   跨作品功能多库化；仍全仓单写者。
 - alpha.2：按作品并行与长任务配额、识别投影与去作品化、素材板文字粗体/斜体/下划线。

@@ -8,7 +8,11 @@ use std::{fs, path::Path, time::Instant};
 
 use zeroize::Zeroizing;
 
-use crate::{cleanup, platform::path::display_path, storage};
+use crate::{
+    cleanup,
+    platform::path::display_path,
+    storage::{self, ArtworkHandle},
+};
 
 use super::{
     c2pa,
@@ -31,11 +35,12 @@ use super::{
 };
 
 pub(crate) fn publish(
-    root: &Path,
+    handle: &ArtworkHandle,
     state: &AuthenticityState,
     operation: &AuthenticityOperation,
     mut request: PublishBranchRequest,
 ) -> AuthenticityResult<PublishResult> {
+    let root = handle.repository_root();
     ensure_not_cancelled(operation)?;
     let private_key = Zeroizing::new(std::mem::take(&mut request.private_key_pem));
     // 发布清单使用裁剪后的声明字段；预览允许保留用户原样输入，两者不共用这一步。
@@ -45,7 +50,7 @@ pub(crate) fn publish(
     request.config.authentication_content = request.config.authentication_content.trim().to_owned();
     normalize_config(&mut request.config, &request.branch_id);
     validate_publish_request(&request, &private_key)?;
-    let target = publication_repository::publication_target(root, &request.branch_id)
+    let target = publication_repository::publication_target(handle, &request.branch_id)
         .map_err(AuthenticityError::Task)?;
     let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
     let output = absolute_output_path(&request.output_path)?;
@@ -131,14 +136,14 @@ pub(crate) fn publish(
     let output_bytes = fs::metadata(&signed_path)?.len();
     let created_ms = storage::now_ms().map_err(AuthenticityError::Task)?;
     let stored_destination =
-        repository::certification_storage_path(root, &request.branch_id, &record_id)
+        repository::certification_storage_path(handle, &request.branch_id, &record_id)
             .map_err(AuthenticityError::Task)?;
     let stored_relative =
         storage::relative_path(root, &stored_destination).map_err(AuthenticityError::Task)?;
     ensure_not_cancelled(operation)?;
     // 清理意图提交后必须走完原子发布/恢复序列：在中间中断会把部分成功暴露给调用方。
     let cleanup_ids = {
-        let mut connection = storage::open(root).map_err(AuthenticityError::Task)?;
+        let mut connection = handle.open_data().map_err(AuthenticityError::Task)?;
         let transaction = connection
             .transaction()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
@@ -179,7 +184,7 @@ pub(crate) fn publish(
         return Err(AuthenticityError::Task(message));
     }
     let inserted = repository::insert_record(
-        root,
+        handle,
         &NewCertificationRecord {
             id: &record_id,
             final_artifact_id: &target.artifact_id,

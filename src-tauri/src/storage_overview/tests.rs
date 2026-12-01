@@ -246,7 +246,7 @@ fn empty_repository_reports_zero_totals() {
 #[test]
 fn aggregates_history_without_counting_rebuild_reads() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_group(&connection, "group", "Group");
     insert_artwork(&connection, "a", Some("group"), "Artwork");
     insert_branch(&connection, "b", "a", "Main");
@@ -345,7 +345,7 @@ fn aggregates_history_without_counting_rebuild_reads() {
 #[test]
 fn overview_updates_after_history_changes() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_artwork(&connection, "a", None, "Artwork");
     insert_branch(&connection, "b", "a", "Main");
     insert_history(
@@ -413,7 +413,7 @@ fn overview_updates_after_history_changes() {
 #[test]
 fn dedupes_artifact_and_certification_paths_and_attributes_them_to_artworks() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_artwork(&connection, "a", None, "Artwork A");
     insert_artwork(&connection, "b", None, "Artwork B");
     insert_branch(&connection, "ba", "a", "A Main");
@@ -542,7 +542,7 @@ fn dedupes_artifact_and_certification_paths_and_attributes_them_to_artworks() {
 #[test]
 fn includes_trashed_artworks_and_ignores_empty_board_file_paths() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_trashed_artwork(&connection, "a", "Trashed artwork");
     insert_board(&connection, 1, "a", "Board");
     insert_board_image(&connection, 7, 1, "7.dds", 4, 4);
@@ -559,7 +559,7 @@ fn includes_trashed_artworks_and_ignores_empty_board_file_paths() {
 #[test]
 fn disk_scan_classifies_repository_files_and_excludes_runtime_artifacts() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_artwork(&connection, "a", None, "Artwork");
     insert_branch(&connection, "b", "a", "Main");
     insert_history(
@@ -676,7 +676,7 @@ fn disk_scan_classifies_repository_files_and_excludes_runtime_artifacts() {
 #[test]
 fn disk_scan_reports_missing_managed_files() {
     let (_directory, root) = repository();
-    let connection = storage::open(&root).unwrap();
+    let connection = storage::open_repository(&root).unwrap();
     insert_artwork(&connection, "a", None, "Artwork");
     insert_branch(&connection, "b", "a", "Main");
     insert_history(
@@ -722,7 +722,7 @@ fn disk_scan_is_cancellable() {
 #[test]
 fn large_repository_aggregation_is_bounded() {
     let (_directory, root) = repository();
-    let mut connection = storage::open(&root).unwrap();
+    let mut connection = storage::open_repository(&root).unwrap();
     {
         let transaction = connection.transaction().unwrap();
         for artwork_index in 0..30 {

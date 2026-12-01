@@ -89,3 +89,5 @@
 | [2026-12-01-0.3.0-rc.1-vm-test-progress.md](records/2026-12-01-0.3.0-rc.1-vm-test-progress.md) | rc.1 虚拟机测试进度原始报告归档：预检、范围决定、阶段 0–4 状态、发现项与未覆盖清单。 |
 | [2026-12-01-0.3.0-rc.1-vm-acceptance.md](records/2026-12-01-0.3.0-rc.1-vm-acceptance.md) | rc.1 虚拟机验收结论：覆盖边界、未覆盖项、P1 清理横幅遮挡缺陷去向与表层文档同步项。 |
 | [2026-12-01-0.3.0-release-and-0.4-baseline.md](records/2026-12-01-0.3.0-release-and-0.4-baseline.md) | 0.3.0 切分与标签事实、维护者 0.4 范围与分支模型决策、表层文档与发行政策同步项。 |
+| [2026-12-01-0.4-batch-1-v7-schema-layout.md](records/2026-12-01-0.4-batch-1-v7-schema-layout.md) | 0.4 批 1：v7 双库建表与表归属清单、`artwork_meta`、作品库句柄、开库作用域改造与验证结论。 |
+| [2026-12-01-0.4-batch-2-artwork-scope-commands.md](records/2026-12-01-0.4-batch-2-artwork-scope-commands.md) | 0.4 批 2：作品级命令与 DTO 带作品 ID、仓储切到 `ArtworkHandle`、前端 `api.ts` / `types.ts` 同步、素材板回收站按作品，以及验证结论。 |

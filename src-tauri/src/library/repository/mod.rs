@@ -4,7 +4,7 @@
 //! - `tree`：作品树读取、搜索、新建、重命名、移动与同级顺序维护；
 //! - `trash`：软删除、恢复、永久删除与清空回收站。
 //!
-//! 三类职责的变更理由不同，但共用同一份 schema。写操作都在 `storage::open` 打开的
+//! 三类职责的变更理由不同，但共用同一份 schema。写操作都在 `storage::open_repository` 打开的
 //! 单连接内完成，多步写入包在同一个事务里；永久删除会同时改写 History 与
 //! Authenticity 的表，归属与原子性见 `docs/modules/library.md` 的「回收站」。
 
@@ -35,5 +35,5 @@ pub(crate) use tree::{
 
 /// 共享连接入口：只打开既有数据库，不创建占位文件。
 pub(super) fn open(root: &Path) -> Result<Connection, String> {
-    storage::open(root)
+    storage::open_repository(root)
 }

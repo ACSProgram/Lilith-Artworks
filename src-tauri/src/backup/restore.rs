@@ -8,7 +8,11 @@ use std::{
 use tempfile::NamedTempFile;
 
 use crate::{
-    cancel::CancelToken, cleanup, history, platform::path::display_path, preview, storage,
+    cancel::CancelToken,
+    cleanup, history,
+    platform::path::display_path,
+    preview,
+    storage::{self, ArtworkHandle},
 };
 
 use super::chunk_file::{ChunkFile, ChunkFileDelta, ChunkStore, ChunkTask, ChunkWriteOptions};
@@ -31,12 +35,14 @@ struct ResolvedChain {
 
 pub(crate) fn restore(
     root: &Path,
+    artwork_id: &str,
     history_id: &str,
     output_path: &str,
     cancel: &CancelToken,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<String, String> {
     ensure_not_cancelled(cancel)?;
+    let handle = ArtworkHandle::new(root, artwork_id)?;
     let started = Instant::now();
     let output = validate_output_path(root, output_path)?;
     let output_parent = output.parent().ok_or("恢复输出路径无效")?;
@@ -45,7 +51,7 @@ pub(crate) fn restore(
         mut store,
         steps,
     } = resolve_chain(
-        root,
+        &handle,
         history_id,
         "正在计算历史节点",
         cancel,
@@ -106,20 +112,22 @@ pub(crate) fn restore(
 /// side as a full snapshot.
 pub(crate) fn compact_node(
     root: &Path,
+    artwork_id: &str,
     history_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<(), String> {
-    let target = history::compaction_target(root, history_id)?;
+    let handle = ArtworkHandle::new(root, artwork_id)?;
+    let target = history::compaction_target(&handle, history_id)?;
     // 父节点是检查点时它的 snapshot 永久保留，改接后的子边增量不会被任何读取
     // 路径消费：只改接图，不写文件（与提交路径同一口径）。
-    let parent_holds_checkpoint = history::checkpoint_snapshot_holder(root, &target.parent_id)?;
+    let parent_holds_checkpoint = history::checkpoint_snapshot_holder(&handle, &target.parent_id)?;
     let delta = if parent_holds_checkpoint {
         None
     } else {
         Some(write_reverse_delta(
-            root,
+            &handle,
             &target.child_id,
             &target.parent_id,
             "正在回溯保留节点",
@@ -133,7 +141,8 @@ pub(crate) fn compact_node(
         .as_ref()
         .map_or(("", 0_u64), |(relative, size)| (relative.as_str(), *size));
     progress("正在改接历史链", 1, 1);
-    let cleanup_ids = match history::apply_compaction(root, &target, delta_relative, delta_size) {
+    let cleanup_ids = match history::apply_compaction(&handle, &target, delta_relative, delta_size)
+    {
         Ok(ids) => ids,
         Err(error) => {
             if !delta_relative.is_empty() {
@@ -166,14 +175,16 @@ pub(crate) fn compact_node(
 /// payload and any extraction failure simply yields `None`.
 pub(crate) fn extract_node_thumbnail(
     root: &Path,
+    artwork_id: &str,
     history_id: &str,
     cancel: &CancelToken,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<Option<preview::Thumbnail>, String> {
     ensure_not_cancelled(cancel)?;
+    let handle = ArtworkHandle::new(root, artwork_id)?;
     let ResolvedChain {
         layout, mut store, ..
-    } = resolve_chain(root, history_id, "正在计算历史节点", cancel, &progress)?;
+    } = resolve_chain(&handle, history_id, "正在计算历史节点", cancel, &progress)?;
     ensure_not_cancelled(cancel)?;
     // Use the repository-level temp directory: a crash leaves only a `.tmp*`
     // scratch file, which the startup sweep removes once it is stale.
@@ -210,14 +221,16 @@ pub(crate) fn extract_node_thumbnail(
 /// 把「只有 snapshot 的检查点」换回「只有反向增量的普通节点」。
 pub(crate) fn build_reverse_delta(
     root: &Path,
+    artwork_id: &str,
     child_id: &str,
     parent_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<(String, u64), String> {
+    let handle = ArtworkHandle::new(root, artwork_id)?;
     write_reverse_delta(
-        root,
+        &handle,
         child_id,
         parent_id,
         "正在回溯父节点",
@@ -231,7 +244,7 @@ pub(crate) fn build_reverse_delta(
 /// 重建反向增量的共用内核：两边都按各自的链物化，只有子节点贡献块索引，
 /// 载荷字节直接从父节点的物化结果里读，不在磁盘上写任何中间 snapshot。
 fn write_reverse_delta(
-    root: &Path,
+    handle: &ArtworkHandle,
     child_id: &str,
     parent_id: &str,
     parent_label: &str,
@@ -240,19 +253,20 @@ fn write_reverse_delta(
     options: ChunkWriteOptions,
     progress: &impl Fn(&str, u64, u64),
 ) -> Result<(String, u64), String> {
+    let root = handle.repository_root();
     let ResolvedChain {
         layout: parent_layout,
         mut store,
         ..
     } = resolve_chain(
-        root,
+        handle,
         parent_id,
         parent_label,
         cancel,
         &|label, current, total| progress(label, current, total),
     )?;
     let child_layout = resolve_chain(
-        root,
+        handle,
         child_id,
         child_label,
         cancel,
@@ -262,8 +276,7 @@ fn write_reverse_delta(
     ensure_not_cancelled(cancel)?;
 
     // 父节点的作品目录就是增量目录的归属：两边同属一条历史链，必然同作品。
-    let artwork_directory =
-        history::artwork_directory(root, &history::load_node(root, parent_id)?.artwork_id);
+    let artwork_directory = history::artwork_directory(handle);
     let delta_directory = artwork_directory.join("deltas");
     fs::create_dir_all(&delta_directory).map_err(|error| format!("无法创建增量目录：{error}"))?;
     let delta_final = delta_directory.join(format!("{child_id}-to-{parent_id}.lbd"));
@@ -308,11 +321,12 @@ fn write_reverse_delta(
 
 pub(crate) fn ensure_checkpoint(
     root: &Path,
+    artwork_id: &str,
     history_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
 ) -> Result<(), String> {
-    ensure_checkpoint_with_progress(root, history_id, cancel, options, |_, _, _| {})
+    ensure_checkpoint_with_progress(root, artwork_id, history_id, cancel, options, |_, _, _| {})
 }
 
 /// 链解析失败的归因。
@@ -430,7 +444,7 @@ impl VerifyFailure {
 /// 按链一次走完（见 [`walk_verification_inventory`]），只有没有可达 snapshot
 /// 的孤立节点才退回这里。
 pub(crate) fn verify_history_node(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     cancel: &CancelToken,
 ) -> Result<(), VerifyFailure> {
@@ -441,7 +455,7 @@ pub(crate) fn verify_history_node(
     // writing any temporary snapshot.
     let ResolvedChain {
         layout, mut store, ..
-    } = resolve_chain(root, history_id, "正在校验历史", cancel, &|_, _, _| {})?;
+    } = resolve_chain(handle, history_id, "正在校验历史", cancel, &|_, _, _| {})?;
     ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
     let task = ChunkTask::cancel(cancel);
     let mut reader = store.reader();
@@ -491,23 +505,46 @@ pub(crate) fn scrub_history(
     cancel: &CancelToken,
     progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
-    let inventory = history::verification_inventory(root)?;
-    let total = inventory.len() as u64;
+    // 批 2 过渡：作品清单取自根库的历史表；批 6 改为按仓库目录枚举作品后逐库扫描。
+    let artwork_ids = {
+        let connection = storage::open_repository(root)?;
+        let mut statement = connection
+            .prepare("SELECT DISTINCT artwork_id FROM history_nodes ORDER BY artwork_id")
+            .map_err(storage::database_error)?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage::database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?;
+        ids
+    };
+    let mut progress = progress;
+    let mut total = 0_u64;
     let mut failures = 0_u64;
     let mut first_error: Option<String> = None;
-    let mut writer = history::VerificationWriter::open(root)?;
-
-    walk_verification_inventory(root, inventory, cancel, progress, |history_id, outcome| {
-        record_scrub_outcome(
-            &mut writer,
-            history_id,
-            outcome,
-            &mut failures,
-            &mut first_error,
-        )
-    })?;
-    // 取消会让上面的遍历提前返回，此时写入器随作用域丢弃，未提交批次被丢弃。
-    writer.finish()?;
+    for artwork_id in artwork_ids {
+        let handle = ArtworkHandle::new(root, &artwork_id)?;
+        let inventory = history::artwork_verification_inventory(&handle)?;
+        total += inventory.len() as u64;
+        let mut writer = history::VerificationWriter::open(&handle)?;
+        walk_verification_inventory(
+            &handle,
+            inventory,
+            cancel,
+            &mut progress,
+            |history_id, outcome| {
+                record_scrub_outcome(
+                    &mut writer,
+                    history_id,
+                    outcome,
+                    &mut failures,
+                    &mut first_error,
+                )
+            },
+        )?;
+        // 取消会让遍历提前返回，此时写入器随作用域丢弃，未提交批次被丢弃。
+        writer.finish()?;
+    }
 
     match first_error {
         None => Ok(total),
@@ -526,33 +563,43 @@ pub(crate) fn scrub_history(
 /// 状态，失败归因与全库扫描一致。返回本次覆盖的节点数，供调用方收尾进度。
 pub(crate) fn verify_branch_history(
     root: &Path,
+    artwork_id: &str,
     branch_id: &str,
     cancel: &CancelToken,
     progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
-    let inventory = history::branch_verification_inventory(root, branch_id)?;
+    let handle = ArtworkHandle::new(root, artwork_id)?;
+    let inventory = history::branch_verification_inventory(&handle, branch_id)?;
     let total = inventory.len() as u64;
     let mut failed = 0_u64;
     let mut blocked = 0_u64;
-    let mut writer = history::VerificationWriter::open(root)?;
+    let mut writer = history::VerificationWriter::open(&handle)?;
 
-    walk_verification_inventory(root, inventory, cancel, progress, |history_id, outcome| {
-        let Some(message) = apply_outcome(&mut writer, history_id, outcome)? else {
-            return Ok(());
-        };
-        match outcome {
-            ScrubOutcome::Failed(_) => {
-                failed += 1;
-                log::warn!("branch reverify failed for history node {history_id}: {message}");
+    walk_verification_inventory(
+        &handle,
+        inventory,
+        cancel,
+        progress,
+        |history_id, outcome| {
+            let Some(message) = apply_outcome(&mut writer, history_id, outcome)? else {
+                return Ok(());
+            };
+            match outcome {
+                ScrubOutcome::Failed(_) => {
+                    failed += 1;
+                    log::warn!("branch reverify failed for history node {history_id}: {message}");
+                }
+                ScrubOutcome::Blocked(_) => {
+                    blocked += 1;
+                    log::warn!(
+                        "branch reverify could not verify history node {history_id}: {message}"
+                    );
+                }
+                ScrubOutcome::Verified => {}
             }
-            ScrubOutcome::Blocked(_) => {
-                blocked += 1;
-                log::warn!("branch reverify could not verify history node {history_id}: {message}");
-            }
-            ScrubOutcome::Verified => {}
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     writer.finish()?;
 
     log::info!(
@@ -567,12 +614,13 @@ pub(crate) fn verify_branch_history(
 /// 新的起点先走，走到已有确定结论的节点、或自带 snapshot 的祖先就停。没有
 /// 可达 snapshot 的孤立节点退回单节点内核，归因仍然准确。
 fn walk_verification_inventory(
-    root: &Path,
+    handle: &ArtworkHandle,
     inventory: Vec<history::VerifyChainNode>,
     cancel: &CancelToken,
     mut progress: impl FnMut(u64, u64),
     mut record: impl FnMut(&str, &ScrubOutcome) -> Result<(), String>,
 ) -> Result<(), String> {
+    let root = handle.repository_root();
     let total = inventory.len() as u64;
     if total == 0 {
         return Ok(());
@@ -620,7 +668,7 @@ fn walk_verification_inventory(
             continue;
         }
         ensure_not_cancelled(cancel)?;
-        let outcome = match verify_history_node(root, &node.id, cancel) {
+        let outcome = match verify_history_node(handle, &node.id, cancel) {
             Ok(()) => ScrubOutcome::Verified,
             Err(failure) => ScrubOutcome::Failed(failure),
         };
@@ -935,31 +983,33 @@ fn read_payload(
 
 pub(crate) fn ensure_checkpoint_with_progress(
     root: &Path,
+    artwork_id: &str,
     history_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<(), String> {
     ensure_not_cancelled(cancel)?;
-    let target = history::load_node(root, history_id)?;
+    let handle = ArtworkHandle::new(root, artwork_id)?;
+    let target = history::load_node(&handle, history_id)?;
     if let Some(relative) = target.snapshot_path.as_deref() {
         let path = storage::resolve_path(root, relative)?;
         validate_snapshot(&path, &target, "检查点", cancel)?;
-        history::mark_checkpoint(root, history_id)?;
+        history::mark_checkpoint(&handle, history_id)?;
         progress("检查点已就绪", 1, 1);
         return Ok(());
     }
     let ResolvedChain {
         layout, mut store, ..
     } = resolve_chain(
-        root,
+        &handle,
         history_id,
         "正在回溯并生成检查点",
         cancel,
         &|label, current, total| progress(label, current, total),
     )?;
-    history::ensure_directories(root, &target.artwork_id)?;
-    let artwork_directory = history::artwork_directory(root, &target.artwork_id);
+    history::ensure_directories(&handle)?;
+    let artwork_directory = history::artwork_directory(&handle);
     let final_path = artwork_directory
         .join("snapshots")
         .join(format!("{}.lbc", target.id));
@@ -991,7 +1041,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
     checkpoint
         .persist_noclobber(&final_path)
         .map_err(|error| format!("无法发布 checkpoint：{}", error.error))?;
-    let cleanup_ids = match history::set_snapshot(root, history_id, &relative, file_size, true) {
+    let cleanup_ids = match history::set_snapshot(&handle, history_id, &relative, file_size, true) {
         Ok(ids) => ids,
         Err(error) => {
             let _ = fs::remove_file(&final_path);
@@ -1014,14 +1064,16 @@ pub(crate) fn ensure_checkpoint_with_progress(
 /// 失败时带回真正坏掉的节点：链上每一步的反向增量都是「这一步要还原出来的节点」
 /// 的唯一表示，因此哪一步失败，坏的正是那一步的父节点。
 fn resolve_chain(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     step_label: &str,
     cancel: &CancelToken,
     progress: &impl Fn(&str, u64, u64),
 ) -> Result<ResolvedChain, ChainFailure> {
     ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
-    let chain = history::materialization_chain(root, history_id).map_err(ChainFailure::unknown)?;
+    let chain =
+        history::materialization_chain(handle, history_id).map_err(ChainFailure::unknown)?;
+    let root = handle.repository_root();
     let first = chain
         .first()
         .ok_or_else(|| ChainFailure::unknown("恢复链为空"))?;
@@ -1255,6 +1307,7 @@ mod tests {
             library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
         let commit = super::super::worker::run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",
@@ -1271,6 +1324,7 @@ mod tests {
         let output = directory.path().join("restored.bin");
         let error = super::restore(
             &root,
+            &artwork.artwork_id,
             commit.history_id.as_deref().unwrap(),
             output.to_str().unwrap(),
             &token,

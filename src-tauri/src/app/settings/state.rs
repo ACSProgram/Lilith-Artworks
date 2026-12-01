@@ -490,7 +490,7 @@ mod tests {
         crate::library::take_integrity_check_count();
         // 记录当前版本，用于后面「把版本改坏再改回来」。写死 v5 会在下一次 schema
         // 升级后变成一次真实迁移（表已在 v6 形状），这条缓存测试就不再是它要测的东西。
-        let current_version: String = crate::storage::open(&root)
+        let current_version: String = crate::storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT value FROM repository_meta WHERE key = 'schema_version'",
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(state.ready_repository_path().unwrap(), root);
         assert_eq!(crate::library::take_integrity_check_count(), 1);
 
-        crate::storage::open(&root)
+        crate::storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE repository_meta SET value = '99' WHERE key = 'schema_version'",
@@ -514,7 +514,7 @@ mod tests {
         assert!(error.contains("更新版本"), "{error}");
         assert_eq!(crate::library::take_integrity_check_count(), 0);
 
-        crate::storage::open(&root)
+        crate::storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE repository_meta SET value = ?1 WHERE key = 'schema_version'",
@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(state.ready_repository_path().unwrap(), root);
         assert_eq!(crate::library::take_integrity_check_count(), 1);
 
-        crate::storage::open(&root)
+        crate::storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE repository_meta SET value = 'other' WHERE key = 'format'",

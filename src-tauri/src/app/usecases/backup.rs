@@ -12,6 +12,7 @@ use crate::{
 
 pub(crate) fn commit(
     context: &CommandContext,
+    artwork_id: &str,
     branch_id: &str,
     note: &str,
     commit_kind: &str,
@@ -32,8 +33,10 @@ pub(crate) fn commit(
         note.chars().count()
     );
     let result = context.run_write_scoped(Some(branch_id), |session| {
+        let handle = super::artwork_handle(session, artwork_id)?;
         let result = backup::worker::run_backup(
             session.root(),
+            artwork_id,
             branch_id,
             note,
             commit_kind,
@@ -44,7 +47,7 @@ pub(crate) fn commit(
         // 命中计数随之归零；下一次自动检查重新从零开始积累。失败不写分支状态：
         // `last_error` 只描述自动备份，手动失败由前端在提交区内联提示。
         if result.is_ok() {
-            if let Err(error) = history::reset_quick_hit_count(session.root(), branch_id) {
+            if let Err(error) = history::reset_quick_hit_count(&handle, branch_id) {
                 log::warn!("failed to reset quick hit count for branch {branch_id}: {error}");
             }
         }
@@ -74,6 +77,7 @@ fn backup_error(error: backup::worker::BackupRunError) -> CommandError {
 
 pub(crate) fn restore(
     context: &CommandContext,
+    artwork_id: &str,
     history_id: &str,
     output_path: &str,
 ) -> Result<String, CommandError> {
@@ -85,6 +89,7 @@ pub(crate) fn restore(
     context.run_foreground(None, |session| {
         backup::restore::restore(
             session.root(),
+            artwork_id,
             history_id,
             output_path,
             context.cancel(),
@@ -94,7 +99,11 @@ pub(crate) fn restore(
     })
 }
 
-pub(crate) fn compact(context: &CommandContext, history_id: &str) -> Result<(), CommandError> {
+pub(crate) fn compact(
+    context: &CommandContext,
+    artwork_id: &str,
+    history_id: &str,
+) -> Result<(), CommandError> {
     log::info!(
         "history compact target: history_id={history_id}, operation_id={}",
         context.operation_id()
@@ -102,6 +111,7 @@ pub(crate) fn compact(context: &CommandContext, history_id: &str) -> Result<(), 
     context.run_foreground(None, |session| {
         backup::restore::compact_node(
             session.root(),
+            artwork_id,
             history_id,
             context.cancel(),
             context.chunk_write_options(),
@@ -113,6 +123,7 @@ pub(crate) fn compact(context: &CommandContext, history_id: &str) -> Result<(), 
 
 pub(crate) fn delete_subtree(
     context: &CommandContext,
+    artwork_id: &str,
     history_id: &str,
     branch_id: &str,
 ) -> Result<String, CommandError> {
@@ -121,14 +132,17 @@ pub(crate) fn delete_subtree(
         context.operation_id()
     );
     context.run_foreground(None, |session| {
-        let target = history::load_node(session.root(), history_id).map_err(CommandError::from)?;
+        let handle = super::artwork_handle(session, artwork_id)?;
+        let root = session.root();
+        let target = history::load_node(&handle, history_id).map_err(CommandError::from)?;
         // 预检必须在固化父节点检查点之前完成：被拒绝的删除请求不应留下检查点。
-        let preflight = history::preflight_subtree_deletion(session.root(), history_id, branch_id)
+        let preflight = history::preflight_subtree_deletion(&handle, history_id, branch_id)
             .map_err(CommandError::from)?;
         if let Some(parent_id) = target.parent_id.as_deref() {
             context.report_progress("正在固化保留历史", 0, 1);
             backup::restore::ensure_checkpoint_with_progress(
                 session.root(),
+                artwork_id,
                 parent_id,
                 context.cancel(),
                 context.chunk_write_options(),
@@ -138,17 +152,18 @@ pub(crate) fn delete_subtree(
             context.report_progress("正在删除历史节点", 1, 1);
         }
         let deletion =
-            history::delete_subtree_prechecked(session.root(), history_id, branch_id, &preflight)
+            history::delete_subtree_prechecked(&handle, history_id, branch_id, &preflight)
                 .map_err(CommandError::from)?;
         // 已无引用的历史文件已在删除事务内入队，提交成功后单遍重放；
         // 失败只留队列可重试，不改变删除节点的成功语义。
-        cleanup::replay(session.root(), &deletion.cleanup_ids);
+        cleanup::replay(root, &deletion.cleanup_ids);
         Ok(deletion.artwork_id)
     })
 }
 
 pub(crate) fn set_checkpoint(
     context: &CommandContext,
+    artwork_id: &str,
     history_id: &str,
     enabled: bool,
 ) -> Result<(), CommandError> {
@@ -157,9 +172,12 @@ pub(crate) fn set_checkpoint(
         context.operation_id()
     );
     context.run_foreground(None, |session| {
+        let handle = super::artwork_handle(session, artwork_id)?;
+        let root = session.root();
         if enabled {
             return backup::restore::ensure_checkpoint_with_progress(
                 session.root(),
+                artwork_id,
                 history_id,
                 context.cancel(),
                 context.chunk_write_options(),
@@ -169,8 +187,8 @@ pub(crate) fn set_checkpoint(
         }
         // 取消检查点：提交路径不再为检查点父节点写反向增量，所以这里先在事务外
         // 按需重建（子边已持有增量的旧仓库直接沿用），再在一个事务里换掉 snapshot。
-        let Some(plan) = history::plan_checkpoint_release(session.root(), history_id)
-            .map_err(CommandError::from)?
+        let Some(plan) =
+            history::plan_checkpoint_release(&handle, history_id).map_err(CommandError::from)?
         else {
             return Ok(());
         };
@@ -180,6 +198,7 @@ pub(crate) fn set_checkpoint(
             rebuilt = Some(
                 backup::restore::build_reverse_delta(
                     session.root(),
+                    artwork_id,
                     &plan.child_id,
                     history_id,
                     context.cancel(),
@@ -191,7 +210,7 @@ pub(crate) fn set_checkpoint(
         }
         // 取消检查点释放的 snapshot 已在事务内入队，提交成功后单遍重放。
         let result = history::unmark_checkpoint(
-            session.root(),
+            &handle,
             history_id,
             rebuilt
                 .as_ref()
@@ -200,7 +219,7 @@ pub(crate) fn set_checkpoint(
         match result {
             Ok(Some(cleanup_ids)) => {
                 context.report_progress("正在释放检查点并恢复增量统计", 0, 1);
-                cleanup::replay(session.root(), &cleanup_ids);
+                cleanup::replay(root, &cleanup_ids);
                 context.report_progress("检查点已取消", 1, 1);
                 Ok(())
             }
@@ -208,7 +227,7 @@ pub(crate) fn set_checkpoint(
             Err(error) => {
                 // 事务没有成功，刚写出的增量没有任何记录指向它。
                 if let Some((relative, _)) = rebuilt {
-                    if let Ok(path) = storage::resolve_path(session.root(), &relative) {
+                    if let Ok(path) = storage::resolve_path(root, &relative) {
                         let _ = std::fs::remove_file(path);
                     }
                 }
@@ -372,6 +391,7 @@ mod tests {
         std::path::PathBuf,
         std::path::PathBuf,
         String,
+        String,
     ) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
@@ -383,7 +403,13 @@ mod tests {
         crate::library::initialize(&root).unwrap();
         let artwork =
             crate::library::create_artwork(&root, None, "Artwork", "Main", &source, true).unwrap();
-        (directory, root, source, artwork.branch_id)
+        (
+            directory,
+            root,
+            source,
+            artwork.artwork_id,
+            artwork.branch_id,
+        )
     }
 
     /// 指向给定仓库的协调器。`repository_path` 必须与仓库一致：
@@ -401,7 +427,7 @@ mod tests {
     }
 
     fn set_quick_hits(root: &Path, branch_id: &str, hits: u32) {
-        crate::storage::open(root)
+        crate::storage::open_repository(root)
             .unwrap()
             .execute(
                 "UPDATE branches SET quick_hit_count = ?2 WHERE id = ?1",
@@ -418,7 +444,7 @@ mod tests {
     }
 
     fn branch_last_error(root: &Path, branch_id: &str) -> Option<String> {
-        crate::storage::open(root)
+        crate::storage::open_repository(root)
             .unwrap()
             .query_row(
                 "SELECT last_error FROM branches WHERE id = ?1",
@@ -430,12 +456,12 @@ mod tests {
 
     #[test]
     fn manual_commit_resets_quick_hit_count_on_success() {
-        let (directory, root, source, branch_id) = fixture();
+        let (directory, root, source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "success");
         // 先建立 head；这次提交同样应把计数归零（初始就是 0，主要是确认路径可用）。
         let first = coordinator
             .execute(OperationDomain::Backup, |context| {
-                commit(context, &branch_id, "first", "manual", true)
+                commit(context, &artwork_id, &branch_id, "first", "manual", true)
             })
             .unwrap();
         assert!(first.created);
@@ -448,7 +474,7 @@ mod tests {
             .unwrap();
         let second = coordinator
             .execute(OperationDomain::Backup, |context| {
-                commit(context, &branch_id, "second", "manual", true)
+                commit(context, &artwork_id, &branch_id, "second", "manual", true)
             })
             .unwrap();
         assert!(second.created);
@@ -462,7 +488,14 @@ mod tests {
         set_quick_hits(&root, &branch_id, 3);
         let third = coordinator
             .execute(OperationDomain::Backup, |context| {
-                commit(context, &branch_id, "unchanged", "manual", true)
+                commit(
+                    context,
+                    &artwork_id,
+                    &branch_id,
+                    "unchanged",
+                    "manual",
+                    true,
+                )
             })
             .unwrap();
         assert!(third.unchanged);
@@ -471,11 +504,11 @@ mod tests {
 
     #[test]
     fn manual_commit_keeps_quick_hit_count_on_failure() {
-        let (directory, root, source, branch_id) = fixture();
+        let (directory, root, source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "failure");
         coordinator
             .execute(OperationDomain::Backup, |context| {
-                commit(context, &branch_id, "first", "manual", true)
+                commit(context, &artwork_id, &branch_id, "first", "manual", true)
             })
             .unwrap();
         set_quick_hits(&root, &branch_id, 6);
@@ -483,7 +516,14 @@ mod tests {
         // 工作文件消失 → 提交失败：没有完整读，计数必须原样保留。
         fs::remove_file(&source).unwrap();
         let result = coordinator.execute(OperationDomain::Backup, |context| {
-            commit(context, &branch_id, "missing source", "manual", true)
+            commit(
+                context,
+                &artwork_id,
+                &branch_id,
+                "missing source",
+                "manual",
+                true,
+            )
         });
         assert!(result.is_err(), "源文件缺失时提交必须失败");
         assert_eq!(
@@ -500,11 +540,11 @@ mod tests {
 
     #[test]
     fn manual_commit_keeps_quick_hit_count_on_cancellation() {
-        let (directory, root, _source, branch_id) = fixture();
+        let (directory, root, _source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "cancelled");
         coordinator
             .execute(OperationDomain::Backup, |context| {
-                commit(context, &branch_id, "first", "manual", true)
+                commit(context, &artwork_id, &branch_id, "first", "manual", true)
             })
             .unwrap();
         set_quick_hits(&root, &branch_id, 6);
@@ -512,7 +552,14 @@ mod tests {
         let token = CancelToken::standalone();
         token.cancel();
         let result = coordinator.execute_with(OperationDomain::Backup, token, |context| {
-            commit(context, &branch_id, "cancelled", "manual", true)
+            commit(
+                context,
+                &artwork_id,
+                &branch_id,
+                "cancelled",
+                "manual",
+                true,
+            )
         });
         let error = result.expect_err("已取消的提交必须失败");
         assert_eq!(error.kind, CommandErrorKind::Cancelled);
@@ -525,9 +572,15 @@ mod tests {
 
     /// 造一个「可取消的检查点」：首节点设为检查点，再来一次提交让 head 持有
     /// 快照，检查点子边因此没有反向增量，取消时必然走重建路径。
-    fn checkpoint_awaiting_release(root: &Path, source: &Path, branch_id: &str) -> String {
+    fn checkpoint_awaiting_release(
+        root: &Path,
+        artwork_id: &str,
+        source: &Path,
+        branch_id: &str,
+    ) -> String {
         let first = worker::run_backup(
             root,
+            artwork_id,
             branch_id,
             "first",
             "manual",
@@ -538,6 +591,7 @@ mod tests {
         let checkpoint_id = first.history_id.unwrap();
         backup::restore::ensure_checkpoint(
             root,
+            artwork_id,
             &checkpoint_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -549,6 +603,7 @@ mod tests {
             .unwrap();
         worker::run_backup(
             root,
+            artwork_id,
             branch_id,
             "second",
             "manual",
@@ -563,14 +618,14 @@ mod tests {
     /// 「备份文件无法读取」。节点仍保持检查点状态，没有写出半成品增量。
     #[test]
     fn cancelled_checkpoint_release_reports_a_cancelled_operation() {
-        let (directory, root, source, branch_id) = fixture();
+        let (directory, root, source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "checkpoint-cancel");
-        let checkpoint_id = checkpoint_awaiting_release(&root, &source, &branch_id);
+        let checkpoint_id = checkpoint_awaiting_release(&root, &artwork_id, &source, &branch_id);
 
         let token = CancelToken::standalone();
         token.cancel();
         let result = coordinator.execute_with(OperationDomain::Backup, token, |context| {
-            set_checkpoint(context, &checkpoint_id, false)
+            set_checkpoint(context, &artwork_id, &checkpoint_id, false)
         });
         let error = result.expect_err("已取消的检查点释放必须失败");
         assert_eq!(error.kind, CommandErrorKind::Cancelled);
@@ -578,10 +633,13 @@ mod tests {
         assert_eq!(error.message, "检查点操作已取消");
         assert!(!error.message.contains("无法读取"));
         assert!(
-            history::load_node(&root, &checkpoint_id)
-                .unwrap()
-                .snapshot_path
-                .is_some(),
+            history::load_node(
+                &storage::ArtworkHandle::for_test(&root, &artwork_id),
+                &checkpoint_id
+            )
+            .unwrap()
+            .snapshot_path
+            .is_some(),
             "取消的检查点释放不得改动节点记录"
         );
     }
@@ -589,18 +647,21 @@ mod tests {
     /// 真正的链损坏仍原样上报为读失败：只有取消才换成中性文案。
     #[test]
     fn damaged_checkpoint_snapshot_still_reports_a_read_failure() {
-        let (directory, root, source, branch_id) = fixture();
+        let (directory, root, source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "checkpoint-damaged");
-        let checkpoint_id = checkpoint_awaiting_release(&root, &source, &branch_id);
-        let snapshot = history::load_node(&root, &checkpoint_id)
-            .unwrap()
-            .snapshot_path
-            .expect("检查点应持有 snapshot");
+        let checkpoint_id = checkpoint_awaiting_release(&root, &artwork_id, &source, &branch_id);
+        let snapshot = history::load_node(
+            &storage::ArtworkHandle::for_test(&root, &artwork_id),
+            &checkpoint_id,
+        )
+        .unwrap()
+        .snapshot_path
+        .expect("检查点应持有 snapshot");
         let snapshot_path = storage::resolve_path(&root, &snapshot).unwrap();
         fs::write(&snapshot_path, b"").unwrap();
 
         let result = coordinator.execute(OperationDomain::Backup, |context| {
-            set_checkpoint(context, &checkpoint_id, false)
+            set_checkpoint(context, &artwork_id, &checkpoint_id, false)
         });
         let error = result.expect_err("快照损坏时不能释放检查点");
         assert_eq!(error.kind, CommandErrorKind::Io, "{}", error.message);
@@ -616,10 +677,11 @@ mod tests {
     /// 也不能留下半成品输出。
     #[test]
     fn cancelled_restore_reports_a_cancelled_operation() {
-        let (directory, root, _source, branch_id) = fixture();
+        let (directory, root, _source, artwork_id, branch_id) = fixture();
         let coordinator = coordinator_for(&root, directory.path(), "restore-cancel");
         let history_id = worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "first",
             "manual",
@@ -635,7 +697,7 @@ mod tests {
         let token = CancelToken::standalone();
         token.cancel();
         let result = coordinator.execute_with(OperationDomain::Backup, token, |context| {
-            restore(context, &history_id, &output)
+            restore(context, &artwork_id, &history_id, &output)
         });
         let error = result.expect_err("已取消的恢复必须失败");
         assert_eq!(error.kind, CommandErrorKind::Cancelled);
@@ -650,9 +712,10 @@ mod tests {
     /// 在全量模式下清零）。
     #[test]
     fn worker_run_backup_alone_does_not_touch_quick_hit_count() {
-        let (_directory, root, source, branch_id) = fixture();
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "first",
             "manual",
@@ -668,6 +731,7 @@ mod tests {
             .unwrap();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "second",
             "manual",

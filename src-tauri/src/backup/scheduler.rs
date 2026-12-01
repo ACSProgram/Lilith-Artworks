@@ -123,8 +123,20 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 else {
                     continue;
                 };
+                // 作品 ID 非法只影响这一条分支的记账：跳过并记日志，不让它把整轮候选
+                // 扫描推翻（否则一个手工改坏的作品 ID 会让调度器每轮都在这里退回重试）。
+                let handle = match storage::ArtworkHandle::new(root, &branch.artwork_id) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        log::warn!(
+                            "failed to record skipped automatic backup for branch {}: {error}",
+                            branch.id
+                        );
+                        continue;
+                    }
+                };
                 if let Err(error) = history::record_branch_failure(
-                    root,
+                    &handle,
                     &branch.id,
                     history::BranchFailure::Ineligible { reason: &reason },
                 ) {
@@ -398,12 +410,14 @@ fn run_scheduled_backup(
     let branch = history::load_scheduled(root, branch_id)
         .map_err(AutomaticBackupError::Infrastructure)?
         .ok_or(AutomaticBackupError::NotScheduled)?;
+    let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)
+        .map_err(AutomaticBackupError::Infrastructure)?;
     // 无人值守流程的路径资格复查：候选筛选之后、取得运行锁之前分支工作文件可能被
     // 改成网络位置（或仓库由他人构造）。这里再判一次，命中就跳过且不计入失败——
     // 自动备份不应当因为一条路径资格判定而被关闭。
     if let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path) {
         history::record_branch_failure(
-            root,
+            &handle,
             branch_id,
             history::BranchFailure::Ineligible { reason: &reason },
         )
@@ -451,17 +465,18 @@ fn run_scheduled_backup(
         false
     };
     if branch.quick_enabled && !force_audit {
-        let outcome = worker::quick_check_outcome(root, branch_id).map_err(|error| {
-            AutomaticBackupError::Failed {
-                error,
-                disabled: false,
-            }
-        })?;
+        let outcome =
+            worker::quick_check_outcome(root, &branch.artwork_id, branch_id).map_err(|error| {
+                AutomaticBackupError::Failed {
+                    error,
+                    disabled: false,
+                }
+            })?;
         if outcome == worker::QuickCheckOutcome::Unchanged {
             let checked_ms = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
-            history::mark_unchanged(root, branch_id, checked_ms)
+            history::mark_unchanged(&handle, branch_id, checked_ms)
                 .map_err(AutomaticBackupError::Infrastructure)?;
-            record_check_result(root, state, branch_id, checked_started, CheckMode::Quick);
+            record_check_result(&handle, state, branch_id, checked_started, CheckMode::Quick);
             log::info!("backup quick-unchanged: branch_id={branch_id}");
             return Ok(BackupCommitResult {
                 created: false,
@@ -475,16 +490,24 @@ fn run_scheduled_backup(
         let state = state.clone();
         move || state.cancelled()
     });
-    match worker::run_backup(root, branch_id, "", "automatic", &cancel, options) {
+    match worker::run_backup(
+        root,
+        &branch.artwork_id,
+        branch_id,
+        "",
+        "automatic",
+        &cancel,
+        options,
+    ) {
         Ok(result) => {
-            record_check_result(root, state, branch_id, checked_started, check_mode);
+            record_check_result(&handle, state, branch_id, checked_started, check_mode);
             Ok(result)
         }
         Err(worker::BackupRunError::Cancelled) => Err(AutomaticBackupError::Cancelled),
         Err(worker::BackupRunError::Failed(error)) => {
             let failed_ms = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
             let disabled = history::record_branch_failure(
-                root,
+                &handle,
                 branch_id,
                 history::BranchFailure::Automatic {
                     error: &error,
@@ -560,7 +583,7 @@ fn wait_for_write_gate(state: &BackupState, root: &Path) -> bool {
 /// 代价感知，并供分支状态行显示。写库失败只记日志——检查本身已经成功，不应因为
 /// 一条调度提示把分支推进失败退避。
 fn record_check_result(
-    root: &Path,
+    handle: &storage::ArtworkHandle,
     state: &BackupState,
     branch_id: &str,
     started: Instant,
@@ -569,7 +592,7 @@ fn record_check_result(
     let elapsed = started.elapsed();
     state.record_check_elapsed(branch_id, elapsed);
     let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-    if let Err(error) = history::record_check_result(root, branch_id, elapsed_ms, mode) {
+    if let Err(error) = history::record_check_result(handle, branch_id, elapsed_ms, mode) {
         log::warn!("failed to record check metadata for branch {branch_id}: {error}");
     }
 }
@@ -637,7 +660,7 @@ mod tests {
     }
 
     fn check_metadata(root: &Path, branch_id: &str) -> (Option<String>, Option<i64>) {
-        crate::storage::open(root)
+        crate::storage::open_repository(root)
             .unwrap()
             .query_row(
                 "SELECT last_check_mode, last_check_elapsed_ms FROM branches WHERE id = ?1",
@@ -648,7 +671,7 @@ mod tests {
     }
 
     fn make_due(root: &Path, branch_id: &str) {
-        crate::storage::open(root)
+        crate::storage::open_repository(root)
             .unwrap()
             .execute(
                 "UPDATE branches SET last_check_ms = 1, backup_retry_at_ms = NULL WHERE id = ?1",
@@ -664,8 +687,12 @@ mod tests {
             .quick_hit_count
     }
 
+    fn handle(root: &Path, artwork_id: &str) -> crate::storage::ArtworkHandle {
+        crate::storage::ArtworkHandle::for_test(root, artwork_id)
+    }
+
     fn set_quick_hits(root: &Path, branch_id: &str, hits: u32) {
-        crate::storage::open(root)
+        crate::storage::open_repository(root)
             .unwrap()
             .execute(
                 "UPDATE branches SET quick_hit_count = ?2 WHERE id = ?1",
@@ -705,6 +732,7 @@ mod tests {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -726,8 +754,14 @@ mod tests {
 
         assert!(!result.created);
         assert!(result.unchanged);
-        assert_eq!(history::list(&root, &artwork_id).unwrap().nodes.len(), 1);
-        let last_check: i64 = crate::storage::open(&root)
+        assert_eq!(
+            history::list(&handle(&root, &artwork_id))
+                .unwrap()
+                .nodes
+                .len(),
+            1
+        );
+        let last_check: i64 = crate::storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT last_check_ms FROM branches WHERE id = ?1",
@@ -739,7 +773,7 @@ mod tests {
         let (mode, elapsed) = check_metadata(&root, &branch_id);
         assert_eq!(mode.as_deref(), Some("quick"));
         assert!(elapsed.is_some_and(|value| value >= 0));
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -750,9 +784,10 @@ mod tests {
 
     #[test]
     fn quick_hits_accumulate_and_a_full_check_clears_them() {
-        let (_directory, root, source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -805,6 +840,7 @@ mod tests {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -829,16 +865,23 @@ mod tests {
         // 内容没变，所以不产生节点；但这次走的是全量确认，计数归零。
         assert!(!result.created);
         assert!(result.unchanged);
-        assert_eq!(history::list(&root, &artwork_id).unwrap().nodes.len(), 1);
+        assert_eq!(
+            history::list(&handle(&root, &artwork_id))
+                .unwrap()
+                .nodes
+                .len(),
+            1
+        );
         assert_eq!(check_metadata(&root, &branch_id).0.as_deref(), Some("full"));
         assert_eq!(quick_hits(&root, &branch_id), 0);
     }
 
     #[test]
     fn one_below_the_audit_threshold_still_uses_the_quick_check() {
-        let (_directory, root, _source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -905,9 +948,9 @@ mod tests {
 
     #[test]
     fn reset_quick_hit_count_clears_the_persisted_value() {
-        let (_directory, root, _source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = fixture();
         set_quick_hits(&root, &branch_id, 5);
-        history::reset_quick_hit_count(&root, &branch_id).unwrap();
+        history::reset_quick_hit_count(&handle(&root, &artwork_id), &branch_id).unwrap();
         assert_eq!(quick_hits(&root, &branch_id), 0);
     }
 
@@ -933,9 +976,10 @@ mod tests {
 
     #[test]
     fn manual_commit_leaves_the_automatic_check_metadata_alone() {
-        let (_directory, root, source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -960,6 +1004,7 @@ mod tests {
         fs::write(&source, b"manually changed content").unwrap();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "Manual",
             "manual",
@@ -975,6 +1020,7 @@ mod tests {
         let (_directory, root, source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -996,7 +1042,13 @@ mod tests {
         .unwrap();
 
         assert!(result.created);
-        assert_eq!(history::list(&root, &artwork_id).unwrap().nodes.len(), 2);
+        assert_eq!(
+            history::list(&handle(&root, &artwork_id))
+                .unwrap()
+                .nodes
+                .len(),
+            2
+        );
         let (mode, elapsed) = check_metadata(&root, &branch_id);
         assert_eq!(mode.as_deref(), Some("fallback"));
         assert!(elapsed.is_some());
@@ -1004,9 +1056,10 @@ mod tests {
 
     #[test]
     fn branch_quick_flag_uses_the_quick_path() {
-        let (_directory, root, _source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = fixture();
         let first_id = worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1016,10 +1069,20 @@ mod tests {
         .unwrap()
         .history_id
         .unwrap();
-        history::update_branch(&root, &branch_id, "Main", true, true, 10, true, None).unwrap();
+        history::update_branch(
+            &handle(&root, &artwork_id),
+            &branch_id,
+            "Main",
+            true,
+            true,
+            10,
+            true,
+            None,
+        )
+        .unwrap();
         // 破坏 head snapshot：提交路径不再读回旧快照复检，快速路径更不会打开它；
         // 这里只确认快速路径给出「内容未变化」且不改写节点。
-        let original_relative = history::load_node(&root, &first_id)
+        let original_relative = history::load_node(&handle(&root, &artwork_id), &first_id)
             .unwrap()
             .snapshot_path
             .unwrap();
@@ -1042,7 +1105,9 @@ mod tests {
         assert!(!result.created);
         assert!(result.unchanged);
         assert_eq!(
-            history::load_node(&root, &first_id).unwrap().snapshot_path,
+            history::load_node(&handle(&root, &artwork_id), &first_id)
+                .unwrap()
+                .snapshot_path,
             Some(original_relative)
         );
     }
@@ -1054,6 +1119,7 @@ mod tests {
         fs::write(&source, &bytes).unwrap();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1061,7 +1127,17 @@ mod tests {
             ChunkWriteOptions::V1,
         )
         .unwrap();
-        history::update_branch(&root, &branch_id, "Main", true, true, 10, true, None).unwrap();
+        history::update_branch(
+            &handle(&root, &artwork_id),
+            &branch_id,
+            "Main",
+            true,
+            true,
+            10,
+            true,
+            None,
+        )
+        .unwrap();
 
         // 改动落在首尾各 64 KiB 的采样之外，并把 mtime 拨回原值：快速检查会把它
         // 误判为未变化（已记录的盲区），关闭快速检查后的全量路径则必须读到它。
@@ -1090,7 +1166,17 @@ mod tests {
         assert!(!quick.created);
         assert!(quick.unchanged);
 
-        history::update_branch(&root, &branch_id, "Main", true, true, 10, false, None).unwrap();
+        history::update_branch(
+            &handle(&root, &artwork_id),
+            &branch_id,
+            "Main",
+            true,
+            true,
+            10,
+            false,
+            None,
+        )
+        .unwrap();
         make_due(&root, &branch_id);
         let full = run_scheduled_backup(
             &root,
@@ -1103,7 +1189,13 @@ mod tests {
         .unwrap();
 
         assert!(full.created, "关闭快速检查后必须走全量并发现改动");
-        assert_eq!(history::list(&root, &artwork_id).unwrap().nodes.len(), 2);
+        assert_eq!(
+            history::list(&handle(&root, &artwork_id))
+                .unwrap()
+                .nodes
+                .len(),
+            2
+        );
         let (mode, elapsed) = check_metadata(&root, &branch_id);
         assert_eq!(mode.as_deref(), Some("full"));
         assert!(elapsed.is_some());
@@ -1114,6 +1206,7 @@ mod tests {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1136,7 +1229,7 @@ mod tests {
         );
         drop(waiting);
         assert_eq!(state.foreground_waiting(), 0);
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1151,9 +1244,10 @@ mod tests {
 
     #[test]
     fn scheduled_backup_defers_to_a_pending_manual_request() {
-        let (_directory, root, _source, _artwork_id, branch_id) = fixture();
+        let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1193,7 +1287,7 @@ mod tests {
             .is_some());
 
         history::update_branch(
-            &root,
+            &handle(&root, &artwork.artwork_id),
             &artwork.branch_id,
             "Main",
             true,
@@ -1213,7 +1307,7 @@ mod tests {
         );
 
         assert!(matches!(result, Err(AutomaticBackupError::NotScheduled)));
-        let branch = history::list(&root, &artwork.artwork_id)
+        let branch = history::list(&handle(&root, &artwork.artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1276,6 +1370,7 @@ mod tests {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1298,13 +1393,13 @@ mod tests {
         assert!(matches!(deferred, Err(AutomaticBackupError::UserActive)));
 
         // 让位不算失败，也不推进检查时间。
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
         assert_eq!(branch.consecutive_backup_failures, 0);
         assert!(branch.last_error.is_none());
-        let last_check: i64 = crate::storage::open(&root)
+        let last_check: i64 = crate::storage::open_repository(&root)
             .unwrap()
             .query_row(
                 "SELECT last_check_ms FROM branches WHERE id = ?1",
@@ -1402,6 +1497,7 @@ mod tests {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
+            &artwork_id,
             &branch_id,
             "First",
             "manual",
@@ -1411,7 +1507,7 @@ mod tests {
         .unwrap();
         make_due(&root, &branch_id);
         // 手工把工作文件改成 UNC 路径（等价于「打开他人构造的仓库」）。
-        crate::storage::open(&root)
+        crate::storage::open_repository(&root)
             .unwrap()
             .execute(
                 "UPDATE branches SET source_path = ?2, source_path_key = ?2 WHERE id = ?1",
@@ -1432,7 +1528,7 @@ mod tests {
             matches!(result, Err(AutomaticBackupError::Skipped)),
             "{result:?}"
         );
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1457,6 +1553,7 @@ mod tests {
             crate::library::create_artwork(&root, None, "Artwork", "Main", &source, true).unwrap();
         let history_id = worker::run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "Initial",
             "manual",
@@ -1467,7 +1564,7 @@ mod tests {
         .history_id
         .unwrap();
         crate::authenticity::store_final_artifact(
-            &root,
+            &handle(&root, &artwork.artwork_id),
             &artwork.branch_id,
             &history_id,
             artifact.to_str().unwrap(),
@@ -1484,7 +1581,7 @@ mod tests {
         );
 
         assert!(matches!(result, Err(AutomaticBackupError::NotScheduled)));
-        let branch = history::list(&root, &artwork.artwork_id)
+        let branch = history::list(&handle(&root, &artwork.artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1526,7 +1623,7 @@ mod tests {
                 AutomaticBackupError::Cancelled
             ))
         ));
-        let branch = history::list(&root, &artwork.artwork_id)
+        let branch = history::list(&handle(&root, &artwork.artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1643,10 +1740,10 @@ mod tests {
     /// 队列顺序由 SQL 决定：最久未读（`created_ms` 最小）的节点先校验。
     #[test]
     fn pending_verify_nodes_are_listed_oldest_first() {
-        let (_directory, root, source, _artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "Second");
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "Second");
 
         let pending = history::list_pending_verify_nodes(&root, IDLE_VERIFY_BATCH_NODES).unwrap();
         assert_eq!(
@@ -1800,9 +1897,10 @@ mod tests {
         )
     }
 
-    fn commit_node(root: &Path, branch_id: &str, title: &str) -> String {
+    fn commit_node(root: &Path, artwork_id: &str, branch_id: &str, title: &str) -> String {
         worker::run_backup(
             root,
+            artwork_id,
             branch_id,
             title,
             "manual",
@@ -1818,7 +1916,7 @@ mod tests {
     /// 放宽到 60 分钟，避免静默本身让自动备份变成到期。
     fn make_repository_silent(root: &Path) {
         let old = crate::storage::now_ms().unwrap() - 20 * 60 * 1000;
-        let connection = crate::storage::open(root).unwrap();
+        let connection = crate::storage::open_repository(root).unwrap();
         connection
             .execute("UPDATE history_nodes SET created_ms = ?1", [old])
             .unwrap();
@@ -1844,9 +1942,9 @@ mod tests {
     #[test]
     fn idle_batch_marks_healthy_nodes_verified() {
         let (directory, root, source, artwork_id, branch_id) = fixture();
-        commit_node(&root, &branch_id, "First");
+        commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        commit_node(&root, &branch_id, "Second");
+        commit_node(&root, &artwork_id, &branch_id, "Second");
         make_repository_silent(&root);
         assert_eq!(pending_verify_count(&root), 2);
         assert_eq!(history::count_pending_verify_nodes(&root).unwrap(), 2);
@@ -1857,7 +1955,7 @@ mod tests {
 
         assert_eq!(pending_verify_count(&root), 0);
         assert_eq!(history::count_pending_verify_nodes(&root).unwrap(), 0);
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1868,11 +1966,11 @@ mod tests {
     #[test]
     fn idle_batch_records_a_failure_on_the_offending_node_and_keeps_going() {
         let (directory, root, source, artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "Second");
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "Second");
         // 破坏 head snapshot：两个节点都沿这条快照物化，都会失败。
-        let record = history::load_node(&root, &second_id).unwrap();
+        let record = history::load_node(&handle(&root, &artwork_id), &second_id).unwrap();
         let path = storage::resolve_path(&root, record.snapshot_path.as_deref().unwrap()).unwrap();
         let mut bytes = fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 0xff;
@@ -1885,7 +1983,7 @@ mod tests {
 
         // 失败不阻断批次，也不自动重试：两个节点都退出派生队列并各自记录错误。
         assert_eq!(pending_verify_count(&root), 0);
-        let connection = crate::storage::open(&root).unwrap();
+        let connection = crate::storage::open_repository(&root).unwrap();
         let mut statement = connection
             .prepare("SELECT id, verify_error FROM history_nodes ORDER BY created_ms")
             .unwrap();
@@ -1907,7 +2005,7 @@ mod tests {
         };
         assert!(error_for(&first_id).is_none());
         assert!(error_for(&second_id).is_some_and(|error| error.contains(&second_id)));
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1918,7 +2016,7 @@ mod tests {
     #[test]
     fn idle_batch_yields_without_writing_while_foreground_work_waits() {
         let (directory, root, _source, artwork_id, branch_id) = fixture();
-        commit_node(&root, &branch_id, "First");
+        commit_node(&root, &artwork_id, &branch_id, "First");
         make_repository_silent(&root);
         let state = BackupState::default();
         state.set_window_idle(true);
@@ -1928,7 +2026,7 @@ mod tests {
         drop(waiting);
 
         assert_eq!(pending_verify_count(&root), 1);
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1937,10 +2035,10 @@ mod tests {
 
     #[test]
     fn idle_batch_requires_an_enabled_setting_and_an_idle_window() {
-        let (directory, root, source, _artwork_id, branch_id) = fixture();
-        commit_node(&root, &branch_id, "First");
+        let (directory, root, source, artwork_id, branch_id) = fixture();
+        commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        commit_node(&root, &branch_id, "Second");
+        commit_node(&root, &artwork_id, &branch_id, "Second");
         make_repository_silent(&root);
         let state = BackupState::default();
 
@@ -1958,8 +2056,8 @@ mod tests {
 
     #[test]
     fn idle_batch_defers_to_a_due_automatic_backup_unless_aging_allows_it() {
-        let (directory, root, _source, _artwork_id, branch_id) = fixture();
-        commit_node(&root, &branch_id, "First");
+        let (directory, root, _source, artwork_id, branch_id) = fixture();
+        commit_node(&root, &artwork_id, &branch_id, "First");
         make_repository_silent(&root);
         make_due(&root, &branch_id);
         let state = BackupState::default();
@@ -1976,13 +2074,13 @@ mod tests {
     #[test]
     fn branch_status_derives_failure_and_oldest_verification_from_the_chain() {
         let (_directory, root, source, artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "Second");
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "Second");
 
-        history::mark_node_verified(&root, &first_id, 1_000).unwrap();
-        history::mark_node_verified(&root, &second_id, 2_000).unwrap();
-        let branch = history::list(&root, &artwork_id)
+        history::mark_node_verified(&handle(&root, &artwork_id), &first_id, 1_000).unwrap();
+        history::mark_node_verified(&handle(&root, &artwork_id), &second_id, 2_000).unwrap();
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -1990,8 +2088,8 @@ mod tests {
         assert!(branch.verify_error.is_none());
 
         // 链上任一节点失败 = 分支失败；失败节点同时失去 verified_ms。
-        history::mark_node_verify_error(&root, &first_id, "损坏").unwrap();
-        let branch = history::list(&root, &artwork_id)
+        history::mark_node_verify_error(&handle(&root, &artwork_id), &first_id, "损坏").unwrap();
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -2001,8 +2099,8 @@ mod tests {
 
     #[test]
     fn chain_rewrites_requeue_every_node_of_the_artwork() {
-        let (directory, root, _source, _artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let (directory, root, _source, artwork_id, branch_id) = fixture();
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         make_repository_silent(&root);
         let state = BackupState::default();
         state.set_window_idle(true);
@@ -2010,23 +2108,23 @@ mod tests {
         assert_eq!(pending_verify_count(&root), 0);
 
         // 建立检查点会改写链的物化语义，按作品粗粒度清空校验状态。
-        history::mark_checkpoint(&root, &first_id).unwrap();
+        history::mark_checkpoint(&handle(&root, &artwork_id), &first_id).unwrap();
         assert_eq!(pending_verify_count(&root), 1);
     }
 
     #[test]
     fn repository_scrub_refreshes_every_node_status() {
         let (_directory, root, source, artwork_id, branch_id) = fixture();
-        commit_node(&root, &branch_id, "First");
+        commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        commit_node(&root, &branch_id, "Second");
+        commit_node(&root, &artwork_id, &branch_id, "Second");
         assert_eq!(pending_verify_count(&root), 2);
 
         let scanned =
             crate::backup::scrub_history(&root, &CancelToken::standalone(), |_, _| {}).unwrap();
         assert_eq!(scanned, 2);
         assert_eq!(pending_verify_count(&root), 0);
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
@@ -2036,11 +2134,11 @@ mod tests {
 
     #[test]
     fn repository_scrub_continues_after_a_corrupt_node() {
-        let (_directory, root, source, _artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "Second");
-        let record = history::load_node(&root, &second_id).unwrap();
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "Second");
+        let record = history::load_node(&handle(&root, &artwork_id), &second_id).unwrap();
         let path = storage::resolve_path(&root, record.snapshot_path.as_deref().unwrap()).unwrap();
         let mut bytes = fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 0xff;
@@ -2052,8 +2150,8 @@ mod tests {
 
         // 失败节点之后仍会继续扫描，并重写每个节点的状态。
         assert_eq!(pending_verify_count(&root), 0);
-        assert!(history::load_node(&root, &first_id).is_ok());
-        let errors = crate::storage::open(&root)
+        assert!(history::load_node(&handle(&root, &artwork_id), &first_id).is_ok());
+        let errors = crate::storage::open_repository(&root)
             .unwrap()
             .prepare("SELECT id, verify_error, verified_ms FROM history_nodes")
             .unwrap()
@@ -2078,27 +2176,28 @@ mod tests {
     #[test]
     fn repository_scrub_separates_missing_files_from_damaged_content() {
         let (_directory, root, source, artwork_id, branch_id) = fixture();
-        let missing_id = commit_node(&root, &branch_id, "First");
+        let missing_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let damaged_id = commit_node(&root, &branch_id, "Second");
+        let damaged_id = commit_node(&root, &artwork_id, &branch_id, "Second");
         fs::write(&source, b"third content").unwrap();
-        let head_id = commit_node(&root, &branch_id, "Third");
+        let head_id = commit_node(&root, &artwork_id, &branch_id, "Third");
 
         // 中间节点改为检查点后持有自己的 snapshot：删掉这份文件，就是「文件不在了」。
         crate::backup::ensure_checkpoint(
             &root,
+            &artwork_id,
             &damaged_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
         )
         .unwrap();
-        let record = history::load_node(&root, &damaged_id).unwrap();
+        let record = history::load_node(&handle(&root, &artwork_id), &damaged_id).unwrap();
         let snapshot =
             storage::resolve_path(&root, record.snapshot_path.as_deref().unwrap()).unwrap();
         fs::remove_file(&snapshot).unwrap();
 
         // head 的 snapshot 被改坏：内容级校验能读出来但摘要对不上。
-        let head = history::load_node(&root, &head_id).unwrap();
+        let head = history::load_node(&handle(&root, &artwork_id), &head_id).unwrap();
         let head_snapshot =
             storage::resolve_path(&root, head.snapshot_path.as_deref().unwrap()).unwrap();
         let mut bytes = fs::read(&head_snapshot).unwrap();
@@ -2107,7 +2206,7 @@ mod tests {
 
         crate::backup::scrub_history(&root, &CancelToken::standalone(), |_, _| {}).unwrap_err();
 
-        let listing = history::list(&root, &artwork_id).unwrap();
+        let listing = history::list(&handle(&root, &artwork_id)).unwrap();
         let node = |id: &str| {
             listing
                 .nodes
@@ -2152,18 +2251,19 @@ mod tests {
     #[test]
     fn repository_scrub_keeps_the_other_branch_healthy_when_one_breaks() {
         let (directory, root, source, artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "A");
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "A");
         fs::write(&source, b"B content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "B");
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "B");
         fs::write(&source, b"C content").unwrap();
-        let third_id = commit_node(&root, &branch_id, "C");
+        let third_id = commit_node(&root, &artwork_id, &branch_id, "C");
         fs::write(&source, b"D content").unwrap();
-        let head_id = commit_node(&root, &branch_id, "D");
+        let head_id = commit_node(&root, &artwork_id, &branch_id, "D");
 
         // 从 B 分叉出 A-B-E-F，两条分支共同持有 A、B。分叉先把 B 立为检查点
         // （与 `fork_branch` 用例同一条路径），B 因此有自己的物化起点。
         crate::backup::ensure_checkpoint(
             &root,
+            &artwork_id,
             &second_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -2171,22 +2271,27 @@ mod tests {
         .unwrap();
         let fork_source = directory.path().join("fork.bin");
         fs::write(&fork_source, b"E content").unwrap();
-        let fork_branch =
-            history::create_branch(&root, &artwork_id, &second_id, "Fork", &fork_source, true)
-                .unwrap();
-        let fork_first_id = commit_node(&root, &fork_branch, "E");
+        let fork_branch = history::create_branch(
+            &handle(&root, &artwork_id),
+            &second_id,
+            "Fork",
+            &fork_source,
+            true,
+        )
+        .unwrap();
+        let fork_first_id = commit_node(&root, &artwork_id, &fork_branch, "E");
         fs::write(&fork_source, b"F content").unwrap();
-        let fork_head_id = commit_node(&root, &fork_branch, "F");
+        let fork_head_id = commit_node(&root, &artwork_id, &fork_branch, "F");
 
         // 只删掉 D 自己的 snapshot：A、B、C 的文件都还在。
-        let record = history::load_node(&root, &head_id).unwrap();
+        let record = history::load_node(&handle(&root, &artwork_id), &head_id).unwrap();
         let snapshot =
             storage::resolve_path(&root, record.snapshot_path.as_deref().unwrap()).unwrap();
         fs::remove_file(&snapshot).unwrap();
 
         crate::backup::scrub_history(&root, &CancelToken::standalone(), |_, _| {}).unwrap_err();
 
-        let listing = history::list(&root, &artwork_id).unwrap();
+        let listing = history::list(&handle(&root, &artwork_id)).unwrap();
         let issue = |id: &str| {
             listing
                 .nodes
@@ -2227,13 +2332,13 @@ mod tests {
 
     #[test]
     fn manual_reverify_helpers_cover_the_whole_branch_chain() {
-        let (_directory, root, source, _artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let (_directory, root, source, artwork_id, branch_id) = fixture();
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        let second_id = commit_node(&root, &branch_id, "Second");
+        let second_id = commit_node(&root, &artwork_id, &branch_id, "Second");
 
         assert_eq!(
-            history::branch_verification_inventory(&root, &branch_id)
+            history::branch_verification_inventory(&handle(&root, &artwork_id), &branch_id)
                 .unwrap()
                 .into_iter()
                 .map(|node| node.id)
@@ -2241,20 +2346,20 @@ mod tests {
             [first_id.clone(), second_id.clone()]
         );
 
-        history::mark_node_verify_error(&root, &first_id, "旧错误").unwrap();
-        history::mark_node_verify_error(&root, &second_id, "旧错误").unwrap();
+        history::mark_node_verify_error(&handle(&root, &artwork_id), &first_id, "旧错误").unwrap();
+        history::mark_node_verify_error(&handle(&root, &artwork_id), &second_id, "旧错误").unwrap();
         assert_eq!(pending_verify_count(&root), 0);
 
-        history::clear_branch_verify_errors(&root, &branch_id).unwrap();
+        history::clear_branch_verify_errors(&handle(&root, &artwork_id), &branch_id).unwrap();
         assert_eq!(pending_verify_count(&root), 2);
     }
 
     #[test]
     fn snapshot_creation_requeues_every_node_of_the_artwork() {
-        let (directory, root, source, _artwork_id, branch_id) = fixture();
-        let first_id = commit_node(&root, &branch_id, "First");
+        let (directory, root, source, artwork_id, branch_id) = fixture();
+        let first_id = commit_node(&root, &artwork_id, &branch_id, "First");
         fs::write(&source, b"changed content").unwrap();
-        commit_node(&root, &branch_id, "Second");
+        commit_node(&root, &artwork_id, &branch_id, "Second");
         make_repository_silent(&root);
         let state = BackupState::default();
         state.set_window_idle(true);
@@ -2263,6 +2368,7 @@ mod tests {
 
         crate::backup::ensure_checkpoint(
             &root,
+            &artwork_id,
             &first_id,
             &CancelToken::standalone(),
             ChunkWriteOptions::V1,
@@ -2324,7 +2430,7 @@ mod tests {
         );
 
         // 跳过不等于失败：分支记录保持干净，退避也不推进。
-        let branch = history::list(&root, &artwork_id)
+        let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);

@@ -3,14 +3,14 @@
 //! 存储元数据统一由 `refresh_storage_metadata` 从图推导；调用方只负责发布文件
 //! 并在事务外决定是否重放清理队列。
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::{cleanup, storage};
+use crate::{
+    cleanup,
+    storage::{self, ArtworkHandle},
+};
 
 use super::super::verification_repository::clear_artwork_verification;
 
@@ -32,10 +32,11 @@ pub(super) const STORAGE_METADATA_SET: &str = "delta_path = (SELECT edge.delta_p
 /// Load one node's derived thumbnail. The graph/list queries never select the
 /// BLOB, so previews are fetched only when the inspector asks for them.
 pub(crate) fn load_thumbnail(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
 ) -> Result<Option<(Vec<u8>, i64)>, String> {
-    let stored: Option<(Option<Vec<u8>>, Option<i64>)> = storage::open(root)?
+    let stored: Option<(Option<Vec<u8>>, Option<i64>)> = handle
+        .open_data()?
         .query_row(
             "SELECT thumbnail, thumbnail_version FROM history_nodes WHERE id = ?1",
             [history_id],
@@ -54,12 +55,13 @@ pub(crate) fn load_thumbnail(
 /// rows means the id does not belong to this repository, which callers run under
 /// the shared run lock and treat as an error rather than a silent no-op.
 pub(crate) fn store_thumbnail(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     bytes: &[u8],
     version: i64,
 ) -> Result<(), String> {
-    let changed = storage::open(root)?
+    let changed = handle
+        .open_data()?
         .execute(
             "UPDATE history_nodes SET thumbnail = ?2, thumbnail_version = ?3 WHERE id = ?1",
             params![history_id, bytes, version],
@@ -107,13 +109,13 @@ pub(super) fn refresh_storage_metadata(
 /// `pending_file_cleanup`，由调用方在成功后重放；返回已入队的 cleanup id。
 /// 首次登记（节点原本没有 snapshot，例如建立发布检查点）返回空。
 pub(crate) fn set_snapshot(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     relative_path: &str,
     file_size: u64,
     checkpoint: bool,
 ) -> Result<Vec<String>, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let previous: Option<(Option<String>, String)> = transaction
         .query_row(
@@ -156,12 +158,13 @@ pub(crate) fn set_snapshot(
     Ok(cleanup_ids)
 }
 
-pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
-    root.join("artworks").join(artwork_id)
+/// 作品目录：路径口径由 `storage` 统一持有（作品库同目录）。
+pub(crate) fn artwork_directory(handle: &ArtworkHandle) -> PathBuf {
+    storage::artwork_directory(handle.repository_root(), handle.artwork_id())
 }
 
-pub(crate) fn ensure_directories(root: &Path, artwork_id: &str) -> Result<(), String> {
-    let directory = artwork_directory(root, artwork_id);
+pub(crate) fn ensure_directories(handle: &ArtworkHandle) -> Result<(), String> {
+    let directory = artwork_directory(handle);
     for name in ["snapshots", "deltas", "temp"] {
         fs::create_dir_all(directory.join(name))
             .map_err(|error| format!("无法创建 Artwork 存储目录：{error}"))?;

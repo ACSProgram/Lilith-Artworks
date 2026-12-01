@@ -13,7 +13,7 @@ export function useBranchSettingsDraft(
   branch: ArtworkBranch,
   disabled: boolean,
   saveLocked: boolean,
-  onSave: (request: UpdateBranchBackupRequest) => Promise<void>,
+  onSave: (request: Omit<UpdateBranchBackupRequest, "artworkId">) => Promise<void>,
 ) {
   const [title, setTitle] = useState(branch.title);
   const [enabled, setEnabled] = useState(branch.backupEnabled);

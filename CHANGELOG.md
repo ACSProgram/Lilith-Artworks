@@ -15,6 +15,21 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Changed
+
+- Prepare the v7 per-artwork database layout. The v7 root and artwork schema
+  groups, a table-ownership manifest, `artwork_meta`, the artwork database
+  handle, and the `bold` / `italic` / `underline` text columns are finalized,
+  and every database open now goes through an explicit repository scope.
+  Runtime behavior is unchanged: repositories still use the v6 single database,
+  and artwork databases arrive with the split migration.
+- Artwork-scoped commands now carry an explicit artwork ID, and the history,
+  backup, authenticity, and pin-board repositories open through the artwork
+  database handle. The handle still resolves to the root database until the
+  split migration, so runtime behavior is unchanged. The pin-board trash now
+  lists and clears only the current artwork's boards; that is the one
+  intentional behavior change in this step.
+
 ## 0.3.0 - 2026-12-01
 
 ### Fixed

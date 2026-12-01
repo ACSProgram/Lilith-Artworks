@@ -64,6 +64,7 @@ async function clipboardImageBytes(): Promise<number[] | null> {
 
 export interface PinBoardTransfersOptions {
   active: boolean;
+  artworkId: string;
   rendererRef: MutableRefObject<PinBoardRenderer | null>;
   selected: number | null;
   /** 排队中的笔迹提交按入队时的画板写，切走之后不再动旧画板。 */
@@ -103,6 +104,7 @@ export interface PinBoardTransfers {
 
 export function usePinBoardTransfers({
   active,
+  artworkId,
   rendererRef,
   selected,
   selectedBoardRef,
@@ -246,6 +248,7 @@ export function usePinBoardTransfers({
         await replaceAfterImageMutation(selected, (renderer, revision) => {
           const [centerX, centerY] = renderer.placementPoint;
           return pinBoardApi.importPinBoardClipboardImage(
+            artworkId,
             selected,
             bytes,
             centerX,
@@ -280,6 +283,7 @@ export function usePinBoardTransfers({
       await replaceAfterImageMutation(selected, (renderer, revision) => {
         const [centerX, centerY] = renderer.placementPoint;
         return pinBoardApi.importPinBoardImages(
+          artworkId,
           selected,
           paths,
           centerX,
@@ -297,7 +301,7 @@ export function usePinBoardTransfers({
       setTransferProgress(null);
       transferBusyRef.current = false;
     }
-  }, [arrangementGapRatio, rendererRef, replaceAfterImageMutation, selected, setStatus]);
+  }, [arrangementGapRatio, artworkId, rendererRef, replaceAfterImageMutation, selected, setStatus]);
 
   const importDroppedFiles = useCallback(async (
     files: FileList,
@@ -349,6 +353,7 @@ export function usePinBoardTransfers({
         const result = await replaceAfterImageMutation(
           selected,
           (_renderer, revision) => pinBoardApi.importPinBoardClipboardImage(
+            artworkId,
             selected,
             bytes,
             centerX,
@@ -386,7 +391,7 @@ export function usePinBoardTransfers({
       setTransferProgress(null);
       transferBusyRef.current = false;
     }
-  }, [arrangementGapRatio, rendererRef, replaceAfterImageMutation, selected, setStatus]);
+  }, [arrangementGapRatio, artworkId, rendererRef, replaceAfterImageMutation, selected, setStatus]);
 
   /**
    * 提交新建文字：先把未保存的改动落地，再用创建命令一次写库。
@@ -413,6 +418,7 @@ export function usePinBoardTransfers({
       // 保存期间切走了画板：目标与基线会分叉，命令不能发。
       if (current.currentBoardId !== boardId) return "画板已切换，文字尚未添加";
       const result = await pinBoardApi.createPinBoardText(
+        artworkId,
         boardId,
         request.text,
         request.fontSize,
@@ -440,7 +446,7 @@ export function usePinBoardTransfers({
     } finally {
       transferBusyRef.current = false;
     }
-  }, [rendererRef, selected, setInteraction, setStatus]);
+  }, [artworkId, rendererRef, selected, setInteraction, setStatus]);
 
   /**
    * 提交一笔刚画完的笔迹。
@@ -473,6 +479,7 @@ export function usePinBoardTransfers({
       if (current.currentBoardId !== boardId) return;
       try {
         const result = await pinBoardApi.createPinBoardStroke(
+          artworkId,
           boardId,
           strokeToolId(request.tool),
           request.color,
@@ -497,7 +504,7 @@ export function usePinBoardTransfers({
         }
       }
     }).catch((error) => setStatus(errorMessage(error)));
-  }, [rendererRef, selectedBoardRef, setInteraction, setStatus]);
+  }, [artworkId, rendererRef, selectedBoardRef, setInteraction, setStatus]);
 
   const exportImages = useCallback(async () => {
     const current = rendererRef.current;
@@ -522,6 +529,7 @@ export function usePinBoardTransfers({
         cancellable: true,
       });
       const count = await pinBoardApi.exportPinBoardImages(
+        artworkId,
         selected,
         itemIds,
         directory,
@@ -533,7 +541,7 @@ export function usePinBoardTransfers({
       setTransferProgress(null);
       transferBusyRef.current = false;
     }
-  }, [rendererRef, selected, setStatus]);
+  }, [artworkId, rendererRef, selected, setStatus]);
 
   /**
    * 取消当前传输。

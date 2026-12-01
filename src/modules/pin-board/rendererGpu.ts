@@ -551,13 +551,14 @@ export function estimatedResidentBytes(image: PinBoardItem, maxDimension: number
 
 export async function loadTexture(
   gpu: GpuState,
+  artworkId: string,
   image: PinBoardItem,
   maxDimension: number,
 ): Promise<LoadedTexture> {
   // 位图读仓库内的 DDS；文字由前端按同一请求长边栅格化，随后共用 RGBA 上传路径。
   const response = image.kind === "text"
     ? textRgbaPayload(image, maxDimension)
-    : await pinBoardApi.readPinBoardTexture(image.boardId, image.itemId, maxDimension);
+    : await pinBoardApi.readPinBoardTexture(artworkId, image.boardId, image.itemId, maxDimension);
   // 画板切换会先销毁旧设备，但旧 IPC 读取可能稍后才返回。不要让这个返回值继续
   // 触碰已经释放的 WebGPU 对象——此前会直接进入 createTexture/writeTexture，在
   // WebView2 的 GPU 路径上形成悬空设备调用。

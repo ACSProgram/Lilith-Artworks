@@ -141,13 +141,14 @@ pub(crate) async fn update_artwork_branch(
 
 #[tauri::command]
 pub(crate) async fn delete_artwork_branch(
+    artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<history::ArtworkHistory, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::History, move |context| {
-            usecases::history::delete_branch(context, &branch_id)
+            usecases::history::delete_branch(context, &artwork_id, &branch_id)
         })
         .await
         .map_err(String::from)
@@ -192,13 +193,14 @@ pub(crate) async fn enter_branch_publication(
 
 #[tauri::command]
 pub(crate) async fn cancel_branch_publication(
+    artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<crate::cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
-            usecases::authenticity::cancel_publication(context, &branch_id)
+            usecases::authenticity::cancel_publication(context, &artwork_id, &branch_id)
         })
         .await
         .map_err(String::from)
@@ -206,13 +208,14 @@ pub(crate) async fn cancel_branch_publication(
 
 #[tauri::command]
 pub(crate) async fn delete_certification_record(
+    artwork_id: String,
     record_id: String,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<crate::cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
-            usecases::authenticity::delete_certification_record(context, &record_id)
+            usecases::authenticity::delete_certification_record(context, &artwork_id, &record_id)
         })
         .await
         .map_err(String::from)

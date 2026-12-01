@@ -4,11 +4,14 @@
 //! snapshot/delta 入队 `pending_file_cleanup`；本模块不读取 ChunkFile，也不
 //! 负责建立检查点（由应用层在删除前调用 backup 能力完成）。
 
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::{cleanup, storage};
+use crate::{
+    cleanup,
+    storage::{self, ArtworkHandle},
+};
 
 use super::{BranchDeletion, HistoryDeletion};
 
@@ -16,11 +19,11 @@ use super::{BranchDeletion, HistoryDeletion};
 /// 边界。生产路径走 [`delete_subtree_prechecked`]。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn delete_subtree(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     branch_id: &str,
 ) -> Result<HistoryDeletion, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id = ensure_subtree_deletable(&transaction, history_id, branch_id)?;
     let deletion = delete_subtree_rows(&transaction, history_id, branch_id, &artwork_id)?;
@@ -32,12 +35,12 @@ pub(crate) fn delete_subtree(
 /// [`preflight_subtree_deletion`]。调用方用它在「预检 → 固化父节点检查点 → 删除」
 /// 之间只遍历一次子树；这里仍会复查节点归属与分支，防止预检之后图被改写。
 pub(crate) fn delete_subtree_prechecked(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     branch_id: &str,
     preflight: &SubtreeDeletionPreflight,
 ) -> Result<HistoryDeletion, String> {
-    let mut connection = storage::open(root)?;
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id: String = transaction
         .query_row(
@@ -228,11 +231,11 @@ pub(crate) struct SubtreeDeletionPreflight {
 /// 只读预检：节点必须属于该分支的当前祖先链、子树不含已发布节点，且没有其它
 /// 分支指向这段历史。返回归属作品与分支，供预检版删除复用并复查。
 pub(crate) fn preflight_subtree_deletion(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     branch_id: &str,
 ) -> Result<SubtreeDeletionPreflight, String> {
-    let connection = storage::open(root)?;
+    let connection = handle.open_data()?;
     let artwork_id = ensure_subtree_deletable(&connection, history_id, branch_id)?;
     Ok(SubtreeDeletionPreflight {
         artwork_id,
@@ -328,8 +331,11 @@ fn subtree_contains_publication(
 /// 作为候选；事务提交前复查当前图是否仍引用这些路径（事务可见本事务的删除结果），
 /// 只把已无引用的文件入队 `pending_file_cleanup`（原因 `history_branch_deletion`），
 /// 由调用方在提交成功后重放。仍被共享祖先或其它分支引用的文件保留。
-pub(crate) fn delete_branch(root: &Path, branch_id: &str) -> Result<BranchDeletion, String> {
-    let mut connection = storage::open(root)?;
+pub(crate) fn delete_branch(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<BranchDeletion, String> {
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch: Option<(String, Option<String>, bool)> = transaction
         .query_row(
@@ -470,11 +476,11 @@ const RESET_BRANCH_TITLE: &str = "主分支";
 ///
 /// 返回已入队的清理 id，由调用方在提交成功后重放。
 pub(crate) fn reset_artwork_history(
-    root: &Path,
-    artwork_id: &str,
+    handle: &ArtworkHandle,
     backup_quick_enabled: bool,
 ) -> Result<Vec<String>, String> {
-    let mut connection = storage::open(root)?;
+    let artwork_id = handle.artwork_id();
+    let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_exists: bool = transaction
         .query_row(
@@ -624,9 +630,10 @@ mod tests {
         let artwork =
             crate::library::create_artwork(&root, None, "Artwork", "Main", &main_source, false)
                 .unwrap();
+        let handle = storage::ArtworkHandle::new(&root, &artwork.artwork_id).unwrap();
         let root_node = "root-node";
         commit(
-            &root,
+            &handle,
             HistoryCommit {
                 id: root_node,
                 branch_id: &artwork.branch_id,
@@ -647,17 +654,9 @@ mod tests {
             },
         )
         .unwrap();
-        let branch_id = create_branch(
-            &root,
-            &artwork.artwork_id,
-            root_node,
-            "Fork",
-            &fork_source,
-            false,
-        )
-        .unwrap();
+        let branch_id = create_branch(&handle, root_node, "Fork", &fork_source, false).unwrap();
         commit(
-            &root,
+            &handle,
             HistoryCommit {
                 id: "fork-node",
                 branch_id: &branch_id,
@@ -679,7 +678,7 @@ mod tests {
         )
         .unwrap();
 
-        let deletion = delete_branch(&root, &branch_id).unwrap();
+        let deletion = delete_branch(&handle, &branch_id).unwrap();
 
         // 只属于该分支的 snapshot 与边 delta 在事务内入队；共享的祖先 snapshot
         // 仍被主分支引用，因此不入队。删除本身由调用方在提交成功后重放。
@@ -701,8 +700,7 @@ mod tests {
         // 先从 root 分叉再让主线继续提交：root 因此是检查点，提交不会把它的
         // snapshot 提前入队，重置时的清理队列只包含这次重置释放的文件。
         let fork_branch = create_branch(
-            &fixture.root,
-            &fixture.artwork_id,
+            &fixture.handle(),
             "root",
             "Fork",
             &fixture.fork_source,
@@ -712,9 +710,9 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "head", Some("root"), 2);
         fixture.commit_node(&fork_branch, "fork-head", Some("root"), 3);
 
-        let cleanup_ids = reset_artwork_history(&fixture.root, &fixture.artwork_id, false).unwrap();
+        let cleanup_ids = reset_artwork_history(&fixture.handle(), false).unwrap();
 
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM branches WHERE artwork_id = ?1),
@@ -761,7 +759,7 @@ mod tests {
     fn artwork_reset_refuses_published_artwork() {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
-        storage::open(&fixture.root)
+        storage::open_repository(&fixture.root)
             .unwrap()
             .execute(
                 "INSERT INTO final_artifacts
@@ -771,10 +769,10 @@ mod tests {
             )
             .unwrap();
 
-        let error = reset_artwork_history(&fixture.root, &fixture.artwork_id, false).unwrap_err();
+        let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
 
         assert!(error.contains("最终成品"), "{error}");
-        let nodes: i64 = storage::open(&fixture.root)
+        let nodes: i64 = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM history_nodes", [], |row| row.get(0))
             .unwrap();
@@ -788,7 +786,7 @@ mod tests {
     fn artwork_reset_rolls_back_when_the_cross_domain_timestamp_update_fails() {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
-        storage::open(&fixture.root)
+        storage::open_repository(&fixture.root)
             .unwrap()
             .execute_batch(
                 "CREATE TRIGGER fail_library_timestamp
@@ -797,10 +795,10 @@ mod tests {
             )
             .unwrap();
 
-        let error = reset_artwork_history(&fixture.root, &fixture.artwork_id, false).unwrap_err();
+        let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
         assert!(error.contains("数据库操作失败"), "{error}");
 
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM branches WHERE artwork_id = ?1),
@@ -834,7 +832,7 @@ mod tests {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
         fixture.commit_node(&fixture.main_branch_id, "published", Some("root"), 2);
-        storage::open(&fixture.root)
+        storage::open_repository(&fixture.root)
             .unwrap()
             .execute(
                 "INSERT INTO final_artifacts
@@ -844,8 +842,9 @@ mod tests {
             )
             .unwrap();
 
-        let error = preflight_subtree_deletion(&fixture.root, "published", &fixture.main_branch_id)
-            .unwrap_err();
+        let error =
+            preflight_subtree_deletion(&fixture.handle(), "published", &fixture.main_branch_id)
+                .unwrap_err();
 
         assert!(error.contains("已发布节点"), "{error}");
     }
@@ -857,8 +856,7 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "cut", Some("root"), 2);
         fixture.commit_node(&fixture.main_branch_id, "main-head", Some("cut"), 3);
         let fork_branch = create_branch(
-            &fixture.root,
-            &fixture.artwork_id,
+            &fixture.handle(),
             "root",
             "Fork",
             &fixture.fork_source,
@@ -866,7 +864,7 @@ mod tests {
         )
         .unwrap();
         fixture.commit_node(&fork_branch, "fork-head", Some("root"), 4);
-        storage::open(&fixture.root)
+        storage::open_repository(&fixture.root)
             .unwrap()
             .execute(
                 "UPDATE branches SET updated_ms = 777 WHERE id = ?1",
@@ -876,11 +874,16 @@ mod tests {
 
         // 生产路径：预检一次后把结论交给预检版删除（中间还要固化父节点检查点）。
         let preflight =
-            preflight_subtree_deletion(&fixture.root, "cut", &fixture.main_branch_id).unwrap();
-        delete_subtree_prechecked(&fixture.root, "cut", &fixture.main_branch_id, &preflight)
-            .unwrap();
+            preflight_subtree_deletion(&fixture.handle(), "cut", &fixture.main_branch_id).unwrap();
+        delete_subtree_prechecked(
+            &fixture.handle(),
+            "cut",
+            &fixture.main_branch_id,
+            &preflight,
+        )
+        .unwrap();
 
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         let main_head: Option<String> = connection
             .query_row(
                 "SELECT head_history_id FROM branches WHERE id = ?1",
@@ -906,15 +909,14 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
         fixture.commit_node(&fixture.main_branch_id, "cut", Some("root"), 2);
         let fork_branch = create_branch(
-            &fixture.root,
-            &fixture.artwork_id,
+            &fixture.handle(),
             "root",
             "Fork",
             &fixture.fork_source,
             false,
         )
         .unwrap();
-        let connection = storage::open(&fixture.root).unwrap();
+        let connection = storage::open_repository(&fixture.root).unwrap();
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = OFF;
@@ -929,7 +931,7 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        let error = delete_subtree(&fixture.root, "cut", &fixture.main_branch_id).unwrap_err();
+        let error = delete_subtree(&fixture.handle(), "cut", &fixture.main_branch_id).unwrap_err();
 
         assert!(error.contains("数据库操作失败"), "{error}");
     }

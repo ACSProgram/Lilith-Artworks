@@ -7,18 +7,20 @@ use std::{collections::HashMap, path::Path};
 
 use rusqlite::params;
 
-use crate::storage;
+use crate::storage::{self, ArtworkHandle};
 
 use super::{classify_verify_failure, NodeVerifyIssue, VerifyChainNode, VerifyNodeTarget};
 
-/// 全库扫描一次读出所有节点的链元数据，之后沿链走完整个仓库不再查库。
+/// 一个作品的全部节点的链元数据，之后沿链走完整个作品不再查库。
 ///
 /// `delta_path` 取自节点的入边（`history_edges.child_history_id = id`），与
 /// `materialization_chain` 的口径一致：它是「本节点的内容还原出父节点」的反向
 /// 增量。空串按「没有增量」处理（检查点父节点名下的合法记账），兼容列只在没有
 /// 边记录时兜底。
-pub(crate) fn verification_inventory(root: &Path) -> Result<Vec<VerifyChainNode>, String> {
-    let connection = storage::open(root)?;
+pub(crate) fn artwork_verification_inventory(
+    handle: &ArtworkHandle,
+) -> Result<Vec<VerifyChainNode>, String> {
+    let connection = handle.open_data()?;
     collect_verify_nodes(
         &connection,
         "SELECT node.id, node.parent_id, node.sha256, node.snapshot_path,
@@ -34,10 +36,10 @@ pub(crate) fn verification_inventory(root: &Path) -> Result<Vec<VerifyChainNode>
 /// 单条分支祖先链的节点元数据，字段口径与 [`verification_inventory`] 一致，
 /// 只是范围收在该分支 head 到根节点之间。手动重查按这条链走，不读取其它分支。
 pub(crate) fn branch_verification_inventory(
-    root: &Path,
+    handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<Vec<VerifyChainNode>, String> {
-    let connection = storage::open(root)?;
+    let connection = handle.open_data()?;
     collect_verify_nodes(
         &connection,
         "WITH RECURSIVE ancestors(id) AS (
@@ -92,10 +94,10 @@ pub(crate) fn list_pending_verify_nodes(
     root: &Path,
     limit: usize,
 ) -> Result<Vec<VerifyNodeTarget>, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
-            "SELECT node.id
+            "SELECT node.artwork_id, node.id
              FROM history_nodes node
              JOIN library_nodes artwork ON artwork.id = node.artwork_id
              WHERE artwork.trashed_ms IS NULL
@@ -109,7 +111,8 @@ pub(crate) fn list_pending_verify_nodes(
     let targets = statement
         .query_map([limit], |row| {
             Ok(VerifyNodeTarget {
-                history_id: row.get(0)?,
+                artwork_id: row.get(0)?,
+                history_id: row.get(1)?,
             })
         })
         .map_err(storage::database_error)?
@@ -120,7 +123,7 @@ pub(crate) fn list_pending_verify_nodes(
 
 /// 与 [`list_pending_verify_nodes`] 同一口径的只读计数，供设置页展示。
 pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
-    storage::open(root)?
+    storage::open_repository(root)?
         .query_row(
             "SELECT COUNT(*)
              FROM history_nodes node
@@ -135,8 +138,11 @@ pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
 }
 
 /// 清除整条分支链的失败摘要，使这些节点重新进入自动队列；已通过校验的状态保留。
-pub(crate) fn clear_branch_verify_errors(root: &Path, branch_id: &str) -> Result<(), String> {
-    let connection = storage::open(root)?;
+pub(crate) fn clear_branch_verify_errors(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<(), String> {
+    let connection = handle.open_data()?;
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM branches WHERE id = ?1)",
@@ -186,9 +192,9 @@ pub(crate) struct VerificationWriter {
 }
 
 impl VerificationWriter {
-    pub(crate) fn open(root: &Path) -> Result<Self, String> {
+    pub(crate) fn open(handle: &ArtworkHandle) -> Result<Self, String> {
         Ok(Self {
-            connection: storage::open(root)?,
+            connection: handle.open_data()?,
             pending: Vec::with_capacity(VERIFICATION_BATCH_SIZE),
         })
     }
@@ -255,34 +261,35 @@ impl VerificationWriter {
 /// 走 [`VerificationWriter`]。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mark_node_verified(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     verified_ms: i64,
 ) -> Result<(), String> {
-    record_node_verification(root, history_id, Some(verified_ms), None)
+    record_node_verification(handle, history_id, Some(verified_ms), None)
 }
 
 /// 记录一个节点的校验失败；失败节点退出自动队列，直到被改写或手动重查。只由测试
 /// 直接调用，生产路径走 [`VerificationWriter`]。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mark_node_verify_error(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     error: &str,
 ) -> Result<(), String> {
-    record_node_verification(root, history_id, None, Some(error))
+    record_node_verification(handle, history_id, None, Some(error))
 }
 
 /// 写入节点级校验状态。调用方都在共享运行锁内，节点不可能在校验与写回之间消失，
 /// 因此 0 行受影响只可能是 id 不属于本仓库，按错误处理而不是静默忽略。
 #[cfg_attr(not(test), allow(dead_code))]
 fn record_node_verification(
-    root: &Path,
+    handle: &ArtworkHandle,
     history_id: &str,
     verified_ms: Option<i64>,
     error: Option<&str>,
 ) -> Result<(), String> {
-    let changed = storage::open(root)?
+    let changed = handle
+        .open_data()?
         .execute(
             "UPDATE history_nodes SET verified_ms = ?2, verify_error = ?3 WHERE id = ?1",
             params![history_id, verified_ms, error],
@@ -435,7 +442,7 @@ mod tests {
         let fixture = HistoryFixture::new();
         fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
 
-        let mut writer = VerificationWriter::open(&fixture.root).unwrap();
+        let mut writer = VerificationWriter::open(&fixture.handle()).unwrap();
         writer.record_verified("root", 123).unwrap();
         assert_eq!(
             verification_state(&fixture.root),
@@ -446,7 +453,7 @@ mod tests {
         assert_eq!(verification_state(&fixture.root), (Some(123), None));
 
         // 第 128 条触发一次提交；之后累积的一条在丢弃写入器时被放弃。
-        let mut writer = VerificationWriter::open(&fixture.root).unwrap();
+        let mut writer = VerificationWriter::open(&fixture.handle()).unwrap();
         for _ in 0..VERIFICATION_BATCH_SIZE {
             writer.record_verified("root", 456).unwrap();
         }
@@ -465,7 +472,7 @@ mod tests {
     }
 
     fn verification_state(root: &Path) -> (Option<i64>, Option<String>) {
-        storage::open(root)
+        storage::open_repository(root)
             .unwrap()
             .query_row(
                 "SELECT verified_ms, verify_error FROM history_nodes WHERE id = 'root'",

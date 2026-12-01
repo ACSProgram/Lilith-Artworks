@@ -30,6 +30,7 @@ import type { PinBoardEditableItem, PinBoardItem } from "./types";
 
 /** 渲染器导出的待结算快照。`items` 是完整条目（含位图/文字各自的字段），供再次装载时还原画布。 */
 export interface PendingBoardSettle {
+  artworkId: string;
   boardId: number;
   /** 导出时的 revision；写回前会被队列记录的最新值覆盖（见 `resolveBoardRevision`）。 */
   revision: string;
@@ -256,7 +257,7 @@ function drain(): Promise<void> {
 }
 
 async function writeEntry(entry: Entry): Promise<void> {
-  const { boardId, items } = entry.snapshot;
+  const { artworkId, boardId, items } = entry.snapshot;
   entry.running = true;
   // 导出快照时该画板可能还有一次保存正在飞行：先让它落地，否则这里会拿着旧 revision
   // 被后端判成「画板已被其他程序修改」。它落地后会把新 revision 记进账本。
@@ -271,7 +272,7 @@ async function writeEntry(entry: Entry): Promise<void> {
   const revision = resolveBoardRevision(boardId, entry.snapshot.revision);
   const started = performance.now();
   try {
-    const result = await pinBoardApi.savePinBoard(boardId, editableItems(items), revision);
+    const result = await pinBoardApi.savePinBoard(artworkId, boardId, editableItems(items), revision);
     recordBoardRevision(boardId, result.revision);
     // 写回期间用户可能已经切回这块画板（`takeBoardSettle` 取走了快照）：那就不要再动它，
     // 内容已经交回渲染器。
@@ -284,7 +285,7 @@ async function writeEntry(entry: Entry): Promise<void> {
       `pin-board settle saved: boardId=${boardId}, items=${items.length}, elapsedMs=${Math.round(performance.now() - started)}`,
     );
     // 保存已经落库，剩下的只是回收软删除条目；失败不影响数据，因此只记日志。
-    if (items.some((item) => item.deleted)) void pruneBoard(boardId, result.revision, 0);
+    if (items.some((item) => item.deleted)) void pruneBoard(artworkId, boardId, result.revision, 0);
   } catch (error) {
     if (entries.get(boardId) !== entry) return;
     if (isRetryableSettleError(error)) {
@@ -316,9 +317,15 @@ async function writeEntry(entry: Entry): Promise<void> {
  * 全部失败只写日志——数据已经落库，残留的条目记录与 DDS 会由下一次保存、退出结算或
  * 设置页的清理扫描收走。
  */
-async function pruneBoard(boardId: number, revision: string, attempt: number): Promise<void> {
+async function pruneBoard(
+  artworkId: string,
+  boardId: number,
+  revision: string,
+  attempt: number,
+): Promise<void> {
   try {
     const result = await pinBoardApi.finalizePinBoard(
+      artworkId,
       boardId,
       resolveBoardRevision(boardId, revision),
     );
@@ -327,7 +334,7 @@ async function pruneBoard(boardId: number, revision: string, attempt: number): P
   } catch (error) {
     const delay = PRUNE_RETRY_DELAYS_MS[attempt];
     if (delay !== undefined) {
-      window.setTimeout(() => void pruneBoard(boardId, revision, attempt + 1), delay);
+      window.setTimeout(() => void pruneBoard(artworkId, boardId, revision, attempt + 1), delay);
       return;
     }
     diagnosticsLog(

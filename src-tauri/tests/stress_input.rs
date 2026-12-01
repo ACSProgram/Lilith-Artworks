@@ -69,7 +69,7 @@ fn k1_unicode_titles_round_trip_character_for_character() {
     ];
 
     let fixture = ArtworkFixture::new();
-    let mut branches = Vec::with_capacity(TITLES.len());
+    let mut artworks = Vec::with_capacity(TITLES.len());
     let mut first = None;
     for (index, title) in TITLES.iter().enumerate() {
         let source = fixture.workspace.work(&format!("input-{index}.bin"));
@@ -77,8 +77,10 @@ fn k1_unicode_titles_round_trip_character_for_character() {
         let created = create_artwork(&fixture, title, &source);
         created.expect_ok();
         let branch = created.data_str("branchId");
+        let artwork = created.data_str("artworkId");
         assert!(!branch.is_empty(), "{}", created.describe());
-        branches.push(branch);
+        assert!(!artwork.is_empty(), "{}", created.describe());
+        artworks.push((artwork, branch));
         first.get_or_insert(created);
     }
 
@@ -107,9 +109,10 @@ fn k1_unicode_titles_round_trip_character_for_character() {
     // 功能闭环：给 emoji 标题的作品提交两个版本，恢复旧版本必须逐位一致。
     let source = fixture.workspace.work("input-1.bin");
     write_work_file(&source, 40 * 1024, 0x711);
+    let (emoji_artwork, emoji_branch) = &artworks[1];
     let committed = fixture
-        .command("commit")
-        .arg("branch", &branches[1])
+        .artwork_command_for(emoji_artwork, "commit")
+        .arg("branch", emoji_branch)
         .arg("commit-kind", "manual")
         .arg("note", "emoji v1")
         .finish();
@@ -119,8 +122,8 @@ fn k1_unicode_titles_round_trip_character_for_character() {
 
     write_work_file(&source, 48 * 1024, 0x721);
     fixture
-        .command("commit")
-        .arg("branch", &branches[1])
+        .artwork_command_for(emoji_artwork, "commit")
+        .arg("branch", emoji_branch)
         .arg("commit-kind", "manual")
         .arg("note", "emoji v2")
         .finish()
@@ -128,7 +131,7 @@ fn k1_unicode_titles_round_trip_character_for_character() {
 
     let output = fixture.workspace.out("k1-oldest.bin");
     fixture
-        .command("restore")
+        .artwork_command_for(emoji_artwork, "restore")
         .arg("history", &node)
         .arg("output", output.to_string_lossy())
         .finish()
@@ -291,10 +294,11 @@ fn k4_non_ascii_and_spaced_paths_work_end_to_end() {
     let created = create_artwork(&fixture, "Path domain", &source);
     created.expect_ok();
     let branch = created.data_str("branchId");
+    let artwork = created.data_str("artworkId");
 
     write_work_file(&source, 28 * 1024, 0x950);
     let committed = fixture
-        .command("commit")
+        .artwork_command_for(&artwork, "commit")
         .arg("branch", &branch)
         .arg("commit-kind", "manual")
         .arg("note", "path v1")
@@ -304,7 +308,7 @@ fn k4_non_ascii_and_spaced_paths_work_end_to_end() {
 
     write_work_file(&source, 30 * 1024, 0x960);
     fixture
-        .command("commit")
+        .artwork_command_for(&artwork, "commit")
         .arg("branch", &branch)
         .arg("commit-kind", "manual")
         .arg("note", "path v2")
@@ -313,7 +317,7 @@ fn k4_non_ascii_and_spaced_paths_work_end_to_end() {
 
     let output = fixture.workspace.out("k4-v1.bin");
     fixture
-        .command("restore")
+        .artwork_command_for(&artwork, "restore")
         .arg("history", &node)
         .arg("output", output.to_string_lossy())
         .finish()

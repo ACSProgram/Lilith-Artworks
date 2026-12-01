@@ -405,7 +405,7 @@ pub(crate) fn record_repository_backup_run(
     root: &Path,
     report: &RepositoryBackupReport,
 ) -> Result<(), String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let created_ms = storage::now_ms()?;
     connection
         .execute(
@@ -432,7 +432,7 @@ pub(crate) fn record_repository_backup_run(
 pub(crate) fn last_repository_backup_run(
     root: &Path,
 ) -> Result<Option<RepositoryBackupRun>, String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     connection
         .query_row(
             "SELECT backup_path, repository_path, file_count, total_bytes,
@@ -469,7 +469,7 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), St
 }
 
 fn checkpoint_database(root: &Path) -> Result<(), String> {
-    let connection = storage::open(root)?;
+    let connection = storage::open_repository(root)?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -749,6 +749,7 @@ mod tests {
             library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
         run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",
@@ -759,6 +760,7 @@ mod tests {
         fs::write(&source, vec![b'B'; 96 * 1024]).unwrap();
         run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "Second",
             "manual",
@@ -785,10 +787,13 @@ mod tests {
             2
         );
         assert_eq!(
-            history::list(&restored, &artwork.artwork_id)
-                .unwrap()
-                .nodes
-                .len(),
+            history::list(&crate::storage::ArtworkHandle::for_test(
+                &restored,
+                &artwork.artwork_id,
+            ))
+            .unwrap()
+            .nodes
+            .len(),
             2
         );
     }
@@ -977,6 +982,7 @@ mod tests {
             library::create_artwork(&root, None, "Artwork", "Main", &source, false).unwrap();
         run_backup(
             &root,
+            &artwork.artwork_id,
             &artwork.branch_id,
             "First",
             "manual",

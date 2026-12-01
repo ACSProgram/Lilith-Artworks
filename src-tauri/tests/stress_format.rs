@@ -354,7 +354,7 @@ fn m4_v1_and_v2_nodes_coexist_and_all_restore() {
         checkpoint_path.display()
     );
     fixture
-        .command("checkpoint")
+        .artwork_command("checkpoint")
         .arg("history", &v1_first)
         .finish()
         .expect_ok();

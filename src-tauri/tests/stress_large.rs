@@ -147,6 +147,7 @@ struct Scenario {
     _slot: ScenarioSlot,
     repository: PathBuf,
     work: PathBuf,
+    artwork_id: String,
     branch_id: String,
     logical: u64,
     profile: ChangeProfile,
@@ -231,12 +232,15 @@ impl Scenario {
         created.expect_ok();
         let branch_id = created.data_str("branchId");
         assert!(!branch_id.is_empty(), "{}", created.describe());
+        let artwork_id = created.data_str("artworkId");
+        assert!(!artwork_id.is_empty(), "{}", created.describe());
 
         Some(Self {
             workspace,
             _slot: slot,
             repository,
             work,
+            artwork_id,
             branch_id,
             logical,
             profile,
@@ -253,6 +257,11 @@ impl Scenario {
         headless(&self.workspace, command)
             .repository(&self.repository)
             .timeout(SCENARIO_TIMEOUT)
+    }
+
+    /// 作品级子命令：场景只有一个作品，作品 ID 收在这里。
+    fn artwork_command(&self, command: &str) -> Spawn<'_> {
+        self.command(command).arg("artwork", &self.artwork_id)
     }
 
     fn rounds(&self) -> usize {
@@ -288,7 +297,7 @@ impl Scenario {
     /// 提交一次；返回命令结果，并把节点标识追加到 `nodes`。
     fn commit(&mut self, note: &str) -> Outcome {
         let outcome = self
-            .command("commit")
+            .artwork_command("commit")
             .arg("branch", &self.branch_id)
             .arg("commit-kind", "manual")
             .arg("note", note)
@@ -336,7 +345,7 @@ impl Scenario {
             directory_names(&self.workspace.scratch_directory()),
         );
         let outcome = self
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", history_id)
             .arg("output", output.to_string_lossy())
             .finish();
@@ -584,7 +593,7 @@ fn c2_large_file_compaction_keeps_restorable_history() {
 
     // 精简第 1 个节点（n0 与 n2 之间）：它的 delta 被替换成 n2 → n0。
     let compact = scenario
-        .command("compact")
+        .artwork_command("compact")
         .arg("history", &scenario.nodes[1])
         .finish();
     compact.expect_ok();
@@ -1003,7 +1012,7 @@ fn c7_large_file_commit_survives_cancellation_and_kill() {
         scenario.next_change(target);
         let policy = Policy::at_index(target);
         let outcome = scenario
-            .command("commit")
+            .artwork_command("commit")
             .arg("branch", &scenario.branch_id)
             .arg("commit-kind", "manual")
             .arg("note", "cancel probe")
@@ -1045,7 +1054,7 @@ fn c7_large_file_commit_survives_cancellation_and_kill() {
     // 一次强杀：让大文件提交停在第一个检查点（已进入处理），TerminateProcess 不跑任何清理。
     scenario.next_change(102);
     let killed = scenario
-        .command("commit")
+        .artwork_command("commit")
         .arg("branch", &scenario.branch_id)
         .arg("commit-kind", "manual")
         .arg("note", "kill probe")
@@ -1248,7 +1257,7 @@ fn c9_large_file_parallel_pipeline_mid_kill() {
 
     scenario.next_change(1);
     let killed = scenario
-        .command("commit")
+        .artwork_command("commit")
         .arg("branch", &scenario.branch_id)
         .arg("commit-kind", "manual")
         .arg("note", "pipeline kill probe")
