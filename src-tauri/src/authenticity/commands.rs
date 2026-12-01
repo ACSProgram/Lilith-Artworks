@@ -18,9 +18,10 @@ use crate::{
 use super::{
     error::{AuthenticityError, AuthenticityResult},
     model::{
-        BranchPublication, CertificationRecord, DecodeRequest, DecodeResult, EstimateRequest,
-        ExportCertificationRecordRequest, FileSizeEstimate, PreviewImage, PreviewTileRequest,
-        PreviewTileSource, PublicationPreview, PublicationPreviewRequest, StageImportRequest,
+        BranchPublication, CertificationRecordSummary, DecodeRequest, DecodeResult,
+        EstimateRequest, ExportCertificationRecordRequest, FileSizeEstimate, PreviewImage,
+        PreviewTileRequest, PreviewTileSource, PublicationPreview, PublicationPreviewRequest,
+        StageImportRequest,
     },
     rendition,
     state::AuthenticityState,
@@ -69,7 +70,7 @@ pub(crate) async fn decode_authenticity(
 pub(crate) async fn search_certification_records(
     query: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<Vec<CertificationRecord>, String> {
+) -> Result<Vec<CertificationRecordSummary>, String> {
     let query = query.trim().to_owned();
     if query.chars().count() > 160 {
         return Err("记录搜索内容不能超过 160 个字符".into());
@@ -81,6 +82,21 @@ pub(crate) async fn search_certification_records(
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::search_records(context, query)
+        })
+        .await
+        .map_err(String::from)
+}
+
+/// 手动重建根库认证索引：纯投影修复，不改作品库。长任务、可取消、有进度；
+/// 单个作品库不可读时跳过并在结果中指名。
+#[tauri::command]
+pub(crate) async fn rebuild_certification_index(
+    coordinator: State<'_, OperationCoordinator>,
+) -> Result<crate::projection::CertificationIndexRebuildReport, String> {
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Authenticity, move |context| {
+            usecases::authenticity::rebuild_certification_index(context)
         })
         .await
         .map_err(String::from)

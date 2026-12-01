@@ -74,39 +74,46 @@ pub(crate) fn refresh_thumbnail(
     artwork_id: &str,
     history_id: &str,
 ) -> Result<Option<String>, CommandError> {
-    context.run_foreground(None, |session| {
-        let handle = super::artwork_handle(session, artwork_id)?;
-        let root = session.root();
-        let thumbnail = backup::extract_node_thumbnail(
-            root,
-            artwork_id,
-            history_id,
-            context.cancel(),
-            |label, current, total| context.report_progress(label, current, total),
-        )
-        .map_err(|error| context.cancelled_or("缩略图刷新已取消", error))?;
-        let Some(thumbnail) = thumbnail else {
-            log::info!("history thumbnail refresh produced no preview: history_id={history_id}");
-            return Ok(None);
-        };
-        history::store_thumbnail(&handle, history_id, &thumbnail.bytes, thumbnail.version)
-            .map_err(CommandError::from)?;
-        log::info!(
-            "history thumbnail refreshed: history_id={history_id}, bytes={}",
-            thumbnail.bytes.len()
-        );
-        Ok(Some(format!(
-            "data:image/webp;base64,{}",
-            STANDARD.encode(&thumbnail.bytes)
-        )))
-    })
+    context.run_foreground_task(
+        None,
+        Some(artwork_id),
+        crate::app::scheduling::TaskKind::Checkpoint,
+        |session| {
+            let handle = super::artwork_handle(session, artwork_id)?;
+            let root = session.root();
+            let thumbnail = backup::extract_node_thumbnail(
+                root,
+                artwork_id,
+                history_id,
+                context.cancel(),
+                |label, current, total| context.report_progress(label, current, total),
+            )
+            .map_err(|error| context.cancelled_or("缩略图刷新已取消", error))?;
+            let Some(thumbnail) = thumbnail else {
+                log::info!(
+                    "history thumbnail refresh produced no preview: history_id={history_id}"
+                );
+                return Ok(None);
+            };
+            history::store_thumbnail(&handle, history_id, &thumbnail.bytes, thumbnail.version)
+                .map_err(CommandError::from)?;
+            log::info!(
+                "history thumbnail refreshed: history_id={history_id}, bytes={}",
+                thumbnail.bytes.len()
+            );
+            Ok(Some(format!(
+                "data:image/webp;base64,{}",
+                STANDARD.encode(&thumbnail.bytes)
+            )))
+        },
+    )
 }
 
 pub(crate) fn rename_node(
     context: &CommandContext,
     request: history::RenameHistoryNodeRequest,
 ) -> Result<history::ArtworkHistory, CommandError> {
-    context.run_write(|session| {
+    context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
         history::rename_node(&handle, &request.history_id, &request.title)
             .map_err(CommandError::from)?;
@@ -141,7 +148,7 @@ pub(crate) fn fork_branch(
     request: history::ForkBranchRequest,
 ) -> Result<history::ArtworkHistory, CommandError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
-    let result = context.run_write(|session| {
+    let result = context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
         create_branch_at_checkpoint(
             context,
@@ -167,7 +174,7 @@ pub(crate) fn create_branch_created(
     source_path: &Path,
 ) -> Result<String, CommandError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
-    context.run_write(|session| {
+    context.run_write_artwork(None, artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         create_branch_at_checkpoint(
             context,
@@ -184,7 +191,7 @@ pub(crate) fn update_branch(
     context: &CommandContext,
     request: history::UpdateBranchBackupRequest,
 ) -> Result<history::ArtworkHistory, CommandError> {
-    let result = context.run_write(|session| {
+    let result = context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
         history::update_branch(
             &handle,
@@ -208,7 +215,7 @@ pub(crate) fn delete_branch(
     artwork_id: &str,
     branch_id: &str,
 ) -> Result<history::ArtworkHistory, CommandError> {
-    context.run_write_scoped(Some(branch_id), |session| {
+    context.run_write_artwork(Some(branch_id), artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         context.report_progress("正在删除分支历史", 0, 1);
         let deletion = history::delete_branch(&handle, branch_id).map_err(CommandError::from)?;
@@ -232,7 +239,7 @@ pub(crate) fn reset_artwork_history(
     artwork_id: &str,
 ) -> Result<history::ArtworkHistory, CommandError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
-    let result = context.run_write_scoped(None, |session| {
+    let result = context.run_write_artwork(None, artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
         context.report_progress("正在清空作品历史", 0, 2);
@@ -258,27 +265,32 @@ pub(crate) fn reverify_branch(
     artwork_id: &str,
     branch_id: &str,
 ) -> Result<history::ArtworkHistory, CommandError> {
-    let result = context.run_foreground(Some(branch_id), |session| {
-        let handle = super::artwork_handle(session, artwork_id)?;
-        history::clear_branch_verify_errors(&handle, branch_id).map_err(CommandError::from)?;
-        let total = match backup::verify_branch_history(
-            session.root(),
-            artwork_id,
-            branch_id,
-            context.cancel(),
-            |current, total| context.report_progress("正在校验分支历史", current, total),
-        ) {
-            Ok(total) => total,
-            Err(error) => {
-                if context.is_cancelled() {
-                    return Err(CommandError::cancelled("分支校验已取消"));
+    let result = context.run_foreground_task(
+        Some(branch_id),
+        Some(artwork_id),
+        crate::app::scheduling::TaskKind::RepositoryScan,
+        |session| {
+            let handle = super::artwork_handle(session, artwork_id)?;
+            history::clear_branch_verify_errors(&handle, branch_id).map_err(CommandError::from)?;
+            let total = match backup::verify_branch_history(
+                session.root(),
+                artwork_id,
+                branch_id,
+                context.cancel(),
+                |current, total| context.report_progress("正在校验分支历史", current, total),
+            ) {
+                Ok(total) => total,
+                Err(error) => {
+                    if context.is_cancelled() {
+                        return Err(CommandError::cancelled("分支校验已取消"));
+                    }
+                    return Err(CommandError::from(error));
                 }
-                return Err(CommandError::from(error));
-            }
-        };
-        context.report_progress("分支校验完成", total, total);
-        history::list(&handle).map_err(CommandError::from)
-    });
+            };
+            context.report_progress("分支校验完成", total, total);
+            history::list(&handle).map_err(CommandError::from)
+        },
+    );
     context.backup_state().wake_scheduler();
     result
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { StartupScreen } from "./startup/StartupScreen";
 import { useStartupController } from "./startup/useStartupController";
@@ -49,6 +49,9 @@ function AppShell() {
     pinBoardSettings,
   } = settings;
   const startup = useStartupController();
+  const setForegroundArtwork = useCallback((artworkId: string | null) => {
+    void appApi.setForegroundArtwork(artworkId).catch(() => undefined);
+  }, []);
 
   // 开始界面确认仓库是当前版本后，才读取仓库状态并挂载主界面。启动时不能先
   // 调 getRepositoryStatus：它会对旧仓库触发迁移，破坏“确认前不写仓库”。
@@ -135,6 +138,7 @@ function AppShell() {
           onRetryFileCleanup={appApi.retryFileCleanup}
           onAcknowledgeBackupDisableNotices={appApi.acknowledgeBackupDisableNotices}
           onOpenBackupDisableNotice={appApi.getBackupDisableNoticeTarget}
+          onForegroundArtworkChange={setForegroundArtwork}
           renderArtworkWorkspace={(workspace) => (
             // 工作区边界：某个作品的界面崩掉时，作品库与标题栏仍然可用，用户可以
             // 直接选别的作品继续工作；切换作品后 resetKeys 变化会自动复挂。

@@ -142,30 +142,56 @@ pub(crate) fn publish(
         storage::relative_path(root, &stored_destination).map_err(AuthenticityError::Task)?;
     ensure_not_cancelled(operation)?;
     // 清理意图提交后必须走完原子发布/恢复序列：在中间中断会把部分成功暴露给调用方。
-    let cleanup_ids = {
-        let mut connection = handle.open_data().map_err(AuthenticityError::Task)?;
-        let transaction = connection
+    let (external_id, stored_id) = {
+        // 库外输出清理意图只能进根队列（v7 作品库队列拒绝 external_file），
+        // 作品库内副本清理意图进所属作品库。两个库无法共用事务，先提交根队列，
+        // 作品库入队失败时回滚根队列意图再返回。
+        let mut root_connection =
+            storage::open_repository(root).map_err(AuthenticityError::Task)?;
+        let root_transaction = root_connection
             .transaction()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
         let external_id = cleanup::enqueue_external_file(
-            &transaction,
+            &root_transaction,
             &output_path,
             &output_sha256,
             "publish_certification",
         )
         .map_err(AuthenticityError::Task)?;
-        let stored_id = cleanup::enqueue_repository_file_with_hash(
-            &transaction,
-            &stored_relative,
-            &output_sha256,
-            "publish_certification",
-        )
-        .map_err(AuthenticityError::Task)?;
-        transaction
+        root_transaction
             .commit()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
-        vec![external_id, stored_id]
+        let stored_id = (|| {
+            let mut connection = handle.open_data().map_err(AuthenticityError::Task)?;
+            let transaction = connection
+                .transaction()
+                .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+            let stored_id = cleanup::enqueue_repository_file_with_hash(
+                &transaction,
+                &stored_relative,
+                &output_sha256,
+                "publish_certification",
+            )
+            .map_err(AuthenticityError::Task)?;
+            transaction
+                .commit()
+                .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+            Ok::<String, AuthenticityError>(stored_id)
+        })();
+        let stored_id = match stored_id {
+            Ok(stored_id) => stored_id,
+            Err(error) => {
+                if let Err(discard_error) =
+                    cleanup::discard(root, std::slice::from_ref(&external_id))
+                {
+                    log::warn!("回滚库外清理意图 {external_id} 失败：{discard_error}");
+                }
+                return Err(error);
+            }
+        };
+        (external_id, stored_id)
     };
+    let cleanup_ids = vec![external_id.clone(), stored_id.clone()];
     if let Err(error) = copy_noclobber(&signed_path, &output) {
         let message = match cleanup::discard(root, &cleanup_ids) {
             Ok(()) => error.to_string(),
@@ -203,7 +229,7 @@ pub(crate) fn publish(
             validation_state: manifest.validation_state.as_deref(),
             created_ms,
         },
-        &cleanup_ids,
+        &[stored_id],
     );
     let record = match inserted {
         Ok(record) => record,
@@ -215,6 +241,9 @@ pub(crate) fn publish(
             )));
         }
     };
+    // 记录已写入，库外输出成为用户成品：只移除根库的清理意图，不能再让清理
+    // 队列删除它。作品库内的副本清理意图已在 insert_record 的事务里移除。
+    cleanup::complete_external(root, &external_id).map_err(AuthenticityError::Task)?;
     Ok(PublishResult {
         record,
         watermark_warnings,

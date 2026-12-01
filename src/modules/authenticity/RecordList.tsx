@@ -1,10 +1,10 @@
 import { BadgeCheck } from "lucide-react";
 import { formatBytes } from "../../shared/format";
-import type { CertificationRecord } from "./types";
+import type { CertificationRecordSummary } from "./types";
 
-interface RecordListProps {
-  records: CertificationRecord[];
-  onNavigate: (record: CertificationRecord) => void;
+interface RecordListProps<T extends CertificationRecordSummary> {
+  records: T[];
+  onNavigate: (record: T) => void;
   /** 紧凑列表用于识别结果与记录搜索，不显示列表标题。 */
   compact?: boolean;
   selectedId?: string | null;
@@ -12,7 +12,7 @@ interface RecordListProps {
   evidence?: Record<string, string[]>;
 }
 
-export function RecordList({ records, onNavigate, compact = false, selectedId = null, evidence = {} }: RecordListProps) {
+export function RecordList<T extends CertificationRecordSummary>({ records, onNavigate, compact = false, selectedId = null, evidence = {} }: RecordListProps<T>) {
   return <section className={`record-list${compact ? " compact" : ""}`}>
     {!compact && <header><strong>分支导出记录</strong><span>{records.length} 条</span></header>}
     {records.length === 0 ? <div className="records-empty">没有匹配的导出记录。</div> : records.map((record) => <button type="button" data-record-id={record.id} className={`record-row${selectedId === record.id ? " selected" : ""}`} key={record.id} onClick={() => onNavigate(record)}>

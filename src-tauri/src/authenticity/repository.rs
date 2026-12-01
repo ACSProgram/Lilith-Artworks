@@ -7,7 +7,17 @@ use crate::{
     storage::{self, ArtworkHandle},
 };
 
-use super::model::{BranchPublication, CertificationConfig, CertificationRecord, NormalizedRegion};
+use super::model::{
+    BranchPublication, CertificationConfig, CertificationRecord, CertificationRecordSummary,
+    NormalizedRegion,
+};
+
+/// 解码命中的候选记录：所属作品库可读时 `record` 是完整记录；不可读时只有
+/// 根库投影字段，`details_available` 为假，由界面提示详情不可用。
+pub(crate) struct LocatedRecord {
+    pub(crate) record: CertificationRecord,
+    pub(crate) details_available: bool,
+}
 
 pub(crate) struct NewCertificationRecord<'a> {
     pub(crate) id: &'a str,
@@ -250,26 +260,245 @@ fn save_config(
     Ok(())
 }
 
+/// 按标识符查候选记录（识别解码用）。
+///
+/// v7 先在根库 `certification_index` 命中记录 ID / 水印 ID，再回所属作品库取完整
+/// 记录；投影未命中不自动全库扫描。作品库不可读时保留投影级信息并标记
+/// `details_available = false`，不把索引字段当成完整记录。
 pub(crate) fn records_by_identifier(
     root: &Path,
     identifier: &str,
-) -> Result<Vec<CertificationRecord>, String> {
-    query_records(
-        &storage::open_repository(root)?,
-        "WHERE record.id = ?1 OR record.watermark_id = ?1 ORDER BY record.created_ms DESC",
+) -> Result<Vec<LocatedRecord>, String> {
+    if !storage::is_split_repository(root)? {
+        return query_records(
+            &storage::open_repository(root)?,
+            "WHERE record.id = ?1 OR record.watermark_id = ?1 ORDER BY record.created_ms DESC",
+            identifier,
+        )
+        .map(|records| {
+            records
+                .into_iter()
+                .map(|record| LocatedRecord {
+                    record,
+                    details_available: true,
+                })
+                .collect()
+        });
+    }
+
+    let connection = storage::open_repository(root)?;
+    let rows = index_rows(
+        &connection,
+        "WHERE index_row.record_id = ?1 OR index_row.watermark_id = ?1
+          ORDER BY index_row.created_ms DESC",
         identifier,
-    )
+    )?;
+    let mut located = Vec::with_capacity(rows.len());
+    for row in rows {
+        match load_full_record(root, &row.artwork_id, &row.record_id) {
+            Ok(Some(record)) => located.push(LocatedRecord {
+                record,
+                details_available: true,
+            }),
+            Ok(None) => {
+                log::warn!(
+                    "认证投影指向不存在的记录 {}（作品 {}），删除该投影行",
+                    row.record_id,
+                    row.artwork_id
+                );
+                remove_index_row(root, &row.record_id);
+            }
+            Err(error) => {
+                log::warn!(
+                    "作品 {} 的作品库不可用，识别候选 {} 只剩投影级信息：{error}",
+                    row.artwork_id,
+                    row.record_id
+                );
+                located.push(LocatedRecord {
+                    record: projection_record(&row),
+                    details_available: false,
+                });
+            }
+        }
+    }
+    Ok(located)
 }
 
-pub(crate) fn search_records(root: &Path, query: &str) -> Result<Vec<CertificationRecord>, String> {
+/// 识别页的记录搜索：只查根库 `certification_index`，回填作品标题与分支标题，
+/// 上限 100 条。完整记录（C2PA manifest、区域、认证副本路径）命中后再取。
+pub(crate) fn search_records(
+    root: &Path,
+    query: &str,
+) -> Result<Vec<CertificationRecordSummary>, String> {
     let pattern = format!("%{}%", query.trim());
-    query_records(
-        &storage::open_repository(root)?,
-        "WHERE record.id LIKE ?1 OR record.watermark_id LIKE ?1 OR record.title LIKE ?1
-           OR record.creator LIKE ?1 OR record.output_path LIKE ?1
-         ORDER BY record.created_ms DESC LIMIT 100",
+    if !storage::is_split_repository(root)? {
+        return query_records(
+            &storage::open_repository(root)?,
+            "WHERE record.id LIKE ?1 OR record.watermark_id LIKE ?1 OR record.title LIKE ?1
+               OR record.creator LIKE ?1 OR record.output_path LIKE ?1
+             ORDER BY record.created_ms DESC LIMIT 100",
+            &pattern,
+        )
+        .map(|records| records.iter().map(summary_from_record).collect());
+    }
+
+    let connection = storage::open_repository(root)?;
+    let rows = index_rows(
+        &connection,
+        "WHERE index_row.record_id LIKE ?1 OR index_row.watermark_id LIKE ?1
+            OR index_row.title LIKE ?1 OR index_row.creator LIKE ?1
+            OR index_row.output_path LIKE ?1
+          ORDER BY index_row.created_ms DESC LIMIT 100",
         &pattern,
-    )
+    )?;
+    Ok(rows.iter().map(summary_from_index).collect())
+}
+
+#[derive(Debug)]
+struct IndexRow {
+    record_id: String,
+    artwork_id: String,
+    branch_id: String,
+    watermark_id: Option<String>,
+    title: String,
+    creator: String,
+    output_path: String,
+    output_bytes: u64,
+    validation_state: Option<String>,
+    created_ms: i64,
+    artwork_title: String,
+    branch_title: String,
+}
+
+/// 根库投影查询，join 作品树与分支投影取展示标题。
+fn index_rows(connection: &Connection, clause: &str, value: &str) -> Result<Vec<IndexRow>, String> {
+    let sql = format!(
+        "SELECT index_row.record_id, index_row.artwork_id, index_row.branch_id,
+                index_row.watermark_id, index_row.title, index_row.creator,
+                index_row.output_path, index_row.output_bytes,
+                index_row.validation_state, index_row.created_ms,
+                COALESCE(node.title, ''), COALESCE(branch.title, '')
+           FROM certification_index index_row
+           LEFT JOIN library_nodes node ON node.id = index_row.artwork_id
+           LEFT JOIN branch_index branch ON branch.branch_id = index_row.branch_id
+           {clause}"
+    );
+    let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
+    // 先收进局部变量：`query_map` 的迭代器借用 `statement`，直接在尾部返回会让它
+    // 与语句的析构顺序冲突。
+    let rows = statement
+        .query_map([value], |row| {
+            Ok(IndexRow {
+                record_id: row.get(0)?,
+                artwork_id: row.get(1)?,
+                branch_id: row.get(2)?,
+                watermark_id: row.get(3)?,
+                title: row.get(4)?,
+                creator: row.get(5)?,
+                output_path: row.get(6)?,
+                output_bytes: row.get(7)?,
+                validation_state: row.get(8)?,
+                created_ms: row.get(9)?,
+                artwork_title: row.get(10)?,
+                branch_title: row.get(11)?,
+            })
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error);
+    rows
+}
+
+fn load_full_record(
+    root: &Path,
+    artwork_id: &str,
+    record_id: &str,
+) -> Result<Option<CertificationRecord>, String> {
+    let handle = ArtworkHandle::new(root, artwork_id)?;
+    let connection = handle.open()?;
+    let artwork_title = artwork_title(&handle)?;
+    Ok(query_artwork_records(
+        &connection,
+        &artwork_title,
+        "WHERE record.id = ?1 ORDER BY record.created_ms DESC",
+        record_id,
+    )?
+    .into_iter()
+    .next())
+}
+
+fn remove_index_row(root: &Path, record_id: &str) {
+    let result = storage::open_repository(root).and_then(|connection| {
+        connection
+            .execute(
+                "DELETE FROM certification_index WHERE record_id = ?1",
+                [record_id],
+            )
+            .map(|_| ())
+            .map_err(storage::database_error)
+    });
+    if let Err(error) = result {
+        log::warn!("删除失效的认证投影行 {record_id} 失败：{error}");
+    }
+}
+
+fn projection_record(row: &IndexRow) -> CertificationRecord {
+    CertificationRecord {
+        id: row.record_id.clone(),
+        artwork_id: row.artwork_id.clone(),
+        artwork_title: row.artwork_title.clone(),
+        branch_id: row.branch_id.clone(),
+        branch_title: row.branch_title.clone(),
+        history_id: String::new(),
+        watermark_id: row.watermark_id.clone(),
+        trustmark_enabled: row.watermark_id.is_some(),
+        output_path: row.output_path.clone(),
+        output_sha256: String::new(),
+        output_bytes: row.output_bytes,
+        title: row.title.clone(),
+        creator: row.creator.clone(),
+        rights_statement: String::new(),
+        authentication_content: String::new(),
+        additional_regions: Vec::new(),
+        c2pa_manifest_label: None,
+        c2pa_manifest_json: None,
+        validation_state: row.validation_state.clone(),
+        created_ms: row.created_ms,
+    }
+}
+
+fn summary_from_index(row: &IndexRow) -> CertificationRecordSummary {
+    CertificationRecordSummary {
+        id: row.record_id.clone(),
+        artwork_id: row.artwork_id.clone(),
+        artwork_title: row.artwork_title.clone(),
+        branch_id: row.branch_id.clone(),
+        branch_title: row.branch_title.clone(),
+        watermark_id: row.watermark_id.clone(),
+        trustmark_enabled: row.watermark_id.is_some(),
+        output_path: row.output_path.clone(),
+        output_bytes: row.output_bytes,
+        title: row.title.clone(),
+        creator: row.creator.clone(),
+        created_ms: row.created_ms,
+    }
+}
+
+fn summary_from_record(record: &CertificationRecord) -> CertificationRecordSummary {
+    CertificationRecordSummary {
+        id: record.id.clone(),
+        artwork_id: record.artwork_id.clone(),
+        artwork_title: record.artwork_title.clone(),
+        branch_id: record.branch_id.clone(),
+        branch_title: record.branch_title.clone(),
+        watermark_id: record.watermark_id.clone(),
+        trustmark_enabled: record.trustmark_enabled,
+        output_path: record.output_path.clone(),
+        output_bytes: record.output_bytes,
+        title: record.title.clone(),
+        creator: record.creator.clone(),
+        created_ms: record.created_ms,
+    }
 }
 
 pub(crate) fn certification_storage_path(
@@ -585,5 +814,76 @@ mod tests {
         assert_eq!(loaded.config.title, "拆库作品");
         assert_eq!(loaded.config.branch_id, publication.branch_id);
         assert_eq!(loaded.config.signing_algorithm, "es256");
+    }
+
+    fn insert_split_record(
+        root: &Path,
+        publication: &crate::authenticity::test_support::SplitPublication,
+    ) {
+        let watermark_id = "B".repeat(40);
+        let connection = ArtworkHandle::new(root, &publication.artwork_id)
+            .unwrap()
+            .open()
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO certification_records
+                   (id, final_artifact_id, branch_id, history_id, watermark_id,
+                    trustmark_enabled, output_path, stored_path, output_sha256,
+                    output_bytes, title, creator, rights_statement,
+                    authentication_content, regions_json, created_ms)
+                 VALUES ('record', 'artifact', ?1, 'history', ?2, 1,
+                         'C:/published/split.jpg', 'artworks/final.jpg', ?3,
+                         8, 'Split Title', 'Creator', '', '', '[]', 5)",
+                rusqlite::params![publication.branch_id, watermark_id, "A".repeat(64)],
+            )
+            .unwrap();
+        storage::open_repository(root)
+            .unwrap()
+            .execute(
+                "INSERT INTO certification_index
+                   (record_id, artwork_id, branch_id, watermark_id, title, creator,
+                    output_path, output_bytes, validation_state, created_ms)
+                 VALUES ('record', ?1, ?2, ?3, 'Split Title', 'Creator',
+                         'C:/published/split.jpg', 8, NULL, 5)",
+                rusqlite::params![publication.artwork_id, publication.branch_id, watermark_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn split_search_reads_projection_and_root_titles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        insert_split_record(&root, &publication);
+
+        let records = search_records(&root, "Split").unwrap();
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].artwork_title, "拆库作品");
+        assert_eq!(records[0].branch_title, "Main");
+        assert_eq!(records[0].trustmark_enabled, true);
+    }
+
+    #[test]
+    fn split_identifier_degrades_when_artwork_database_is_unreadable() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        insert_split_record(&root, &publication);
+        let database = ArtworkHandle::new(&root, &publication.artwork_id)
+            .unwrap()
+            .database_path();
+        for path in storage::database_files(&database) {
+            let _ = fs::remove_file(path);
+        }
+
+        let located = records_by_identifier(&root, &"B".repeat(40)).unwrap();
+
+        assert_eq!(located.len(), 1);
+        assert!(!located[0].details_available);
+        assert_eq!(located[0].record.title, "Split Title");
+        assert!(located[0].record.output_sha256.is_empty());
     }
 }

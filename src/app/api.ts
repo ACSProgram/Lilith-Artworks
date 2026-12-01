@@ -88,6 +88,8 @@ export const appApi = {
     invokeCommand<RepositoryBackupRun | null>("get_last_repository_backup_run"),
   getBackupRuntimeStatus: () =>
     invokeCommand<BackupRuntimeStatus>("get_backup_runtime_status"),
-  cancelBackupOperation: () =>
-    invokeCommand<boolean>("cancel_backup_operation"),
+  cancelBackupOperation: (operationId?: string | null) =>
+    invokeCommand<boolean>("cancel_backup_operation", { operationId: operationId ?? null }),
+  setForegroundArtwork: (artworkId: string | null) =>
+    invokeCommand<void>("set_foreground_artwork", { artworkId }),
 };

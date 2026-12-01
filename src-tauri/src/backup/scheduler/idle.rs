@@ -8,12 +8,14 @@ use std::{
     time::Instant,
 };
 
-use crate::{app::AppState, cancel::CancelToken, history, repository_lock, storage};
+use crate::{
+    app::{scheduling::TaskKind, AppState},
+    cancel::CancelToken,
+    history, repository_lock, storage,
+};
 
 use super::super::{runtime::ExclusiveRunError, verify_history_node, BackupState, BackupTaskKind};
-use super::policy::{
-    select_due_branch, IDLE_VERIFY_BATCH_BUDGET, IDLE_VERIFY_BATCH_NODES, IDLE_VERIFY_SILENCE_MS,
-};
+use super::policy::{select_due_branch, IDLE_VERIFY_SILENCE_MS};
 use super::{acquire_owner, OwnerAttempt};
 
 /// 空闲窗口的进程内判定：主窗口从「可见且未最小化」转为「隐藏或最小化」时
@@ -110,6 +112,8 @@ pub(super) enum VerifyBatchError {
     InProcessWriter(PathBuf),
     /// 其它进程占用仓库：本进程没有可等的信号，只能短退避后重试。
     CrossProcessBusy(String),
+    /// 长任务配额在排队期间被取消或超时：不是退出也不是仓库故障，本轮让位后重试。
+    QuotaUnavailable,
     Infrastructure(String),
 }
 
@@ -132,7 +136,7 @@ pub(super) fn run_verify_batch(
     if !prepare_root.is_dir() {
         return Ok(());
     }
-    let owner = match acquire_owner(app_state, "backup:idleVerify") {
+    let owner = match acquire_owner(app_state, "backup:idleVerify", None) {
         Ok(OwnerAttempt::Owned(owner)) => owner,
         // 本进程有前台/交互写者：整批让位，本窗口名额照常消耗。
         Ok(OwnerAttempt::Skipped(root)) => return Err(VerifyBatchError::InProcessWriter(root)),
@@ -141,19 +145,31 @@ pub(super) fn run_verify_batch(
         }
         Err(error) => return Err(VerifyBatchError::Infrastructure(error)),
     };
-    let result = state.run_exclusive_typed(None, BackupTaskKind::IdleVerify, || {
-        app_state.with_ready_repository(|root| {
-            if root != prepare_root.as_path() {
-                // 准备期间仓库已被切换：本批不属于当前仓库，直接丢弃。
-                return Ok(());
-            }
-            run_verify_batch_locked(root, app_state, state, had_due_backup)
-        })
-    });
+    let result = state.run_long_task_typed(
+        None,
+        None,
+        BackupTaskKind::IdleVerify,
+        TaskKind::IdleVerify,
+        None,
+        None,
+        || {
+            app_state.with_ready_repository(|root| {
+                if root != prepare_root.as_path() {
+                    // 准备期间仓库已被切换：本批不属于当前仓库，直接丢弃。
+                    return Ok(());
+                }
+                run_verify_batch_locked(root, app_state, state, had_due_backup)
+            })
+        },
+    );
     drop(owner);
     match result {
         Ok(()) => Ok(()),
         Err(ExclusiveRunError::ShuttingDown) => Err(VerifyBatchError::ShuttingDown),
+        // 配额排队被取消或超时只说明这一批没排上，不能当成退出信号让调度线程结束。
+        Err(ExclusiveRunError::Cancelled | ExclusiveRunError::TimedOut) => {
+            Err(VerifyBatchError::QuotaUnavailable)
+        }
         Err(ExclusiveRunError::State(error)) => Err(VerifyBatchError::Infrastructure(error)),
         Err(ExclusiveRunError::Operation(error)) => Err(VerifyBatchError::Infrastructure(error)),
     }
@@ -169,7 +185,8 @@ fn run_verify_batch_locked(
         return Ok(());
     }
     // 锁内重新读取待查集合：候选选择与取锁之间可能有提交或手动重查。
-    let targets = history::list_pending_verify_nodes(root, IDLE_VERIFY_BATCH_NODES)?;
+    let budget = state.budget();
+    let targets = history::list_pending_verify_nodes(root, budget.idle_verify_batch_nodes)?;
     if targets.is_empty() {
         return Ok(());
     }
@@ -182,7 +199,7 @@ fn run_verify_batch_locked(
     // 结论写入器按作品复用：拆库后一批可能横跨多个作品库，各库各自缓存、各自成批
     // 提交，同库节点仍走 `VerificationWriter` 的批量阈值而不是一节点一事务。
     let mut writers: HashMap<String, history::VerificationWriter> = HashMap::new();
-    state.report_progress("verify", "正在校验历史节点", 0, total);
+    state.report_progress_untracked("verify", "正在校验历史节点", 0, total);
     log::info!("idle integrity batch started: nodes={total}");
     for target in &targets {
         if !verify_batch_gate_open(root, app_state, state, had_due_backup)? {
@@ -208,7 +225,7 @@ fn run_verify_batch_locked(
                 );
                 blocked += 1;
                 checked += 1;
-                state.report_progress("verify", "正在校验历史节点", checked, total);
+                state.report_progress_untracked("verify", "正在校验历史节点", checked, total);
                 continue;
             }
         };
@@ -254,8 +271,8 @@ fn run_verify_batch_locked(
             }
         }
         checked += 1;
-        state.report_progress("verify", "正在校验历史节点", checked, total);
-        if started.elapsed() >= IDLE_VERIFY_BATCH_BUDGET {
+        state.report_progress_untracked("verify", "正在校验历史节点", checked, total);
+        if started.elapsed() >= state.budget().idle_verify_time_budget {
             log::debug!("idle integrity batch reached the time budget");
             break;
         }

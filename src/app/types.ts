@@ -3,6 +3,8 @@ import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
 export type Theme = "system" | "light" | "dark";
 export type ContentDensity = "comfortable" | "compact";
 export type BackupCheckMode = "quick" | "full";
+/** 仓库级并发档位；只调资源用量，不改数据格式与校验口径。 */
+export type ConcurrencyLevel = "low" | "medium" | "high";
 
 export interface PinBoardSettings {
   textureCacheLevel: PinBoardTextureCacheLevel;
@@ -35,6 +37,8 @@ export interface AppSettings {
   pauseAutomaticBackups: boolean;
   /** 空闲完整性检查；默认关闭，仅窗口隐藏或最小化时逐批运行。 */
   idleIntegrityCheckEnabled: boolean;
+  /** 仓库级并发档位；与素材板纹理缓存等级是两个独立维度。 */
+  concurrencyLevel: ConcurrencyLevel;
   automaticBackupCheckMode: BackupCheckMode;
   /** 新节点是否使用 ChunkFile v2；旧 v1 节点始终可读。 */
   chunkFileFormatV2: boolean;

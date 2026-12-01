@@ -44,27 +44,31 @@ export interface FinalArtifact {
   createdMs: number;
 }
 
-export interface CertificationRecord {
+/** 根库 `certification_index` 的搜索结果：只有投影字段，完整记录命中后再取。 */
+export interface CertificationRecordSummary {
   id: string;
   artworkId: string;
   artworkTitle: string;
   branchId: string;
   branchTitle: string;
-  historyId: string;
   watermarkId: string | null;
   trustmarkEnabled: boolean;
   outputPath: string;
-  outputSha256: string;
   outputBytes: number;
   title: string;
   creator: string;
+  createdMs: number;
+}
+
+export interface CertificationRecord extends CertificationRecordSummary {
+  historyId: string;
+  outputSha256: string;
   rightsStatement: string;
   authenticationContent: string;
   additionalRegions: NormalizedRegion[];
   c2paManifestLabel: string | null;
   c2paManifestJson: string | null;
   validationState: string | null;
-  createdMs: number;
 }
 
 export interface AuthenticityBranch {
@@ -180,5 +184,14 @@ export interface DecodeResult {
 
 export interface CertificationMatch {
   record: CertificationRecord;
+  /** 所属作品库可读且详情已取回；为假时只有投影级字段。 */
+  detailsAvailable: boolean;
   evidenceSources: Array<"c2pa" | "trustmark">;
+}
+
+/** 手动重建根库认证索引的结果：跳过的作品库不可读，其它作品照常重建。 */
+export interface CertificationIndexRebuildReport {
+  indexed: number;
+  totalArtworks: number;
+  skippedArtworks: string[];
 }

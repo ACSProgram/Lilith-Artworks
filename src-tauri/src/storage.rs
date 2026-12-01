@@ -42,18 +42,43 @@ pub(crate) fn artwork_id_in_relative_path(path: &str) -> Option<&str> {
     (!artwork_id.is_empty()).then_some(artwork_id)
 }
 
+/// 根库能被 SQLite 打开、但读不到 `repository_meta` 时的统一文案。
+const MISSING_SCHEMA_MESSAGE: &str = "作品仓库数据库缺少 schema 元数据，可能已损坏；请从备份恢复";
+
 /// 读取根库的 schema 版本，不迁移、不创建、不写内容。
 ///
 /// 批 6 用它在运行期分流 v6 单库与 v7 每作品一库：只有版本号相同才走多库
 /// 路径，不根据 `artwork.sqlite3` 是否存在来猜（升级残留也会出现同名文件）。
 pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, String> {
-    open_database(&database_path(root))?
+    let path = database_path(root);
+    if !path.exists() {
+        return Err("作品仓库数据库不存在，可能已被移动或删除；请从备份恢复".into());
+    }
+    if path
+        .metadata()
+        .map(|metadata| metadata.len() == 0)
+        .unwrap_or(false)
+    {
+        return Err("作品仓库数据库为空，数据可能已损坏；请从备份恢复".into());
+    }
+    open_database(&path)?
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
             [],
             |row| row.get(0),
         )
-        .map_err(database_error)
+        .map_err(|error| match error {
+            // 损坏的根库仍能被 SQLite 打开，但缺少 `repository_meta`。直接暴露
+            // “no such table” 会让用户以为程序出错，这里明确指向仓库数据缺失并
+            // 给出恢复动作；不重建空库，避免静默丢弃历史。
+            rusqlite::Error::QueryReturnedNoRows => MISSING_SCHEMA_MESSAGE.into(),
+            rusqlite::Error::SqliteFailure(_, Some(ref message))
+                if message.contains("no such table: repository_meta") =>
+            {
+                MISSING_SCHEMA_MESSAGE.into()
+            }
+            other => database_error(other),
+        })
 }
 
 /// 当前仓库是否已经拆成 v7 每作品一库。

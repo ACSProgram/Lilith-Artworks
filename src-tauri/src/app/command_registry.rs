@@ -76,6 +76,7 @@ pub(crate) fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static 
         crate::backup::get_backup_runtime_status,
         crate::backup::get_last_repository_backup_run,
         crate::backup::cancel_backup_operation,
+        crate::backup::set_foreground_artwork,
         // Authenticity
         crate::app::workflows::enter_branch_publication,
         crate::authenticity::get_branch_publication,
@@ -83,6 +84,7 @@ pub(crate) fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static 
         crate::app::workflows::publish_branch_artifact,
         crate::authenticity::decode_authenticity,
         crate::authenticity::search_certification_records,
+        crate::authenticity::rebuild_certification_index,
         crate::authenticity::preview_authenticity_image,
         crate::authenticity::preview_branch_artifact,
         crate::authenticity::preview_branch_artifact_output,

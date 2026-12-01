@@ -22,6 +22,7 @@ const appApi = vi.hoisted(() => ({
   getLastRepositoryBackupRun: vi.fn(async () => null),
   getBackupRuntimeStatus: vi.fn(),
   cancelBackupOperation: vi.fn(),
+  setForegroundArtwork: vi.fn(async () => undefined),
   getRepositoryStorageOverview: vi.fn(),
   scanRepositoryStorageDisk: vi.fn(),
   openSettingsDirectory: vi.fn(),

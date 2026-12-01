@@ -10,14 +10,24 @@
 //! - 只复制跨作品热路径需要的字段，详情仍回作品库取。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 
-use crate::storage;
+use crate::{cancel::CancelToken, storage};
 
-/// 一次应用的最大行数。并发档位的批量参数在 alpha.2 的 `TaskBudget` 接入；alpha.1
-/// 固定 200，足以在普通仓库上把一次提交的投影变更一轮清空。
-const PROJECTION_BATCH: usize = 200;
+/// 一次应用的最大行数。由并发档位的 `TaskBudget::outbox_batch_rows` 设置；
+/// 默认 200（中档）。
+static PROJECTION_BATCH: AtomicUsize = AtomicUsize::new(200);
+
+pub(crate) fn set_replay_batch(rows: usize) {
+    PROJECTION_BATCH.store(rows.max(1), Ordering::Relaxed);
+}
+
+fn replay_batch() -> usize {
+    PROJECTION_BATCH.load(Ordering::Relaxed)
+}
 
 const BRANCH_COLUMNS: &str = "branch_id, artwork_id, title, source_path, source_path_key,
     created_ms, backup_enabled, backup_interval_minutes, backup_retry_at_ms,
@@ -56,7 +66,7 @@ pub(crate) fn apply_artwork(root: &Path, artwork_id: &str) -> Result<usize, Stri
         apply_batch(&mut root_connection, &artwork_connection, &rows)?;
         delete_applied(&mut artwork_connection, &rows)?;
         applied += rows.len();
-        if rows.len() < PROJECTION_BATCH {
+        if rows.len() < replay_batch() {
             break;
         }
     }
@@ -91,6 +101,143 @@ pub(crate) fn replay_all(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 手动重建根库认证索引的结果。单个作品库不可读时跳过并指名，不影响其它作品。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CertificationIndexRebuildReport {
+    pub(crate) indexed: usize,
+    pub(crate) total_artworks: usize,
+    pub(crate) skipped_artworks: Vec<String>,
+}
+
+/// 扫描全部作品库重建根库 `certification_index`。
+///
+/// 调用方必须是持有跨作品屏障的前台长任务：重建先清空投影再逐作品回填，期间
+/// 作品库不能有并发写入。单个作品库不可读时跳过并在结果里指名；该作品的记录
+/// 会暂时从搜索中消失，等库可读后重放待处理行或再次重建即收敛。
+pub(crate) fn rebuild_certification_index(
+    root: &Path,
+    cancel: &CancelToken,
+    progress: impl Fn(&str, u64, u64),
+) -> Result<CertificationIndexRebuildReport, String> {
+    if !storage::is_split_repository(root)? {
+        return Err("只有 v7 每作品一库的仓库支持重建认证索引".into());
+    }
+    let artwork_ids = crate::library::artwork_ids(root)?;
+    let total = artwork_ids.len() as u64;
+    let mut root_connection = storage::open_repository(root)?;
+    root_connection
+        .execute("DELETE FROM certification_index", [])
+        .map_err(storage::database_error)?;
+    let mut indexed = 0;
+    let mut skipped_artworks = Vec::new();
+    for (position, artwork_id) in artwork_ids.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err("重建认证索引已取消".into());
+        }
+        progress(
+            &format!("正在重建作品 {artwork_id} 的认证索引"),
+            position as u64,
+            total,
+        );
+        match rebuild_artwork_index(&mut root_connection, root, artwork_id) {
+            Ok(count) => indexed += count,
+            Err(error) => {
+                log::warn!("作品 {artwork_id} 的认证索引重建失败，已跳过：{error}");
+                skipped_artworks.push(artwork_id.clone());
+            }
+        }
+    }
+    progress("认证索引重建完成", total, total);
+    Ok(CertificationIndexRebuildReport {
+        indexed,
+        total_artworks: artwork_ids.len(),
+        skipped_artworks,
+    })
+}
+
+fn rebuild_artwork_index(
+    root_connection: &mut Connection,
+    root: &Path,
+    artwork_id: &str,
+) -> Result<usize, String> {
+    let handle = storage::ArtworkHandle::new(root, artwork_id)?;
+    let artwork_connection = handle.open()?;
+    let mut statement = artwork_connection
+        .prepare(
+            "SELECT record.id, branch.artwork_id, record.branch_id, record.watermark_id,
+                    record.title, record.creator, record.output_path, record.output_bytes,
+                    record.validation_state, record.created_ms
+               FROM certification_records record
+               JOIN branches branch ON branch.id = record.branch_id",
+        )
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, u64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    let transaction = root_connection
+        .transaction()
+        .map_err(storage::database_error)?;
+    for (
+        record_id,
+        row_artwork_id,
+        branch_id,
+        watermark_id,
+        title,
+        creator,
+        output_path,
+        output_bytes,
+        validation_state,
+        created_ms,
+    ) in &rows
+    {
+        transaction
+            .execute(
+                &format!(
+                    "INSERT INTO certification_index ({CERTIFICATION_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(record_id) DO UPDATE SET
+                       artwork_id=excluded.artwork_id, branch_id=excluded.branch_id,
+                       watermark_id=excluded.watermark_id, title=excluded.title,
+                       creator=excluded.creator, output_path=excluded.output_path,
+                       output_bytes=excluded.output_bytes,
+                       validation_state=excluded.validation_state,
+                       created_ms=excluded.created_ms"
+                ),
+                params![
+                    record_id,
+                    row_artwork_id,
+                    branch_id,
+                    watermark_id,
+                    title,
+                    creator,
+                    output_path,
+                    output_bytes,
+                    validation_state,
+                    created_ms,
+                ],
+            )
+            .map_err(storage::database_error)?;
+    }
+    transaction.commit().map_err(storage::database_error)?;
+    Ok(rows.len())
+}
+
 fn load_batch(connection: &Connection) -> Result<Vec<PendingProjection>, String> {
     let mut statement = connection
         .prepare(
@@ -100,7 +247,7 @@ fn load_batch(connection: &Connection) -> Result<Vec<PendingProjection>, String>
               LIMIT ?1",
         )
         .map_err(storage::database_error)?;
-    let batch = i64::try_from(PROJECTION_BATCH).unwrap_or(i64::MAX);
+    let batch = i64::try_from(replay_batch()).unwrap_or(i64::MAX);
     let rows = statement
         .query_map([batch], |row| {
             Ok(PendingProjection {
@@ -547,6 +694,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn manual_rebuild_repopulates_certification_index_from_artwork_databases() {
+        let fixture = SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        let history_id = storage::new_id();
+        let artifact_id = storage::new_id();
+        let record_id = storage::new_id();
+        let digest = "b".repeat(64);
+        artwork
+            .execute(
+                "INSERT INTO history_nodes
+                   (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                    chunk_file_size, sha256, chunk_count, snapshot_path)
+                 VALUES (?1, ?2, ?3, 'Node', 1, 10, 10, ?4, 1, 'artworks/snapshot.lbc')",
+                params![history_id, fixture.artwork_id, fixture.branch_id, digest],
+            )
+            .unwrap();
+        artwork
+            .execute(
+                "INSERT INTO final_artifacts
+                   (id, branch_id, history_id, source_path, source_sha256, media_type,
+                    byte_size, created_ms)
+                 VALUES (?1, ?2, ?3, 'artworks/final.png', ?4, 'image/png', 10, 1)",
+                params![artifact_id, fixture.branch_id, history_id, digest],
+            )
+            .unwrap();
+        artwork
+            .execute(
+                "INSERT INTO certification_records
+                   (id, final_artifact_id, branch_id, history_id, trustmark_enabled,
+                    output_path, stored_path, output_sha256, output_bytes, title, creator,
+                    rights_statement, authentication_content, created_ms)
+                 VALUES (?1, ?2, ?3, ?4, 0, 'C:/exports/out.jpg', 'artworks/copy.jpg',
+                         ?5, 10, 'Rebuilt', 'Creator', '', '', 1)",
+                params![
+                    record_id,
+                    artifact_id,
+                    fixture.branch_id,
+                    history_id,
+                    digest
+                ],
+            )
+            .unwrap();
+
+        let report = rebuild_certification_index(
+            &fixture.root,
+            &crate::cancel::CancelToken::standalone(),
+            |_, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(report.indexed, 1);
+        assert!(report.skipped_artworks.is_empty());
+        let root = fixture.root_connection();
+        let indexed: (String, String) = root
+            .query_row(
+                "SELECT artwork_id, title FROM certification_index WHERE record_id = ?1",
+                [&record_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed, (fixture.artwork_id.clone(), "Rebuilt".to_owned()));
     }
 
     #[test]

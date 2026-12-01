@@ -457,27 +457,59 @@ export function useHistoryController({
     // 正在执行的那一个，且共享取消标志会在下一条命令取得运行锁时被清零。
     cancelRequested.current = true;
     try {
-      await historyApi.cancel();
+      // 只取消当前作品的任务；其它作品或跨作品任务不归本页管理。
+      const operationId =
+        runtime.tasks?.find((task) => task.artworkId === artworkId)?.operationId ?? null;
+      await historyApi.cancel(operationId);
     } catch (error) {
       reportError(error);
     }
-  }, [reportError]);
+  }, [artworkId, reportError, runtime.tasks]);
 
-  const visibleRuntime: BackupRuntimeStatus = runtime.busy ? runtime : localOperation ? {
+  // 并发调度后，全局运行状态可能属于其它作品或跨作品任务；历史页只认当前作品的
+  // 任务，其它任务不阻塞本页草稿与写按钮。
+  const ownTask = runtime.tasks?.find((task) => task.artworkId === artworkId);
+  const scopedRuntime: BackupRuntimeStatus = runtime.tasks?.length
+    ? ownTask
+      ? {
+        ...runtime,
+        busy: true,
+        taskKind: ownTask.taskKind,
+        operation: ownTask.operation,
+        progressLabel: ownTask.progressLabel,
+        progressCurrent: ownTask.progressCurrent,
+        progressTotal: ownTask.progressTotal,
+      }
+      : {
+        ...runtime,
+        busy: false,
+        activeBranchId: null,
+        taskKind: null,
+        operation: null,
+        progressLabel: null,
+        progressCurrent: 0,
+        progressTotal: 0,
+      }
+    : runtime;
+
+  const visibleRuntime: BackupRuntimeStatus = scopedRuntime.busy ? scopedRuntime : localOperation ? {
     ...IDLE_RUNTIME,
     busy: true,
     taskKind: "userOperation",
     operation: localOperation.operation,
     progressLabel: localOperation.label,
     progressTotal: 1,
-  } : runtime;
+  } : scopedRuntime;
+
+  const backgroundTasks = (runtime.tasks ?? []).filter((task) => task.artworkId !== artworkId);
 
   return {
     history: history?.artworkId === artworkId ? history : null,
     loading,
     busy,
-    runtime,
+    runtime: scopedRuntime,
     visibleRuntime,
+    backgroundTasks,
     commitError,
     clearCommitError,
     saveBranch,

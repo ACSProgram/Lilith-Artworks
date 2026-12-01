@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Fingerprint, GitCommitVertical, Images, ShieldCheck } from "lucide-react";
 import { IdentificationView } from "../modules/authenticity/IdentificationView";
 import { PublicationView } from "../modules/authenticity/PublicationView";
-import type { CertificationRecord } from "../modules/authenticity/types";
+import type { CertificationRecordSummary } from "../modules/authenticity/types";
 import { appApi } from "./api";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SectionErrorFallback } from "./ErrorFallback";
@@ -24,7 +24,7 @@ interface ArtworkWorkspaceProps {
   /** 素材板显示与缓存设置（来自应用设置）。 */
   pinBoardSettings: PinBoardModuleSettings;
   onError: (message: string | null) => void;
-  onNavigateRecord: (record: CertificationRecord) => void;
+  onNavigateRecord: (record: CertificationRecordSummary) => void;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
 }
 

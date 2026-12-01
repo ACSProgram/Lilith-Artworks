@@ -130,7 +130,7 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 退出结算监听；`AppShell` 渲染 `SettingsDialog` 与工作区。`App` 只负责提供者装配、工作区路由与
 两条 webview 快捷键拦截，不再持有设置、维护进度、提示或关闭结算状态。
 
-设置由应用层聚合仓库与历史公开能力，弹窗按左侧导航分页：通用（外观、应用行为、关于与法律）、仓储（只读展示当前仓库位置与「更换仓库…」入口、仓库完整性扫描与存储格式）、空间（只读仓储空间仪表盘与文件清理队列/垃圾文件扫描）、备份（自动备份调度与默认检查方式、空闲完整性检查开关与待校验计数、创建备份与最近一次备份结果）、素材板（缓存等级、阵列间距、自动保存与退出保存开关、锁定与全屏快捷键）、调试（详细日志、日志文件夹）。0.4 计划在仓储页增加仓库级「并发档位」（低/中/高），与素材板「纹理缓存等级」是两个独立维度；当前设置模型尚未包含该字段。每页为单列纵向布局（不再沿用 Client 的两列紧凑排版），片段间距统一。弹窗使用固定头部与底部操作区，中间内容独立滚动，保存与取消不会随内容滚出视口。`SettingsDialog.tsx` 只保留外壳、导航与跨页确认弹窗，六页分别位于 `src/app/settings/`，只接收当前草稿、快照与维护接口，不各自读取 controller。后端对应拆分为 `src-tauri/src/app/settings/`：`model` 管设置文件与校验、`service` 管原子写入与 revision/CAS、`state` 管运行态与仓库租约、`window` 管窗口几何、`commands` 管命令与仓库准备。
+设置由应用层聚合仓库与历史公开能力，弹窗按左侧导航分页：通用（外观、应用行为、关于与法律）、仓储（只读展示当前仓库位置与「更换仓库…」入口、仓库完整性扫描、并发档位与存储格式）、空间（只读仓储空间仪表盘与文件清理队列/垃圾文件扫描）、备份（自动备份调度与默认检查方式、空闲完整性检查开关与待校验计数、创建备份与最近一次备份结果）、素材板（缓存等级、阵列间距、自动保存与退出保存开关、锁定与全屏快捷键）、调试（详细日志、日志文件夹）。仓储页的「并发档位」是仓库级长任务资源开关（低 1 / 中 2 / 高 4 个并发），与素材板「纹理缓存等级」是两个独立维度；它只调整 `TaskBudget` 的资源用量，不改数据格式与校验口径。每页为单列纵向布局（不再沿用 Client 的两列紧凑排版），片段间距统一。弹窗使用固定头部与底部操作区，中间内容独立滚动，保存与取消不会随内容滚出视口。`SettingsDialog.tsx` 只保留外壳、导航与跨页确认弹窗，六页分别位于 `src/app/settings/`，只接收当前草稿、快照与维护接口，不各自读取 controller。后端对应拆分为 `src-tauri/src/app/settings/`：`model` 管设置文件与校验、`service` 管原子写入与 revision/CAS、`state` 管运行态与仓库租约、`window` 管窗口几何、`commands` 管命令与仓库准备。
 
 仓储空间仪表盘由两个只读命令提供：`get_repository_storage_overview` 从 SQLite 聚合数据库记录口径（snapshot 文件、`history_edges` 增量、最终成品与认证输出），走共享读租约、不取运行锁；`scan_repository_storage_disk` 按需遍历仓库目录，给出磁盘实际口径，取前台运行锁与仓库操作锁并支持统一取消。两套口径分别显示、不静默合并；磁盘口径只统计仓库目录，外部认证导出路径不计入。详细口径见 `docs/modules/history-and-backup.md` 的「仓储空间状态」。
 
@@ -146,26 +146,39 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 
 `app/command_runtime/` 是 GUI、headless 与未来维护入口共用的执行底座：
 
-- `OperationCoordinator` 提供 `run_read`、`run_write`、`run_foreground`、`run_foreground_read`，
-  以及素材板专用的 `run_repository_write` / `run_repository_write_shutdown`
-  与设置保存专用的 `run_repository_switch`。固定锁序为「**进程内写入闸门（排队）** → 跨进程仓库
-  owner lock（零等待）→ 共享运行锁（写 / 前台）→ 仓库 lease → 仓库操作锁 → SQLite
-  事务」；只读入口只取共享 lease，不取 owner lock。`run_repository_write` 保持素材板既有语义，
-  不取共享运行锁；退出结算走 `run_repository_write_shutdown`。`run_foreground_read` 供纯只读的
-  画板 DDS 检查等长任务使用：它取得前台运行锁与仓库操作锁保证扫描期间本进程不写入，但只**探测**
-  owner lock，不持有它，避免只读长任务变成跨进程写者。全库完整性扫描会刷新节点级校验状态，
-  因此改走 `run_foreground`（持 owner lock）而不是只读入口。
-- 进程内写入闸门（`repository_lock::acquire_write_gate`）把同一进程、同一仓库的写者按
-  Shutdown > Foreground > Interactive > Background 串行，等待有上限且可取消，后台优先级只
-  `try`、拿不到即让位。跨进程 owner lock 由 GUI、headless 与维护入口共用：每次写操作在取运行
-  分类锁之前取锁（headless 与只读 `probe` 仍用零等待、不排队的 `acquire`），冲突立即返回
-  `repository_busy`，操作结束释放。跨进程拒绝不区分持锁者是否在同一进程，所以**另一个进程**持锁
-  时，本进程即使闸门空闲也立即被拒；但**同进程**的第二个写者已在闸门里排队，不会再互相冒充
-  「另一个进程」——进程内排队超时或与本进程写者竞争失败会返回 `repository_busy`，文案为
-  「仓库正在写入，请稍后重试」（详见 `docs/modules/library.md` 的仓库命令进入规则）。锁仍是仓库
-  根目录下专用 SQLite 库的 `BEGIN IMMEDIATE`，由内核在句柄关闭（含强杀）时释放；同目录的 owner
-  元数据（PID、启动时间、版本、角色、操作、心跳）只用于诊断，取得锁即覆盖上一次的 stale 记录，
-  不按 PID 回收。锁库、锁日志与 owner 元数据不参与作品数据库发现、灾备复制或未引用文件判定。
+- `OperationCoordinator` 提供 `run_read`、`run_write` / `run_write_artwork`、
+  `run_foreground` / `run_foreground_task`，以及素材板专用的
+  `run_repository_write` / `run_repository_write_artwork` /
+  `run_repository_write_shutdown` 与设置保存专用的 `run_repository_switch`。固定锁序为
+  「**跨作品屏障**（作品操作共享、跨作品操作独占）→ **进程内写入闸门**（按作品作用域，
+  排队）→ 跨进程仓库 owner lock（零等待，进程内引用计数共享）→ **长任务池配额**
+  （按并发档位）→ 共享运行锁 / 作品操作锁 → 仓库 lease → 仓库操作锁 → SQLite 事务」；
+  只读入口只取共享 lease，不取 owner lock。`run_repository_write` 保持素材板既有语义，
+  不取共享运行锁；退出结算走 `run_repository_write_shutdown`。`run_foreground_read` 供
+  纯只读的画板 DDS 检查等长任务使用：它取得前台运行锁与仓库操作锁保证扫描期间本进程
+  不写入，但只**探测** owner lock，不持有它，避免只读长任务变成跨进程写者。全库完整性
+  扫描会刷新节点级校验状态，因此改走前台写入口（持 owner lock）而不是只读入口。
+- **进程内写入闸门按作用域区分**：闸门键是「仓库根 + 可选作品 ID」。作品级写命令
+  （历史、发布、素材板）使用作品闸门，同一作品串行、不同作品可并行；全仓/跨作品写
+  （作品树、清理队列、设置切换）使用全仓闸门。跨作品屏障与闸门分开表达正确性边界：
+  普通作品操作取屏障共享，整仓备份、垃圾扫描、永久删除、全库扫描与升级取屏障独占。
+  调度器后台任务走同一套顺序：先取屏障（自动备份取共享，候选扫描与空闲校验取独占），
+  再按作品取闸门，因此与前台同作品命令串行、与其它作品并行，且不会插进跨作品操作里。
+- **跨进程 owner lock 改为进程内引用计数共享**：同一进程的第一个写者取得内核锁并写入
+  owner 元数据，后续同进程写者共享同一个 SQLite 锁，最后一个写者释放。这样不同作品的
+  写可以在同一进程内并行，而另一个进程仍立即以 `repository_busy` 拒绝。owner 元数据
+  增加 `shared` 标记与「(+shared)」操作说明；锁的存活仍只认内核锁。
+- **有界长任务池与并发档位**：`settings.concurrencyLevel`（`low` / `medium` / `high`，
+  默认 `medium`）决定长任务并发上限 1 / 2 / 4；每个作品同一时刻最多一个活动长任务。
+  长任务按任务种类登记（`app/scheduling.rs` 的 `TaskKind`），前台命令优先取配额，同优先级
+  按 FIFO；交互任务不占长任务配额。`TaskBudget` 同时给出 outbox 重放批量（100 / 200 /
+  500 行）、空闲校验每批节点数与时间预算（4 / 8 / 16 个，15 / 30 / 60 秒）与整仓备份
+  复制缓冲（128 KiB / 256 KiB / 1 MiB）。档位只调资源用量，不改数据格式或校验口径。
+- **运行状态改为任务列表**：`BackupRuntimeStatus` 在原有单槽字段之外增加 `tasks`、
+  `activeCount` 与 `queueLength`；每条任务带 `operationId`、作用域、作品 ID、任务种类、
+  档位、进度与开始时间。取消按 `operationId` 定向；`cancel_backup_operation` 接收可选
+  id，只有退出流程仍取消全部。历史页只认当前作品的任务，设置页只认全仓维护/清理任务；
+  其它作品的后台任务不再锁住当前页的写入口。
 - **升级维护租约**是 owner 锁库里的第二种状态：`maintenance` 记录 pid、角色、批次 ID 与
   心跳。它拒绝其它进程**打开**仓库，而不只是拒绝写；GUI 的仓库就绪检查、headless 预检与 owner
   lock 都在打开/写入前检查它。心跳每 5 秒刷新，超过 30 秒无心跳视为上次升级已中断，必须显式接管。
@@ -189,8 +202,10 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   只把它交给 `invoke_handler`；Tauri 的 `generate_handler!` 需要编译期函数列表，因此这里是一张
   静态表，不是运行时注册。
 
-0.4 计划在同一个 `OperationCoordinator` 上增加作品作用域、跨作品屏障与长任务配额，不另建任务
-系统；当前锁仍按仓库根目录一把，上面的锁序与分类是现状。
+0.4 批 7 已在同一个 `OperationCoordinator` 上落地作品作用域、跨作品屏障与有界长任务池，
+没有另建任务系统：作品级写命令与长任务只锁当前作品，整仓备份/扫描/升级等跨作品操作取屏障
+独占；`TaskBudget` 与并发档位见 `src-tauri/src/app/scheduling.rs`。空闲完整性检查目前仍
+以全仓批次运行（屏障独占语义），按作品轮转留待后续收紧。
 
 ## 前端模块契约与事件消费
 
@@ -369,6 +384,6 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 
 ## 认证边界
 
-分支最终成品是认证输入，不替代备份历史。进入发布状态时先强制固化当前 head，再把成品复制进仓库并锁定分支。每次导出都强制签入 C2PA，TrustMark 可选；成功回读 C2PA 后才记录认证。TrustMark/C2PA 声明 ID 建普通索引以支持全库快速候选匹配；随后仍需比较记录、文件哈希、C2PA 验证状态和 soft binding，不能把模型解码结果单独视为认证成功。
+分支最终成品是认证输入，不替代备份历史。进入发布状态时先强制固化当前 head，再把成品复制进仓库并锁定分支。每次导出都强制签入 C2PA，TrustMark 可选；成功回读 C2PA 后才记录认证。TrustMark/C2PA 声明 ID 建普通索引以支持全库快速候选匹配；识别搜索与按标识符解码先查根库 `certification_index`，命中后再打开所属作品库取完整记录并比较文件哈希、C2PA 验证状态和 soft binding，不能把模型解码结果单独视为认证成功。作品库不可读时只展示投影级信息并明确标记详情不可用；识别页的“重建索引”只修复根库投影，不扫描算法或作品数据。
 
 进入发布状态由应用工作流先读取认证发布目标，再通过公开 backup 能力建立检查点，最后调用认证服务保存最终成品；认证模块不读取 ChunkFile 或导入 history。history 只通过 `final_artifacts` 是否存在判断分支锁定，不导入认证实现。前端跨 Artwork 的溯源跳转由应用层完成，认证模块不导入 Library。

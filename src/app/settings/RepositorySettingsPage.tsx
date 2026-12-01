@@ -1,4 +1,4 @@
-import { FolderOpen, Layers, ShieldCheck } from "lucide-react";
+import { FolderOpen, Gauge, Layers, ShieldCheck } from "lucide-react";
 import { SettingsOperationProgress } from "../SettingsOperationProgress";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import type { AppSettings, RepositoryStatus } from "../types";
@@ -54,6 +54,41 @@ export function RepositorySettingsPage({
           onCancel={() => void cancelSettingsOperation()}
         />
       )}
+    </div>
+
+    <div className="settings-section">
+      <div className="settings-section-title"><Gauge aria-hidden="true" size={17} /><h3>并发档位</h3></div>
+      <div className="settings-preference-list">
+        <div className="settings-preference-row">
+          <span className="settings-row-icon"><Gauge aria-hidden="true" size={17} /></span>
+          <span className="settings-row-copy is-descriptive">
+            <strong>长任务并发</strong>
+            <small>
+              决定恢复、精简、整仓备份、全库扫描与发布签名这些仓库级长任务可同时推进的数量；
+              低档最省内存，但长任务会串行排队。它与素材板的纹理缓存等级互不影响。
+            </small>
+          </span>
+          <div className="segmented-control settings-level-control" role="radiogroup" aria-label="并发档位">
+            {([
+              { level: "low", label: "低", detail: "1 个" },
+              { level: "medium", label: "中", detail: "2 个" },
+              { level: "high", label: "高", detail: "4 个" },
+            ] as const).map(({ level, label, detail }) => (
+              <button
+                key={level}
+                type="button"
+                role="radio"
+                aria-checked={draft.concurrencyLevel === level}
+                className={draft.concurrencyLevel === level ? "active" : ""}
+                onClick={() => update({ concurrencyLevel: level })}
+              >
+                <strong>{label}</strong>
+                <small>{detail}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
 
     <div className="settings-section">

@@ -4,6 +4,7 @@
 //! （`service`），也不实现窗口与命令。
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -34,8 +35,12 @@ pub(crate) struct AppState {
     warning: Arc<RwLock<Option<String>>>,
     validated_repository: Arc<Mutex<Option<PathBuf>>>,
     /// 串行化仓库变更。恢复、精简这类物化任务会持有它数分钟，因此只读命令
-    /// 不得获取它。
+    /// 不得获取它。跨作品操作（整仓备份、垃圾扫描、全库校验、永久删除）持它；
+    /// 作品级写者改走 `artwork_operations`，不同作品互不阻塞。
     repository_operation: Arc<Mutex<()>>,
+    /// 作品级仓库操作锁：同一作品串行，不同作品可并行。条目按作品 ID 复用，
+    /// 不随仓库切换泄漏（切换时清空）。
+    artwork_operations: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// 所有正在使用仓库的命令共享它，只有仓库路径即将更换时才取写锁。因此长
     /// 恢复或备份运行期间读取照常进行，而切换仓库会等所有在途工作结束再替换
     /// 路径。
@@ -85,6 +90,7 @@ impl AppState {
             warning: Arc::new(RwLock::new(warning)),
             validated_repository: Arc::new(Mutex::new(None)),
             repository_operation: Arc::new(Mutex::new(())),
+            artwork_operations: Arc::new(Mutex::new(HashMap::new())),
             repository_lease: Arc::new(RwLock::new(())),
             exit_requested: Arc::new(AtomicBool::new(false)),
             shutdown_handshake_started: Arc::new(AtomicBool::new(false)),
@@ -238,6 +244,53 @@ impl AppState {
         result
     }
 
+    /// 运行一次作品级仓库写操作。
+    ///
+    /// 与 [`Self::with_ready_repository_typed`] 的区别只有锁作用域：同一作品仍然
+    /// 串行，不同作品可以并行。调用方必须已经取得作品写入闸门与跨作品屏障的共享
+    /// 权；这里只保证仓库 lease、作品操作锁与仓库就绪校验。
+    pub(crate) fn with_artwork_repository_typed<T, E: From<String>>(
+        &self,
+        artwork_id: &str,
+        operation: impl FnOnce(&Path) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if artwork_id.trim().is_empty() {
+            return Err(E::from("作品 ID 不能为空".to_owned()));
+        }
+        let wait_started = std::time::Instant::now();
+        let _lease = self
+            .repository_lease
+            .read()
+            .map_err(|_| E::from("仓库租约已损坏".to_owned()))?;
+        let artwork_lock = {
+            let mut locks = self
+                .artwork_operations
+                .lock()
+                .map_err(|_| E::from("作品操作锁已损坏".to_owned()))?;
+            locks
+                .entry(artwork_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _operation = artwork_lock
+            .lock()
+            .map_err(|_| E::from("作品操作锁已损坏".to_owned()))?;
+        let waited_ms = wait_started.elapsed().as_millis();
+        if waited_ms > LOCK_WAIT_WARN_MS {
+            log::warn!("[slow] artwork mutation lock waited {waited_ms} ms (artwork={artwork_id})");
+        }
+        let root = self.ready_repository_path().map_err(E::from)?;
+        let held_started = std::time::Instant::now();
+        let result = operation(&root);
+        let held_ms = held_started.elapsed().as_millis();
+        if held_ms > LOCK_HOLD_WARN_MS {
+            log::warn!(
+                "[slow] artwork mutation held the lock for {held_ms} ms (artwork={artwork_id})"
+            );
+        }
+        result
+    }
+
     /// 运行一次只读仓库操作。
     ///
     /// 读取共享仓库租约而不是变更锁，因此长备份、恢复或精简运行期间，树刷新、
@@ -363,6 +416,20 @@ impl AppState {
         self.settings
             .read_with(|settings| settings.idle_integrity_check_enabled)
             .unwrap_or(false)
+    }
+
+    /// 仓库级并发档位。设置损坏或缺失时按默认的 `medium` 处理。
+    pub(crate) fn concurrency_level(&self) -> crate::app::scheduling::ConcurrencyLevel {
+        self.settings
+            .read_with(|settings| {
+                crate::app::scheduling::ConcurrencyLevel::parse(&settings.concurrency_level)
+            })
+            .unwrap_or_default()
+    }
+
+    /// 当前并发档位对应的任务预算。
+    pub(crate) fn task_budget(&self) -> crate::app::scheduling::TaskBudget {
+        self.concurrency_level().budget()
     }
 
     /// 自动备份默认检查方式是否为快速。仅在设置显式选择 full 时返回 false；
@@ -559,6 +626,90 @@ mod tests {
         let error = state.ready_repository_path().unwrap_err();
         assert!(error.contains("不是 Lilith Artworks 仓库"), "{error}");
         assert_eq!(crate::library::take_integrity_check_count(), 0);
+    }
+
+    /// 作品级操作锁只串行同一作品：不同作品可以同时进入，同一作品的第二个调用者
+    /// 必须等待第一个释放。
+    #[test]
+    fn artwork_operation_locks_run_different_artworks_in_parallel() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        crate::library::initialize(&root).unwrap();
+        let mut settings = AppSettings::default();
+        settings.repository_path = root.to_string_lossy().into_owned();
+        let state = AppState::new(
+            settings,
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<&'static str>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let first = state.clone();
+        let first_entered = entered_tx.clone();
+        let first_done = done_tx.clone();
+        let holding = thread::spawn(move || {
+            first
+                .with_artwork_repository_typed("artwork-a", |_| {
+                    first_entered.send("a").unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    first_done.send(()).unwrap();
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+        });
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "a"
+        );
+
+        let second = state.clone();
+        let second_entered = entered_tx.clone();
+        let other = thread::spawn(move || {
+            second
+                .with_artwork_repository_typed("artwork-b", |_| {
+                    second_entered.send("b").unwrap();
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+        });
+        assert_eq!(
+            entered_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("不同作品必须能并行进入"),
+            "b"
+        );
+        other.join().unwrap();
+
+        let third = state.clone();
+        let (same_entered_tx, same_entered_rx) = std::sync::mpsc::channel::<()>();
+        let same = thread::spawn(move || {
+            third
+                .with_artwork_repository_typed("artwork-a", |_| {
+                    same_entered_tx.send(()).unwrap();
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+        });
+        assert!(
+            same_entered_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "同一作品的第二个调用必须等待"
+        );
+
+        release_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("作品 A 的操作未按时结束");
+        same_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("释放后同一作品的调用应进入");
+        holding.join().unwrap();
+        same.join().unwrap();
     }
 
     /// 首次校验仓库与切换仓库都会清扫作品 `temp/` 里超过宽限期的 `.tmp*`。

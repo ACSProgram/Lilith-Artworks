@@ -153,7 +153,7 @@ export const decodeResult = (branchId: string): DecodeResult => ({
   rightsStatement: "",
   authenticationContent: "",
   manifestJson: "{}",
-  matches: [{ record: record(branchId), evidenceSources: ["c2pa", "trustmark"] }],
+  matches: [{ record: record(branchId), detailsAvailable: true, evidenceSources: ["c2pa", "trustmark"] }],
 });
 
 export const branches = [

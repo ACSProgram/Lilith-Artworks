@@ -1,22 +1,26 @@
 use std::{
-    collections::{HashMap, HashSet},
+    cmp::Ordering as CmpOrdering,
+    collections::{BinaryHeap, HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::{
-    app::command_runtime::{OperationId, SharedEventSink},
+    app::{
+        command_runtime::{OperationId, SharedEventSink},
+        scheduling::{ConcurrencyLevel, TaskKind, TaskTier},
+    },
     cancel::CancelToken,
 };
 
-use super::BackupRuntimeStatus;
+use super::{BackupRuntimeStatus, BackupRuntimeTask};
 
 /// 当前占用共享运行锁的任务类型。
 ///
@@ -43,6 +47,10 @@ impl BackupTaskKind {
 #[derive(Debug)]
 pub(crate) enum ExclusiveRunError<E> {
     ShuttingDown,
+    /// 长任务在排队取配额时被取消。
+    Cancelled,
+    /// 长任务排队超过上限仍未取得配额。
+    TimedOut,
     State(String),
     Operation(E),
 }
@@ -51,6 +59,8 @@ impl<E: std::fmt::Display> std::fmt::Display for ExclusiveRunError<E> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ShuttingDown => formatter.write_str("应用正在退出，操作已取消"),
+            Self::Cancelled => formatter.write_str("操作已取消"),
+            Self::TimedOut => formatter.write_str("等待长任务配额超时，请稍后重试"),
             Self::State(error) => formatter.write_str(error),
             Self::Operation(error) => error.fmt(formatter),
         }
@@ -64,12 +74,21 @@ pub(crate) struct BackupState {
 
 #[derive(Default)]
 struct Inner {
-    /// 串行化所有写任务（用户写命令、自动备份、以及校验结果写回）。
+    /// 串行化全仓/跨作品写任务。作品级写者改走 `artwork_locks`，不同作品可并行。
     operation_lock: Mutex<()>,
+    /// 作品级操作锁：同一作品串行，不同作品互不阻塞。
+    artwork_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     runtime: Mutex<BackupRuntimeStatus>,
     /// 当前活跃的任务。每个任务拥有独立 OperationId 与取消令牌；
     /// `cancel_background` 只取消其中的后台任务，不会误伤前台操作。
     active_tasks: Mutex<Vec<ActiveTask>>,
+    /// 有界长任务池：并发上限由并发档位决定，每个作品同一时刻最多一个活动长任务。
+    long_pool: Mutex<LongPoolState>,
+    long_wake: Condvar,
+    /// 长任务并发上限；由 `set_concurrency_level` 更新。已运行的任务不被打断。
+    long_limit: AtomicUsize,
+    /// 当前并发档位的完整预算，供空闲校验与 outbox 重放读取。
+    budget: Mutex<crate::app::scheduling::TaskBudget>,
     shutting_down: AtomicBool,
     /// 主窗口当前是否处于「隐藏或最小化」。由原生窗口事件在主线程更新，调度器
     /// 只读取该原子值——避免后台线程跨线程查询窗口状态，也避免退出时与窗口
@@ -81,6 +100,9 @@ struct Inner {
     /// 正在等待共享运行锁的前台长命令数量。调度器据此在候选选择与取得运行锁后
     /// 让位，避免后台任务在前台意图到达后仍抢先取锁。
     foreground_waiting: AtomicUsize,
+    /// 主界面当前查看的作品 ID。前台作品的交互与长任务优先取长任务配额；
+    /// 没有打开作品时为 `None`。
+    foreground_artwork: Mutex<Option<String>>,
     /// 每条分支上一次成功检查的耗时。调度器据此把实际间隔放宽到
     /// `max(设置的间隔, 2 × 上次耗时)`，避免一次检查比间隔还长时连续满负荷。
     /// 只存在内存里：重启后第一轮按名义间隔跑。
@@ -90,11 +112,92 @@ struct Inner {
     scheduler_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// 长任务池的一个等待者。`Ord` 反向实现：优先级高（数值小）者先出堆，同级按
+/// 登记顺序先到先得。
+#[derive(Debug, Clone, Copy)]
+struct PoolWaiter {
+    priority: u8,
+    ticket: u64,
+}
+
+impl PartialEq for PoolWaiter {
+    fn eq(&self, other: &Self) -> bool {
+        self.priority == other.priority && self.ticket == other.ticket
+    }
+}
+
+impl Eq for PoolWaiter {}
+
+impl PartialOrd for PoolWaiter {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PoolWaiter {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        other
+            .priority
+            .cmp(&self.priority)
+            .then_with(|| other.ticket.cmp(&self.ticket))
+    }
+}
+
+#[derive(Default)]
+struct LongPoolState {
+    active: usize,
+    /// 正在持有配额的作品键；`__global__` 表示全仓长任务。
+    active_scopes: HashSet<String>,
+    waiters: BinaryHeap<PoolWaiter>,
+    next_ticket: u64,
+}
+
+const GLOBAL_LONG_SCOPE: &str = "__global__";
+/// 长任务排队上限。前台命令可以等几分钟，但不能无限挂起。
+const LONG_TASK_WAIT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskScope {
+    Global,
+    Artwork(String),
+}
+
+impl TaskScope {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Artwork(_) => "artwork",
+        }
+    }
+
+    fn artwork_id(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Artwork(id) => Some(id),
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::Global => GLOBAL_LONG_SCOPE.to_owned(),
+            Self::Artwork(id) => id.clone(),
+        }
+    }
+}
+
 struct ActiveTask {
     operation_id: String,
     kind: BackupTaskKind,
+    task_kind: TaskKind,
+    tier: TaskTier,
+    scope: TaskScope,
     branch_id: Option<String>,
     cancel: CancelToken,
+    started_ms: i64,
+    operation: Option<String>,
+    progress_label: Option<String>,
+    progress_current: u64,
+    progress_total: u64,
 }
 
 #[derive(Default)]
@@ -156,6 +259,25 @@ impl BackupState {
         self.inner.foreground_waiting.load(Ordering::SeqCst)
     }
 
+    /// 更新主界面当前查看的作品。原子替换；切换作品时旧作品的后台任务继续运行，
+    /// 只影响之后取配额时的优先级。
+    pub(crate) fn set_foreground_artwork(&self, artwork_id: Option<String>) {
+        if let Ok(mut current) = self.inner.foreground_artwork.lock() {
+            *current = artwork_id;
+        }
+    }
+
+    fn is_foreground_artwork(&self, artwork_id: Option<&str>) -> bool {
+        let Some(artwork_id) = artwork_id else {
+            return false;
+        };
+        self.inner
+            .foreground_artwork
+            .lock()
+            .map(|current| current.as_deref() == Some(artwork_id))
+            .unwrap_or(false)
+    }
+
     /// 记录一次成功检查的耗时。失败、取消与让位不计入：失败走分支自己的
     /// 退避，让位与取消没有产生一次真正的检查。
     pub(crate) fn record_check_elapsed(&self, branch_id: &str, elapsed: Duration) {
@@ -200,31 +322,74 @@ impl BackupState {
         Ok(cancelled)
     }
 
-    /// 登记一个占用共享运行锁的串行任务。用户写命令、自动备份与空闲完整性
-    /// 检查都由 [`Self::run_exclusive_typed_inner`] 内部登记。
+    /// 设置长任务并发档位。已运行的任务不被打断，只影响后续取配额。
+    pub(crate) fn set_concurrency_level(&self, level: ConcurrencyLevel) {
+        self.inner
+            .long_limit
+            .store(level.long_task_limit(), Ordering::SeqCst);
+        if let Ok(mut budget) = self.inner.budget.lock() {
+            *budget = level.budget();
+        }
+        self.inner.long_wake.notify_all();
+    }
+
+    pub(crate) fn budget(&self) -> crate::app::scheduling::TaskBudget {
+        self.inner
+            .budget
+            .lock()
+            .map(|budget| *budget)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn long_task_queue_length(&self) -> usize {
+        self.inner
+            .long_pool
+            .lock()
+            .map(|pool| pool.waiters.len())
+            .unwrap_or(0)
+    }
+
+    /// 兼容既有测试与调度器：登记一个全仓任务（交互档）。
+    #[allow(dead_code)] // 生产路径已通过 run_*_typed 登记；保留给测试与将来的直接登记。
     pub(crate) fn begin_task(
         &self,
         kind: BackupTaskKind,
         branch_id: Option<&str>,
     ) -> BackgroundTaskGuard {
-        self.register_task(kind, branch_id)
+        self.register_task(kind, TaskKind::Generic, TaskScope::Global, branch_id, None)
     }
 
-    fn register_task(&self, kind: BackupTaskKind, branch_id: Option<&str>) -> BackgroundTaskGuard {
+    fn register_task(
+        &self,
+        kind: BackupTaskKind,
+        task_kind: TaskKind,
+        scope: TaskScope,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+    ) -> BackgroundTaskGuard {
         let operation_id = OperationId::new().as_str().to_owned();
         let cancel = CancelToken::standalone();
         if let Ok(mut active) = self.inner.active_tasks.lock() {
             active.push(ActiveTask {
                 operation_id: operation_id.clone(),
                 kind,
+                task_kind,
+                tier: task_kind.tier(),
+                scope,
                 branch_id: branch_id.map(str::to_owned),
                 cancel: cancel.clone(),
+                started_ms: crate::storage::now_ms().unwrap_or(0),
+                operation: None,
+                progress_label: None,
+                progress_current: 0,
+                progress_total: 0,
             });
             self.refresh_runtime_locked(&active);
         }
         log::debug!(
-            "task started: operation_id={operation_id}, kind={kind:?}, branch={}",
-            branch_id.unwrap_or("")
+            "task started: operation_id={operation_id}, kind={kind:?}, task={}, artwork={}",
+            task_kind.as_str(),
+            artwork_id.unwrap_or("")
         );
         BackgroundTaskGuard {
             state: self.clone(),
@@ -245,9 +410,11 @@ impl BackupState {
 
     /// 按当前活跃任务重建运行状态。
     ///
-    /// 同一时刻通常只有一个串行任务；测试里可能同时登记多个，此时只暴露汇总
-    /// 状态，避免各线程互相覆盖进度标签。
+    /// 状态列表是并发调度的唯一可观测面：每条任务带作用域、作品、种类、进度与
+    /// 开始时间；`busy` / `activeBranchId` / `taskKind` 等旧字段保留，取第一条
+    /// 任务，避免已有前端一次性失效。
     fn refresh_runtime_locked(&self, active: &[ActiveTask]) {
+        let queue_length = self.long_task_queue_length();
         let Ok(mut runtime) = self.inner.runtime.lock() else {
             return;
         };
@@ -257,29 +424,46 @@ impl BackupState {
             *runtime = BackupRuntimeStatus {
                 automatic_scheduling: scheduling,
                 completion_revision,
+                queue_length,
                 ..Default::default()
             };
             return;
         }
-        let current = (active.len() == 1).then(|| &active[0]);
+        let mut tasks = active
+            .iter()
+            .map(|task| BackupRuntimeTask {
+                operation_id: task.operation_id.clone(),
+                scope: task.scope.as_str().to_owned(),
+                artwork_id: task.scope.artwork_id().map(str::to_owned),
+                task_kind: task.kind,
+                kind: task.task_kind.as_str().to_owned(),
+                tier: task.tier,
+                operation: task.operation.clone(),
+                progress_label: task.progress_label.clone(),
+                progress_current: task.progress_current,
+                progress_total: task.progress_total,
+                started_ms: task.started_ms,
+            })
+            .collect::<Vec<_>>();
+        tasks.sort_by_key(|task| task.started_ms);
+        let first = active.first();
         runtime.busy = true;
-        runtime.task_kind = current
-            .map(|task| task.kind)
-            .or_else(|| active.first().map(|task| task.kind));
-        runtime.active_branch_id = current.and_then(|task| task.branch_id.clone());
-        if current.is_some() {
-            return;
-        }
-        runtime.operation = Some("background".into());
-        runtime.progress_label = Some(format!("正在并行处理 {} 个后台任务", active.len()));
-        runtime.progress_current = 0;
-        runtime.progress_total = 0;
+        runtime.active_count = active.len();
+        runtime.queue_length = queue_length;
+        runtime.task_kind = first.map(|task| task.kind);
+        runtime.active_branch_id = first.and_then(|task| task.branch_id.clone());
+        runtime.operation = first
+            .and_then(|task| task.operation.clone())
+            .or_else(|| (active.len() > 1).then(|| "background".to_owned()));
+        runtime.progress_label = first.and_then(|task| task.progress_label.clone());
+        runtime.progress_current = first.map_or(0, |task| task.progress_current);
+        runtime.progress_total = first.map_or(0, |task| task.progress_total);
+        runtime.tasks = tasks;
     }
 
-    /// 前台长命令入口：先登记等待并请求后台任务让位，再取得共享运行锁。
+    /// 前台长命令入口：先登记等待并请求后台任务让位，再取长任务配额。
     ///
-    /// 与 `run_exclusive` 的差别只有这两步，都不阻塞、不排队：登记让调度器在取得
-    /// 运行锁后复查并让位，取消请求让正在运行的后台任务尽快退出。
+    /// 全仓作用域；作品级长任务用 [`Self::run_long_task_typed`]。
     #[cfg(test)]
     pub(crate) fn run_foreground<T>(
         &self,
@@ -305,19 +489,43 @@ impl BackupState {
 
     /// 调用方已经登记过前台等待（`begin_foreground_wait` + `cancel_background`）
     /// 时的入口。
-    ///
-    /// `OperationCoordinator::run_foreground` 必须在取写入闸门**之前**让位，否则
-    /// 闸门一失败就走不到让位；因此它自己登记，再从这里进入，避免重复计数。
     pub(crate) fn run_foreground_after_wait<T, E>(
         &self,
         branch_id: Option<&str>,
         waiting: &mut ForegroundWait,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
-        self.run_exclusive_typed_inner(
+        self.run_task_typed(
             branch_id,
+            None,
             BackupTaskKind::UserOperation,
+            TaskKind::Generic,
             Some(waiting),
+            None,
+            operation,
+        )
+    }
+
+    /// 作品级长任务（恢复、精简、检查点、发布签名等）。`artwork_id` 为 `None`
+    /// 时按全仓/跨作品长任务处理。`wait_cancel` 让排队中的长任务也能被用户取消。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_long_task_typed<T, E>(
+        &self,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        kind: BackupTaskKind,
+        task_kind: TaskKind,
+        waiting: Option<&mut ForegroundWait>,
+        wait_cancel: Option<&CancelToken>,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
+        self.run_task_typed(
+            branch_id,
+            artwork_id,
+            kind,
+            task_kind,
+            waiting,
+            wait_cancel,
             operation,
         )
     }
@@ -333,27 +541,122 @@ impl BackupState {
             .map_err(|error| error.to_string())
     }
 
+    /// 兼容入口：全仓交互任务（不占长任务配额）。
     pub(crate) fn run_exclusive_typed<T, E>(
         &self,
         branch_id: Option<&str>,
         kind: BackupTaskKind,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
-        self.run_exclusive_typed_inner(branch_id, kind, None, operation)
+        self.run_task_typed(
+            branch_id,
+            None,
+            kind,
+            TaskKind::Generic,
+            None,
+            None,
+            operation,
+        )
     }
 
-    fn run_exclusive_typed_inner<T, E>(
+    /// 作品级交互写：同一作品串行，不同作品并行；不占长任务配额。
+    pub(crate) fn run_interactive_typed<T, E>(
         &self,
         branch_id: Option<&str>,
+        artwork_id: Option<&str>,
         kind: BackupTaskKind,
-        foreground_wait: Option<&mut ForegroundWait>,
+        task_kind: TaskKind,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
-        let _guard = self
-            .inner
-            .operation_lock
-            .lock()
-            .map_err(|_| ExclusiveRunError::State("备份操作锁已损坏".into()))?;
+        self.run_task_typed(
+            branch_id, artwork_id, kind, task_kind, None, None, operation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // 参数已按作用域、种类、取消与闭包分组。
+    fn run_task_typed<T, E>(
+        &self,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        kind: BackupTaskKind,
+        task_kind: TaskKind,
+        foreground_wait: Option<&mut ForegroundWait>,
+        wait_cancel: Option<&CancelToken>,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
+        if self.inner.shutting_down.load(Ordering::SeqCst) {
+            return Err(ExclusiveRunError::ShuttingDown);
+        }
+        let scope = artwork_id
+            .map(|id| TaskScope::Artwork(id.to_owned()))
+            .unwrap_or(TaskScope::Global);
+        // 长任务先取有界池配额；交互任务不占配额。排队期间同时观察应用退出与
+        // 调用方自己的取消令牌。
+        let _permit = if task_kind.tier() == TaskTier::Long {
+            let wait_source = {
+                let state = self.clone();
+                let external = wait_cancel.cloned();
+                move || {
+                    state.shutting_down()
+                        || external.as_ref().is_some_and(|token| token.is_cancelled())
+                }
+            };
+            // 后台长任务（自动备份、空闲校验）按后台优先级排队；用户触发的长任务
+            // 一律优先，前台作品的自动备份/校验也算前台意图。
+            let background_kind = matches!(
+                kind,
+                BackupTaskKind::AutomaticBackup | BackupTaskKind::IdleVerify
+            );
+            let foreground = !background_kind || self.is_foreground_artwork(artwork_id);
+            Some(
+                self.acquire_long_permit(
+                    &scope,
+                    foreground,
+                    &CancelToken::with_source(wait_source),
+                )
+                .map_err(|error| match error {
+                    LongWaitError::ShuttingDown => ExclusiveRunError::ShuttingDown,
+                    LongWaitError::Cancelled => ExclusiveRunError::Cancelled,
+                    LongWaitError::TimedOut => ExclusiveRunError::TimedOut,
+                })?,
+            )
+        } else {
+            None
+        };
+
+        let artwork_lock = match artwork_id {
+            Some(id) => {
+                let mut locks = self
+                    .inner
+                    .artwork_locks
+                    .lock()
+                    .map_err(|_| ExclusiveRunError::State("作品操作锁已损坏".into()))?;
+                Some(
+                    locks
+                        .entry(id.to_owned())
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone(),
+                )
+            }
+            None => None,
+        };
+        let _artwork_guard = match &artwork_lock {
+            Some(lock) => Some(
+                lock.lock()
+                    .map_err(|_| ExclusiveRunError::State("作品操作锁已损坏".into()))?,
+            ),
+            None => None,
+        };
+        let _global_guard = if artwork_id.is_none() {
+            Some(
+                self.inner
+                    .operation_lock
+                    .lock()
+                    .map_err(|_| ExclusiveRunError::State("备份操作锁已损坏".into()))?,
+            )
+        } else {
+            None
+        };
         if self.inner.shutting_down.load(Ordering::SeqCst) {
             return Err(ExclusiveRunError::ShuttingDown);
         }
@@ -361,11 +664,77 @@ impl BackupState {
         if let Some(waiting) = foreground_wait {
             waiting.release();
         }
-        // 每个任务拿到新的令牌：上一个任务留下的取消请求不会污染本次执行。
-        let task = self.begin_task(kind, branch_id);
+        let task = self.register_task(kind, task_kind, scope, branch_id, artwork_id);
         let result = operation().map_err(ExclusiveRunError::Operation);
         task.complete();
         result
+    }
+
+    fn acquire_long_permit(
+        &self,
+        scope: &TaskScope,
+        foreground: bool,
+        cancel: &CancelToken,
+    ) -> Result<LongTaskPermit, LongWaitError> {
+        let scope_key = scope.key();
+        let priority = if foreground { 0 } else { 1 };
+        let mut pool = self
+            .inner
+            .long_pool
+            .lock()
+            .map_err(|_| LongWaitError::ShuttingDown)?;
+        let ticket = pool.next_ticket;
+        pool.next_ticket = pool.next_ticket.wrapping_add(1);
+        pool.waiters.push(PoolWaiter { priority, ticket });
+        let deadline = Instant::now() + LONG_TASK_WAIT;
+        loop {
+            if self.shutting_down() {
+                remove_waiter(&mut pool.waiters, ticket);
+                self.inner.long_wake.notify_all();
+                return Err(LongWaitError::ShuttingDown);
+            }
+            let limit = self.inner.long_limit.load(Ordering::SeqCst).max(1);
+            // 中/高档给前台/交互式长任务至少保留一个配额：后台长任务不能占满
+            // 全部配额。低档只有一个配额，前台靠让位或排队取得，不单独预留。
+            let admission_limit = if priority > 0 && limit > 1 {
+                limit - 1
+            } else {
+                limit
+            };
+            let is_head = pool
+                .waiters
+                .peek()
+                .is_some_and(|waiter| waiter.ticket == ticket);
+            if is_head && pool.active < admission_limit && !pool.active_scopes.contains(&scope_key)
+            {
+                let _ = pool.waiters.pop();
+                pool.active += 1;
+                pool.active_scopes.insert(scope_key.clone());
+                return Ok(LongTaskPermit {
+                    state: self.clone(),
+                    scope_key,
+                });
+            }
+            // 只有真正需要排队时才把「调用方已取消」当作退出条件：已经开始前的
+            // 取消仍交给业务闭包，由它给出与命令语义一致的取消文案。
+            if cancel.is_cancelled() {
+                remove_waiter(&mut pool.waiters, ticket);
+                self.inner.long_wake.notify_all();
+                return Err(LongWaitError::Cancelled);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                remove_waiter(&mut pool.waiters, ticket);
+                self.inner.long_wake.notify_all();
+                return Err(LongWaitError::TimedOut);
+            }
+            let (next, _) = self
+                .inner
+                .long_wake
+                .wait_timeout(pool, Duration::from_millis(100))
+                .unwrap_or_else(|poison| poison.into_inner());
+            pool = next;
+        }
     }
 
     pub(crate) fn status(&self) -> Result<BackupRuntimeStatus, String> {
@@ -376,25 +745,64 @@ impl BackupState {
             .map_err(|_| "备份状态已损坏".into())
     }
 
-    pub(crate) fn report_progress(&self, operation: &str, label: &str, current: u64, total: u64) {
-        if let Ok(mut runtime) = self.inner.runtime.lock() {
-            runtime.operation = Some(operation.into());
-            runtime.progress_label = Some(label.into());
-            runtime.progress_current = current.min(total);
-            runtime.progress_total = total;
+    /// 更新指定任务的进度；状态列表与旧的单槽字段同步刷新。
+    pub(crate) fn report_progress(
+        &self,
+        operation_id: &str,
+        operation: &str,
+        label: &str,
+        current: u64,
+        total: u64,
+    ) {
+        if let Ok(mut active) = self.inner.active_tasks.lock() {
+            for task in active
+                .iter_mut()
+                .filter(|task| task.operation_id == operation_id)
+            {
+                task.operation = Some(operation.into());
+                task.progress_label = Some(label.into());
+                task.progress_current = current.min(total);
+                task.progress_total = total;
+            }
+            self.refresh_runtime_locked(&active);
         }
     }
 
-    pub(crate) fn request_cancel(&self) -> Result<bool, String> {
+    /// 调度器内部任务没有暴露 operation id：更新第一条活动任务（后台同一时刻
+    /// 只有一个调度任务）。
+    pub(crate) fn report_progress_untracked(
+        &self,
+        operation: &str,
+        label: &str,
+        current: u64,
+        total: u64,
+    ) {
+        if let Ok(mut active) = self.inner.active_tasks.lock() {
+            if let Some(task) = active.first_mut() {
+                task.operation = Some(operation.into());
+                task.progress_label = Some(label.into());
+                task.progress_current = current.min(total);
+                task.progress_total = total;
+            }
+            self.refresh_runtime_locked(&active);
+        }
+    }
+
+    /// 定向取消：`Some(id)` 只取消该任务；`None` 取消全部（仅退出流程使用）。
+    pub(crate) fn request_cancel(&self, operation_id: Option<&str>) -> Result<bool, String> {
         let active = self
             .inner
             .active_tasks
             .lock()
             .map_err(|_| "备份状态已损坏")?;
+        let mut cancelled = false;
         for task in active.iter() {
-            task.cancel.cancel();
+            if operation_id.is_none_or(|id| task.operation_id == id) {
+                task.cancel.cancel();
+                cancelled = true;
+            }
         }
-        Ok(!active.is_empty())
+        Ok(cancelled)
     }
 
     /// 当前串行任务是否已被请求取消。
@@ -478,16 +886,39 @@ impl BackupState {
             signal.generation = signal.generation.wrapping_add(1);
             self.inner.scheduler_wake.notify_all();
         }
+        // 长任务排队者也要被唤醒：它们按退出标志自行结束等待。
+        self.inner.long_wake.notify_all();
         // 调度器可能正挂在「等进程内写门释放」上，一并唤醒以便及时 join。
         crate::repository_lock::wake_write_gate_waiters();
-        if let Some(handle) = self
+        let Some(handle) = self
             .inner
             .scheduler_handle
             .lock()
             .ok()
             .and_then(|mut value| value.take())
-        {
-            let _ = handle.join();
+        else {
+            return self.wait_for_active_tasks();
+        };
+        let _ = handle.join();
+        self.wait_for_active_tasks();
+    }
+
+    /// 退出结算：作品级长任务不再持有全局操作锁，因此要等待活动任务自行结束。
+    /// 原生端有 15 秒兜底强退，这里最多等 10 秒；超时后仍继续释放锁，避免把
+    /// 关窗拖过兜底。
+    fn wait_for_active_tasks(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let empty = self
+                .inner
+                .active_tasks
+                .lock()
+                .map(|active| active.is_empty())
+                .unwrap_or(true);
+            if empty || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
         let _operation_guard = self.inner.operation_lock.lock().ok();
         if let Ok(mut active) = self.inner.active_tasks.lock() {
@@ -496,6 +927,38 @@ impl BackupState {
         if let Ok(mut runtime) = self.inner.runtime.lock() {
             *runtime = BackupRuntimeStatus::default();
         }
+    }
+}
+
+/// 长任务配额等待的失败分类；在 `run_task_typed` 里映射到
+/// [`ExclusiveRunError`]。
+enum LongWaitError {
+    ShuttingDown,
+    Cancelled,
+    TimedOut,
+}
+
+fn remove_waiter(waiters: &mut BinaryHeap<PoolWaiter>, ticket: u64) {
+    let kept = waiters
+        .drain()
+        .filter(|waiter| waiter.ticket != ticket)
+        .collect::<Vec<_>>();
+    waiters.extend(kept);
+}
+
+/// 一个已取得的长任务配额。`Drop` 归还配额并唤醒等待者。
+struct LongTaskPermit {
+    state: BackupState,
+    scope_key: String,
+}
+
+impl Drop for LongTaskPermit {
+    fn drop(&mut self) {
+        if let Ok(mut pool) = self.state.inner.long_pool.lock() {
+            pool.active = pool.active.saturating_sub(1);
+            pool.active_scopes.remove(&self.scope_key);
+        }
+        self.state.inner.long_wake.notify_all();
     }
 }
 
@@ -575,6 +1038,18 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn foreground_artwork_only_matches_the_current_artwork() {
+        let state = BackupState::default();
+        state.set_foreground_artwork(Some("a".into()));
+        assert!(state.is_foreground_artwork(Some("a")));
+        assert!(!state.is_foreground_artwork(Some("b")));
+        assert!(!state.is_foreground_artwork(None));
+
+        state.set_foreground_artwork(None);
+        assert!(!state.is_foreground_artwork(Some("a")));
+    }
 
     #[test]
     fn completion_revision_advances_for_short_operations() {
@@ -666,7 +1141,7 @@ mod tests {
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(state.request_cancel().unwrap());
+        assert!(state.request_cancel(None).unwrap());
         assert!(
             observed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             "用户主动取消必须对前台任务生效"
@@ -783,5 +1258,183 @@ mod tests {
         assert!(!returned_before_cleanup);
         assert!(queued_result.is_err());
         assert!(!queued_executed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn long_tasks_parallelize_across_artworks_but_serialize_within_one() {
+        let state = BackupState::default();
+        state.set_concurrency_level(ConcurrencyLevel::High);
+
+        let (release_a_tx, release_a_rx) = mpsc::channel();
+        let (a_entered_tx, a_entered_rx) = mpsc::channel();
+        let a_state = state.clone();
+        let a = thread::spawn(move || {
+            a_state
+                .run_long_task_typed(
+                    None,
+                    Some("artwork-a"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    || {
+                        a_entered_tx.send(()).unwrap();
+                        release_a_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        a_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("长任务 A 未进入");
+
+        // 不同作品：高档次可并行。
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let b_state = state.clone();
+        let b_entered = entered_tx.clone();
+        let different_artwork = thread::spawn(move || {
+            b_state
+                .run_long_task_typed(
+                    None,
+                    Some("artwork-b"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    || {
+                        b_entered.send(()).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("不同作品的长任务应在高档次并行进入");
+
+        // 同一作品：即使高档次也必须串行。
+        let same_state = state.clone();
+        let same_entered = entered_tx.clone();
+        let same_artwork = thread::spawn(move || {
+            same_state
+                .run_long_task_typed(
+                    None,
+                    Some("artwork-a"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    || {
+                        same_entered.send(()).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        assert!(
+            entered_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "同一作品的第二个长任务必须等待"
+        );
+
+        release_a_tx.send(()).unwrap();
+        a.join().unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("作品 A 释放后同作品长任务应继续");
+        different_artwork.join().unwrap();
+        same_artwork.join().unwrap();
+    }
+
+    #[test]
+    fn the_low_concurrency_level_serializes_long_tasks_across_artworks() {
+        let state = BackupState::default();
+        state.set_concurrency_level(ConcurrencyLevel::Low);
+
+        let (release_tx, release_rx) = mpsc::channel();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let first_state = state.clone();
+        let first = thread::spawn(move || {
+            first_state
+                .run_long_task_typed(
+                    None,
+                    Some("artwork-a"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    || {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let (second_entered_tx, second_entered_rx) = mpsc::channel();
+        let second_state = state.clone();
+        let second = thread::spawn(move || {
+            second_state
+                .run_long_task_typed(
+                    None,
+                    Some("artwork-b"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    || {
+                        second_entered_tx.send(()).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        assert!(
+            second_entered_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "低档位只有一个长任务配额"
+        );
+        assert_eq!(state.long_task_queue_length(), 1);
+
+        release_tx.send(()).unwrap();
+        first.join().unwrap();
+        second_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("配额释放后第二个长任务应进入");
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn the_runtime_status_lists_tasks_and_targeted_cancel_only_hits_one() {
+        let state = BackupState::default();
+        let first = state.begin_task(BackupTaskKind::UserOperation, Some("branch-a"));
+        let second = state.begin_task(BackupTaskKind::IdleVerify, Some("branch-b"));
+
+        let status = state.status().unwrap();
+        assert_eq!(status.tasks.len(), 2);
+        assert_eq!(status.active_count, 2);
+        assert!(status.busy);
+        let second_id = status
+            .tasks
+            .iter()
+            .find(|task| task.task_kind == BackupTaskKind::IdleVerify)
+            .expect("任务列表应包含空闲校验")
+            .operation_id
+            .clone();
+
+        assert!(state.request_cancel(Some(&second_id)).unwrap());
+        assert!(second.cancel_token().is_cancelled());
+        assert!(!first.cancel_token().is_cancelled());
+        // 不存在的 id 不会误伤任何任务。
+        assert!(!state.request_cancel(Some("missing")).unwrap());
+
+        first.complete();
+        second.complete();
+        let idle = state.status().unwrap();
+        assert!(idle.tasks.is_empty());
+        assert!(!idle.busy);
     }
 }

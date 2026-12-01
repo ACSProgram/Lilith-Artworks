@@ -401,9 +401,9 @@ button { color: inherit; }
 .segmented-control button:last-child { border-right: 0; }
 .segmented-control button:hover { color: var(--text); }
 .segmented-control button.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.settings-preference-row .segmented-control.pin-board-cache-control button { flex-direction: column; gap: 1px; min-height: 38px; padding: 5px 14px; line-height: 1.25; }
-.settings-preference-row .segmented-control.pin-board-cache-control button strong { font-size: 12px; font-weight: 600; }
-.settings-preference-row .segmented-control.pin-board-cache-control button small { font-size: 11px; opacity: .72; }
+.settings-preference-row .segmented-control.pin-board-cache-control button, .settings-preference-row .segmented-control.settings-level-control button { flex-direction: column; gap: 1px; min-height: 38px; padding: 5px 14px; line-height: 1.25; }
+.settings-preference-row .segmented-control.pin-board-cache-control button strong, .settings-preference-row .segmented-control.settings-level-control button strong { font-size: 12px; font-weight: 600; }
+.settings-preference-row .segmented-control.pin-board-cache-control button small, .settings-preference-row .segmented-control.settings-level-control button small { font-size: 11px; opacity: .72; }
 .pin-board-manual { display: grid; gap: 12px; }
 .pin-board-manual-group { overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-subtle); }
 .pin-board-manual-group > header { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }

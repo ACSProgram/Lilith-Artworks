@@ -186,6 +186,25 @@ pub(crate) struct CertificationRecord {
     pub(crate) created_ms: i64,
 }
 
+/// 根库 `certification_index` 的搜索结果：只含投影字段，完整记录命中后再回
+/// 所属作品库取。字段与识别页列表展示一致，不复制 C2PA manifest 或区域。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CertificationRecordSummary {
+    pub(crate) id: String,
+    pub(crate) artwork_id: String,
+    pub(crate) artwork_title: String,
+    pub(crate) branch_id: String,
+    pub(crate) branch_title: String,
+    pub(crate) watermark_id: Option<String>,
+    pub(crate) trustmark_enabled: bool,
+    pub(crate) output_path: String,
+    pub(crate) output_bytes: u64,
+    pub(crate) title: String,
+    pub(crate) creator: String,
+    pub(crate) created_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FinalArtifact {
@@ -265,6 +284,9 @@ pub(crate) struct DecodeResult {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CertificationMatch {
     pub(crate) record: CertificationRecord,
+    /// 所属作品库可读且已取回完整记录；为假时 `record` 只有投影级字段，
+    /// 界面提示详情不可用，不把它当作已验证的完整记录。
+    pub(crate) details_available: bool,
     pub(crate) evidence_sources: Vec<String>,
 }
 

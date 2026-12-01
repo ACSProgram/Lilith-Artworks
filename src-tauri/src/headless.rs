@@ -937,7 +937,13 @@ fn init_repository(options: &Options) -> Result<Value, CommandError> {
         "init-repository",
     )
     .map_err(|error| CommandError::from(error.user_message()))?;
-    library::initialize(&options.repository).map_err(CommandError::from)?;
+    // 新建仓库直接落地当前 v7 格式，与产品开始界面一致；已有数据库仍走迁移
+    // 入口，供迁移夹具使用。压力测试因此覆盖拆库后的真实布局。
+    if crate::storage::database_path(&options.repository).exists() {
+        library::initialize(&options.repository).map_err(CommandError::from)?;
+    } else {
+        library::initialize_v7(&options.repository).map_err(CommandError::from)?;
+    }
     Ok(Value::Null)
 }
 

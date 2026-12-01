@@ -51,7 +51,7 @@ export function HistoryModule({
   onError, onRevealPath,
 }: HistoryModuleProps) {
   const {
-    history, loading, busy, runtime, visibleRuntime, commitError, clearCommitError,
+    history, loading, busy, runtime, visibleRuntime, backgroundTasks = [], commitError, clearCommitError,
     saveBranch, commitBranch,
     restoreNode, compactNodes, deleteBranch, resetArtworkHistory, reverifyBranch, deleteSubtree,
     setCheckpoint, forkBranch, renameNode, readNodeFormat, readNodeThumbnail,
@@ -422,6 +422,13 @@ export function HistoryModule({
         </details>}
       </div>
       {visibleRuntime.busy && <OperationProgress runtime={visibleRuntime} onCancel={cancelOperation} />}
+      {backgroundTasks.length > 0 && <details className="background-task-summary">
+        <summary>{backgroundTasks.length} 个后台任务</summary>
+        <ul>{backgroundTasks.map((task) => <li key={task.operationId}>
+          <span>{task.progressLabel ?? "正在处理"}</span>
+          <small>{task.artworkId ? `作品 ${task.artworkId}` : "跨作品"}</small>
+        </li>)}</ul>
+      </details>}
     </header>
 
     {selectedBranch && <section className="branch-band">

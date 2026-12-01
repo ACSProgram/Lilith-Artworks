@@ -21,7 +21,19 @@ const BACKUP_FORMAT: &str = "lilith-artworks-repository-backup";
 const BACKUP_FORMAT_VERSION: u32 = 2;
 const MANIFEST_NAME: &str = "manifest.json";
 const REPOSITORY_DIRECTORY: &str = "repository";
-const COPY_BUFFER_SIZE: usize = 256 * 1024;
+/// 复制缓冲由并发档位的 `TaskBudget::backup_copy_buffer` 设置；默认 256 KiB（中档）。
+static COPY_BUFFER_SIZE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(256 * 1024);
+
+/// 更新复制缓冲。下限 64 KiB：档位预算都远高于它，这里只挡住手工传入的
+/// 0 或极小值，避免退化成逐字节拷贝。
+pub(crate) fn set_copy_buffer_size(bytes: usize) {
+    COPY_BUFFER_SIZE.store(bytes.max(64 * 1024), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn copy_buffer_size() -> usize {
+    COPY_BUFFER_SIZE.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// 未发布暂存目录的命名：`<STAGING_PREFIX><32 位十六进制 backup_id><STAGING_SUFFIX>`。
 /// 前缀 + 后缀 + 定长十六进制 id 足够特异，顶层扫描的误删风险仅限于同名碰撞。
 const STAGING_PREFIX: &str = ".lilith-artworks-";
@@ -101,7 +113,7 @@ impl FileDigests {
     fn compute(path: &Path, cancel: &CancelToken) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|error| format!("无法读取备份文件：{error}"))?;
         let mut accumulator = digest::SamplingDigest::new();
-        let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
+        let mut buffer = vec![0_u8; copy_buffer_size()];
         let mut bytes = 0_u64;
         loop {
             ensure_not_cancelled(cancel)?;
@@ -603,7 +615,7 @@ fn copy_file_stable(
         .create_new(true)
         .open(target)
         .map_err(|error| format!("无法创建备份文件：{error}"))?;
-    let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
+    let mut buffer = vec![0_u8; copy_buffer_size()];
     let mut digests = digest::SamplingDigest::new();
     let mut copied = 0_u64;
     loop {

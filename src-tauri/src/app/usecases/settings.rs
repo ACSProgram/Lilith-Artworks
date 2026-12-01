@@ -76,6 +76,11 @@ pub(crate) fn save(
         })?;
 
     context.backup_state().set_automatic_scheduling(!paused);
+    let level = crate::app::scheduling::ConcurrencyLevel::parse(&next.settings.concurrency_level);
+    context.backup_state().set_concurrency_level(level);
+    let budget = level.budget();
+    crate::projection::set_replay_batch(budget.outbox_batch_rows);
+    crate::backup::set_copy_buffer_size(budget.backup_copy_buffer);
     context.backup_state().wake_scheduler();
     Ok(next)
 }

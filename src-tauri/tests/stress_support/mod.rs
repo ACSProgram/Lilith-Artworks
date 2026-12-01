@@ -348,7 +348,7 @@ impl ArtworkFixture {
     pub fn restore_outcome(&self, history_id: &str, name: &str) -> (PathBuf, Outcome) {
         let output = self.workspace.out(name);
         let outcome = self
-            .command("restore")
+            .artwork_command("restore")
             .arg("history", history_id)
             .arg("output", output.to_string_lossy())
             .finish();

@@ -17,6 +17,7 @@ import type {
   BranchPublication,
   CertificationConfig,
   CertificationRecord,
+  CertificationRecordSummary,
   OutputPreviewTileSource,
   PreviewImage,
   PublicationPreview,
@@ -34,7 +35,7 @@ interface PublicationControllerOptions {
   selectedRecordId?: string | null;
   recordNavigationKey?: number;
   onError: (message: string | null) => void;
-  onNavigateRecord: (record: CertificationRecord) => void;
+  onNavigateRecord: (record: CertificationRecordSummary) => void;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onPublicationChanged?: () => Promise<void>;
 }

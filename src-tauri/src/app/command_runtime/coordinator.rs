@@ -5,13 +5,13 @@ use std::{
 };
 
 use crate::{
-    app::AppState,
+    app::{scheduling::TaskKind, AppState},
     backup::{BackupState, BackupTaskKind, ExclusiveRunError},
     cancel::CancelToken,
     platform::path::display_path,
     repository_lock::{
-        self, OwnerLockError, RepositoryOwnerLock, WaitPolicy, WritePriority,
-        WRITE_WAIT_TIMEOUT_MESSAGE,
+        self, acquire_barrier, BarrierGuard, BarrierMode, GateError, OwnerLockError,
+        RepositoryOwnerLock, WaitPolicy, WritePriority, WRITE_WAIT_TIMEOUT_MESSAGE,
     },
 };
 
@@ -239,6 +239,8 @@ impl OperationCoordinator {
 
     /// 用户写命令：写入闸门（Interactive，排队）→ 共享运行锁（UserOperation）
     /// → 仓库 lease → 仓库操作锁。
+    ///
+    /// 这是全仓/跨作品作用域；作品级写命令用 [`Self::run_write_artwork`]。
     pub(crate) fn run_write<T>(
         &self,
         context: &CommandContext,
@@ -247,60 +249,116 @@ impl OperationCoordinator {
         self.run_write_scoped(context, None, operation)
     }
 
-    /// 与 [`Self::run_write`] 相同，但把命令归属到某个分支（运行状态里可见）。
+    /// 全仓写命令，并把命令归属到某个分支（运行状态里可见）。
     pub(crate) fn run_write_scoped<T>(
         &self,
         context: &CommandContext,
         branch_id: Option<&str>,
         operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        self.run_write_inner(context, branch_id, None, operation)
+    }
+
+    /// 作品级写命令：同一作品串行，不同作品可以并行。
+    pub(crate) fn run_write_artwork<T>(
+        &self,
+        context: &CommandContext,
+        branch_id: Option<&str>,
+        artwork_id: &str,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.run_write_inner(context, branch_id, Some(artwork_id), operation)
+    }
+
+    fn run_write_inner<T>(
+        &self,
+        context: &CommandContext,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Write);
+        let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Interactive)?;
         // 固定锁序的第一层：进程内闸门（排队）与跨进程 owner lock（零等待）。
-        let _owner = self.acquire_interactive_owner(context, "write")?;
-        let result = self.inner.backup_state.run_exclusive_typed(
+        let _owner = self.acquire_interactive_owner(context, "write", artwork_id)?;
+        let result = self.inner.backup_state.run_interactive_typed(
             branch_id,
+            artwork_id,
             BackupTaskKind::UserOperation,
-            || {
-                self.inner
-                    .app_state
-                    .with_ready_repository_typed(|root| operation(&RepositorySession::new(root)))
-            },
+            TaskKind::Generic,
+            || self.run_repository_body(artwork_id, operation),
         );
         self.finish_write(context, result)
     }
 
     /// 前台长命令：登记前台等待 + 请求后台让位，再取写入闸门（Foreground）与
-    /// 共享运行锁。
+    /// 长任务配额。全仓作用域；作品级长命令用 [`Self::run_foreground_task`]。
     ///
     /// 让位必须发生在取闸门**之前**：闸门一失败就直接返回，根本走不到让位那一步；
     /// 这也是 0.2 → 0.3 回归的原因。
+    #[allow(dead_code)] // 保留全仓前台入口；GUI 目前都走作品级或带种类的入口。
     pub(crate) fn run_foreground<T>(
         &self,
         context: &CommandContext,
         branch_id: Option<&str>,
         operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        self.run_foreground_task(context, branch_id, None, TaskKind::Generic, operation)
+    }
+
+    /// 作品级前台长命令：屏障共享 + 每作品闸门 + 有界长任务池。
+    pub(crate) fn run_foreground_task<T>(
+        &self,
+        context: &CommandContext,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        task_kind: TaskKind,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Foreground);
+        let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Foreground)?;
         let mut waiting = self.inner.backup_state.begin_foreground_wait();
         let _ = self.inner.backup_state.cancel_background();
         let _owner = self.acquire_owner_lock(
             context,
             "foreground",
+            artwork_id,
             WritePriority::Foreground,
             WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
             &self.gate_cancel(),
         )?;
-        let result =
-            self.inner
-                .backup_state
-                .run_foreground_after_wait(branch_id, &mut waiting, || {
-                    self.inner.app_state.with_ready_repository_typed(|root| {
-                        operation(&RepositorySession::new(root))
-                    })
-                });
+        let result = self.inner.backup_state.run_long_task_typed(
+            branch_id,
+            artwork_id,
+            BackupTaskKind::UserOperation,
+            task_kind,
+            Some(&mut waiting),
+            Some(context.cancel()),
+            || self.run_repository_body(artwork_id, operation),
+        );
         self.finish_write(context, result)
+    }
+
+    /// 按作用域进入仓库体：作品级用作品操作锁，全仓用仓库操作锁。
+    fn run_repository_body<T>(
+        &self,
+        artwork_id: Option<&str>,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        match artwork_id {
+            Some(artwork_id) => self
+                .inner
+                .app_state
+                .with_artwork_repository_typed(artwork_id, |root| {
+                    operation(&RepositorySession::new(root))
+                }),
+            None => self
+                .inner
+                .app_state
+                .with_ready_repository_typed(|root| operation(&RepositorySession::new(root))),
+        }
     }
 
     /// 内容级只读长任务（画板 DDS 检查等）：取得与前台命令相同的运行锁与仓库
@@ -322,28 +380,41 @@ impl OperationCoordinator {
                 .app_state
                 .with_ready_repository_typed(|root| operation(&RepositorySession::new(root)))
         });
-        match result {
-            Ok(value) => Ok(value),
-            Err(ExclusiveRunError::ShuttingDown) => Err(CommandError::shutting_down()),
-            Err(ExclusiveRunError::State(message)) => Err(CommandError::internal(message)),
-            Err(ExclusiveRunError::Operation(error)) => Err(error),
-        }
+        exclusive_run_error(result)
     }
 
     /// 素材板等既有写命令：写入闸门（Interactive，排队）+ 跨进程 owner lock，
     /// 之后只取仓库 lease + 仓库操作锁，不取共享运行锁。
+    #[allow(dead_code)] // 保留全仓素材板写入口；GUI 已切到作品级。
     pub(crate) fn run_repository_write<T>(
         &self,
         context: &CommandContext,
         operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        self.run_repository_write_scoped(context, None, operation)
+    }
+
+    /// 作品级素材板写：屏障共享 + 每作品闸门，不同作品可以并行。
+    pub(crate) fn run_repository_write_artwork<T>(
+        &self,
+        context: &CommandContext,
+        artwork_id: &str,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.run_repository_write_scoped(context, Some(artwork_id), operation)
+    }
+
+    fn run_repository_write_scoped<T>(
+        &self,
+        context: &CommandContext,
+        artwork_id: Option<&str>,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::RepositoryWrite);
-        let _owner = self.acquire_interactive_owner(context, "repositoryWrite")?;
-        let result = self
-            .inner
-            .app_state
-            .with_ready_repository_typed(|root| operation(&RepositorySession::new(root)));
+        let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Interactive)?;
+        let _owner = self.acquire_interactive_owner(context, "repositoryWrite", artwork_id)?;
+        let result = self.run_repository_body(artwork_id, operation);
         if result.is_ok() {
             self.emit_repository_changed(context);
         }
@@ -359,18 +430,17 @@ impl OperationCoordinator {
     ) -> Result<T, CommandError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::RepositoryWrite);
+        let _barrier = self.acquire_barrier(context, None, WritePriority::Shutdown)?;
         let _owner = self.acquire_owner_lock(
             context,
             "repositoryWrite",
+            None,
             WritePriority::Shutdown,
             WaitPolicy::Until(Instant::now() + SHUTDOWN_WRITE_WAIT),
             // 退出结算不能用「观察退出」的取消来源：它要做的正是退出流程的最后一步。
             &CancelToken::standalone(),
         )?;
-        let result = self
-            .inner
-            .app_state
-            .with_ready_repository_typed(|root| operation(&RepositorySession::new(root)));
+        let result = self.run_repository_body(None, operation);
         if result.is_ok() {
             self.emit_repository_changed(context);
         }
@@ -405,12 +475,26 @@ impl OperationCoordinator {
                 WaitPolicy::Until(Instant::now() + INTERACTIVE_WRITE_WAIT),
             )
         };
+        // 切换仓库本来就是跨作品操作：屏障独占，等待在途作品写结束。
+        let _barrier = match target_repository {
+            Some(root) => Some(
+                acquire_barrier(
+                    root,
+                    BarrierMode::Exclusive,
+                    WaitPolicy::Until(Instant::now() + REPOSITORY_SWITCH_WRITE_WAIT),
+                    &self.gate_cancel(),
+                )
+                .map_err(gate_error)?,
+            ),
+            None => None,
+        };
         // 切换/首次配置仓库时锁的是目标仓库；清空仓库路径则没有需要保护的写者。
         let _owner = target_repository
             .map(|root| {
                 self.acquire_owner_for_root(
                     root,
                     "settings:switch",
+                    None,
                     priority,
                     wait,
                     &self.gate_cancel(),
@@ -432,12 +516,40 @@ impl OperationCoordinator {
         self.finish_write(context, result)
     }
 
+    fn acquire_barrier(
+        &self,
+        context: &CommandContext,
+        artwork_id: Option<&str>,
+        priority: WritePriority,
+    ) -> Result<Option<BarrierGuard>, CommandError> {
+        let Some(root) = context.repository_path()? else {
+            return Ok(None);
+        };
+        if !root.is_dir() {
+            return Ok(None);
+        }
+        let mode = if artwork_id.is_some() {
+            BarrierMode::Shared
+        } else {
+            BarrierMode::Exclusive
+        };
+        let wait = match priority {
+            WritePriority::Shutdown => WaitPolicy::Until(Instant::now() + SHUTDOWN_WRITE_WAIT),
+            WritePriority::Foreground => WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
+            _ => WaitPolicy::Until(Instant::now() + INTERACTIVE_WRITE_WAIT),
+        };
+        acquire_barrier(&root, mode, wait, &self.gate_cancel())
+            .map(Some)
+            .map_err(gate_error)
+    }
+
     /// 对当前仓库取得跨进程 owner lock（先排队通过进程内闸门）。尚未配置仓库或
     /// 路径尚未建立时返回 `None`，由后续的仓库校验给出规范错误；只读命令不调用这里。
     fn acquire_owner_lock(
         &self,
         context: &CommandContext,
         action: &str,
+        artwork_id: Option<&str>,
         priority: WritePriority,
         wait: WaitPolicy,
         cancel: &CancelToken,
@@ -449,7 +561,7 @@ impl OperationCoordinator {
             return Ok(None);
         }
         let operation = format!("{}:{action}", context.domain().as_str());
-        self.acquire_owner_for_root(&root, &operation, priority, wait, cancel)
+        self.acquire_owner_for_root(&root, &operation, artwork_id, priority, wait, cancel)
             .map(Some)
             .map_err(owner_lock_error)
     }
@@ -460,6 +572,7 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         action: &str,
+        artwork_id: Option<&str>,
     ) -> Result<Option<RepositoryOwnerLock>, CommandError> {
         let Some(root) = context.repository_path()? else {
             return Ok(None);
@@ -471,6 +584,7 @@ impl OperationCoordinator {
         match self.acquire_owner_for_root(
             &root,
             &operation,
+            artwork_id,
             WritePriority::Interactive,
             WaitPolicy::Try,
             &CancelToken::standalone(),
@@ -482,6 +596,7 @@ impl OperationCoordinator {
                 self.acquire_owner_for_root(
                     &root,
                     &operation,
+                    artwork_id,
                     WritePriority::Interactive,
                     WaitPolicy::Until(Instant::now() + INTERACTIVE_WRITE_WAIT),
                     &self.gate_cancel(),
@@ -519,6 +634,7 @@ impl OperationCoordinator {
         &self,
         root: &Path,
         operation: &str,
+        artwork_id: Option<&str>,
         priority: WritePriority,
         wait: WaitPolicy,
         cancel: &CancelToken,
@@ -530,6 +646,7 @@ impl OperationCoordinator {
                 root,
                 self.inner.app_state.process_role(),
                 operation,
+                artwork_id,
                 priority,
             );
         }
@@ -537,6 +654,7 @@ impl OperationCoordinator {
             root,
             self.inner.app_state.process_role(),
             operation,
+            artwork_id,
             priority,
             wait,
             cancel,
@@ -548,15 +666,11 @@ impl OperationCoordinator {
         context: &CommandContext,
         result: Result<T, ExclusiveRunError<CommandError>>,
     ) -> Result<T, CommandError> {
-        match result {
-            Ok(value) => {
-                self.emit_repository_changed(context);
-                Ok(value)
-            }
-            Err(ExclusiveRunError::ShuttingDown) => Err(CommandError::shutting_down()),
-            Err(ExclusiveRunError::State(message)) => Err(CommandError::internal(message)),
-            Err(ExclusiveRunError::Operation(error)) => Err(error),
+        let result = exclusive_run_error(result);
+        if result.is_ok() {
+            self.emit_repository_changed(context);
         }
+        result
     }
 
     pub(crate) fn emit_repository_changed(&self, context: &CommandContext) {
@@ -676,9 +790,13 @@ impl OperationCoordinator {
                     class.as_str()
                 );
             }
-            self.inner
-                .backup_state
-                .report_progress(context.domain.as_str(), label, current, total);
+            self.inner.backup_state.report_progress(
+                context.operation_id.as_str(),
+                context.domain.as_str(),
+                label,
+                current,
+                total,
+            );
         }
     }
 
@@ -700,6 +818,25 @@ impl OperationCoordinator {
     }
 }
 
+/// 共享运行锁 / 长任务配额的失败到命令错误的映射。
+///
+/// 所有写入口（交互、前台、长任务）都经过这里，文案保持一处：退出、排队取消与
+/// 配额超时分别对应 `shutting_down`、`cancelled` 与可重试的 `busy`。
+fn exclusive_run_error<T>(
+    result: Result<T, ExclusiveRunError<CommandError>>,
+) -> Result<T, CommandError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(ExclusiveRunError::ShuttingDown) => Err(CommandError::shutting_down()),
+        Err(ExclusiveRunError::Cancelled) => Err(CommandError::cancelled("操作已取消")),
+        Err(ExclusiveRunError::TimedOut) => {
+            Err(CommandError::busy("等待长任务配额超时，请稍后重试"))
+        }
+        Err(ExclusiveRunError::State(message)) => Err(CommandError::internal(message)),
+        Err(ExclusiveRunError::Operation(error)) => Err(error),
+    }
+}
+
 /// owner lock 失败到命令错误的映射。
 ///
 /// - 跨进程占用：保留 0.2 的文案与 `repository_busy`。
@@ -717,6 +854,17 @@ fn owner_lock_error(error: OwnerLockError) -> CommandError {
         }
         OwnerLockError::Cancelled => CommandError::cancelled(error.user_message()),
         OwnerLockError::Io(_) => CommandError::from_legacy(error.user_message()),
+    }
+}
+
+/// 跨作品屏障的失败分类到命令错误。
+fn gate_error(error: GateError) -> CommandError {
+    match error {
+        GateError::Busy | GateError::TimedOut => CommandError::busy(WRITE_WAIT_TIMEOUT_MESSAGE),
+        GateError::Cancelled => CommandError::cancelled("操作已取消"),
+        GateError::Reentrant => {
+            CommandError::internal("仓库写入闸门不可重入（内部错误，请报告该缺陷）")
+        }
     }
 }
 
@@ -842,6 +990,7 @@ impl CommandContext {
         self.coordinator.run_write(self, operation)
     }
 
+    #[allow(dead_code)] // 保留全仓写入口；GUI 已切到作品级。
     pub(crate) fn run_write_scoped<T>(
         &self,
         branch_id: Option<&str>,
@@ -851,12 +1000,36 @@ impl CommandContext {
             .run_write_scoped(self, branch_id, operation)
     }
 
+    /// 作品级写命令：同一作品串行，不同作品可以并行。
+    pub(crate) fn run_write_artwork<T>(
+        &self,
+        branch_id: Option<&str>,
+        artwork_id: &str,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.coordinator
+            .run_write_artwork(self, branch_id, artwork_id, operation)
+    }
+
+    #[allow(dead_code)] // 保留全仓前台入口；GUI 已切到带种类的入口。
     pub(crate) fn run_foreground<T>(
         &self,
         branch_id: Option<&str>,
         operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         self.coordinator.run_foreground(self, branch_id, operation)
+    }
+
+    /// 作品级前台长命令：屏障共享 + 每作品闸门 + 有界长任务池。
+    pub(crate) fn run_foreground_task<T>(
+        &self,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        task_kind: TaskKind,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.coordinator
+            .run_foreground_task(self, branch_id, artwork_id, task_kind, operation)
     }
 
     pub(crate) fn run_foreground_read<T>(
@@ -868,11 +1041,22 @@ impl CommandContext {
             .run_foreground_read(self, branch_id, operation)
     }
 
+    #[allow(dead_code)] // 保留全仓素材板写入口；GUI 已切到作品级。
     pub(crate) fn run_repository_write<T>(
         &self,
         operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         self.coordinator.run_repository_write(self, operation)
+    }
+
+    /// 作品级素材板写：屏障共享 + 每作品闸门。
+    pub(crate) fn run_repository_write_artwork<T>(
+        &self,
+        artwork_id: &str,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.coordinator
+            .run_repository_write_artwork(self, artwork_id, operation)
     }
 
     /// 退出结算专用入口：Shutdown 优先级插队，等待上限 10 秒。

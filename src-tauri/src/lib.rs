@@ -413,6 +413,10 @@ pub fn run() {
                 application.handle().clone(),
             ));
             let backup_state = backup::BackupState::default();
+            backup_state.set_concurrency_level(app_state.concurrency_level());
+            let budget = app_state.task_budget();
+            projection::set_replay_batch(budget.outbox_batch_rows);
+            backup::set_copy_buffer_size(budget.backup_copy_buffer);
             backup_state.start_scheduler(application.handle().clone(), event_sink.clone())?;
             application.manage(backup_state.clone());
             sync_window_idle(application.handle());

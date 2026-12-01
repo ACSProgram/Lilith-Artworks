@@ -6,6 +6,21 @@
 /** 当前占用共享运行锁的任务类型；与后端 `BackupTaskKind` 的序列化值一致。 */
 export type BackupTaskKind = "automaticBackup" | "idleVerify" | "userOperation";
 
+/** 单条运行任务；`operationId` 用于定向取消。 */
+export interface BackupRuntimeTask {
+  operationId: string;
+  scope: "artwork" | "global";
+  artworkId: string | null;
+  taskKind: BackupTaskKind;
+  kind: string;
+  tier: "micro" | "interactive" | "long";
+  operation: string | null;
+  progressLabel: string | null;
+  progressCurrent: number;
+  progressTotal: number;
+  startedMs: number;
+}
+
 export interface BackupRuntimeStatus {
   busy: boolean;
   activeBranchId: string | null;
@@ -21,4 +36,10 @@ export interface BackupRuntimeStatus {
   progressTotal: number;
   automaticScheduling: boolean;
   completionRevision: number;
+  /** 活跃任务列表；并发调度的主要可观测面。 */
+  tasks?: BackupRuntimeTask[];
+  /** 活跃任务数量。 */
+  activeCount?: number;
+  /** 正在等待长任务配额的队列长度。 */
+  queueLength?: number;
 }

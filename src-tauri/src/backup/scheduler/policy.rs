@@ -25,9 +25,10 @@ pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(5);
 /// 这是防抖而不是频率：连续提交会让窗口永不就绪，因此从 0.2 的「head 静默」
 /// 放宽为「仓库静默」。
 pub(super) const IDLE_VERIFY_SILENCE_MS: i64 = 10 * 60 * 1000;
-/// 一个空闲窗口内最多推进的节点数，与时间预算先到为准。
+/// 一个空闲窗口内最多推进的节点数，与时间预算先到为准。实际值由并发档位的
+/// `TaskBudget` 提供；这里只保留测试夹具使用的默认口径。
+#[cfg(test)]
 pub(super) const IDLE_VERIFY_BATCH_NODES: usize = 8;
-pub(super) const IDLE_VERIFY_BATCH_BUDGET: Duration = Duration::from_secs(30);
 /// aging（防饥饿）：每连续完成 N 次自动备份后，若已有就绪的完整性检查，先让
 /// 一批检查插队。维护者 2026-10-18 定稿为按次数、N = 4，不引入时钟规则。
 pub(super) const IDLE_VERIFY_AGING_RUNS: u32 = 4;

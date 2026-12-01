@@ -30,10 +30,10 @@ pub(crate) use error::AuthenticityError;
 pub(crate) use estimate::estimate_output_size;
 pub(crate) use export::export_record;
 pub(crate) use model::{
-    BranchPublication, CertificationRecord, DecodeRequest, DecodeResult, EnterPublicationRequest,
-    EstimateRequest, ExportCertificationRecordRequest, FileSizeEstimate, PreviewImage,
-    PreviewTileRequest, PublicationPreview, PublicationPreviewRequest, PublishBranchRequest,
-    PublishResult,
+    BranchPublication, CertificationRecordSummary, DecodeRequest, DecodeResult,
+    EnterPublicationRequest, EstimateRequest, ExportCertificationRecordRequest, FileSizeEstimate,
+    PreviewImage, PreviewTileRequest, PublicationPreview, PublicationPreviewRequest,
+    PublishBranchRequest, PublishResult,
 };
 /// 无头 `publish` 子命令需要直接装配这些边界 DTO；非无头构建不使用，因此门控再导出，
 /// 避免 `cargo check --lib` 出现未使用导入警告。

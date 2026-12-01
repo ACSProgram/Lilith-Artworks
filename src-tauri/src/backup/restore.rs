@@ -752,6 +752,10 @@ fn walk_chain(
     let mut results = Vec::new();
     let mut store = ChunkStore::new();
     let temp_directory = root.join("temp");
+    // 灾备副本只复制文件、不带空目录；校验副本时 `temp` 可能尚不存在，而
+    // delta 解压需要临时文件落在这里。
+    fs::create_dir_all(&temp_directory)
+        .map_err(|error| format!("无法创建校验临时目录：{error}"))?;
     let task = ChunkTask::cancel(cancel);
     let snapshot_relative = start
         .snapshot_path

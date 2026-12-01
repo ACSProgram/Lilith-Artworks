@@ -21,6 +21,7 @@ export const settings = (repositoryPath: string): SettingsSnapshot => ({
     closeToTray: true,
     pauseAutomaticBackups: false,
     idleIntegrityCheckEnabled: false,
+    concurrencyLevel: "medium",
     automaticBackupCheckMode: "quick",
     chunkFileFormatV2: true,
     window: {

@@ -15,6 +15,55 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Changed
+
+- Writes are now scoped to an artwork. Artwork-level commands (history, authenticity, and
+  pin-board) take a per-artwork write gate and operation lock, so work on one artwork no
+  longer waits for another; repository-wide operations keep an exclusive cross-artwork
+  barrier. The backup scheduler follows the same order: automatic backups take the barrier
+  shared and then the artwork gate, while the candidate scan and idle verification take it
+  exclusively, so background work still cannot run inside a repository-wide operation. The
+  cross-process owner lock is shared by reference count inside one process and is still
+  taken exclusively across processes, so a second process continues to be refused
+  immediately.
+- Long-running work uses a bounded pool. `settings.concurrencyLevel` (`low` / `medium` /
+  `high`, default `medium`) sets the long-task concurrency limit to 1 / 2 / 4, and each
+  artwork allows at most one active long task. Foreground work takes a permit first and
+  ties within a level are served FIFO. The same setting drives outbox replay batches,
+  idle-verification batch size and time budget, and the repository-backup copy buffer.
+- Runtime status is now a task list with an operation id, scope, artwork, task kind, tier,
+  progress, and start time, plus active and queued counts. Cancellation targets a single
+  operation id; only shutdown still cancels everything. The settings repository page gains
+  the three-way concurrency control, independent of the pin-board texture cache level.
+- Identification is artwork-independent again. Record search reads the root
+  `certification_index` with the artwork and branch titles joined from the root projections,
+  and identifier decoding resolves candidates from the index before opening the owning
+  artwork database for the complete record. If that database is unreadable, the candidate
+  keeps its projection fields and is marked as detail-unavailable instead of pretending to
+  be a complete record. The identification page gains a cancellable "rebuild index" action
+  that rescans every artwork database, skips unreadable ones by name, and leaves artwork
+  data untouched.
+- The main window reports the artwork it is viewing to the scheduler. Long tasks of the
+  foreground artwork are admitted before background work at every concurrency level, and
+  medium/high keep one permit free for foreground or interactive long tasks so background
+  work cannot occupy the whole pool. The history page also lists other active tasks as an
+  expandable "N background tasks" summary.
+
+### Fixed
+
+- Repository-backup verification creates the temporary directory inside the copied
+  repository before resolving deltas. A v7 backup copy contains files only, so the missing
+  empty `temp/` directory previously made verification fail on the first chained node.
+- Publishing a certified output enqueues the out-of-repository cleanup intent in the root
+  queue and the repository-copy intent in the artwork queue. v7 artwork queues reject
+  `external_file`; the success path now removes the external intent after the record is
+  written, so a later cleanup cannot delete the user's published output.
+- Opening an emptied root database now reports that the repository data is missing and
+  should be restored, instead of exposing SQLite's "no such table: repository_meta".
+- The headless test fixture creates v7 repositories, and the integration suites now pass
+  the artwork scope for restore and use the v7 layout instead of single-database
+  assumptions.
+
 ## 0.4.0-alpha.1 - 2026-12-02
 
 ### Changed
@@ -63,12 +112,6 @@ entries for the reader; they are not a template every entry has to fill.
   record queries, the publication target, and resetting an artwork's history failed with
   `no such table` on a v7 repository. Artwork title and trashed state now come from one
   root-side lookup, and the reset writes the root timestamps before its artwork transaction.
-
-### Known limitations
-
-- Identification search and decoding by identifier still query the root
-  `certification_records`, so both are unavailable on a v7 repository until they move to
-  the `certification_index` projection.
 
 ## 0.3.0 - 2026-12-01
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { IDLE_BACKUP_RUNTIME, useRuntimeProgress } from "./runtimeProgressContext";
-import type { BackupRuntimeStatus } from "../shared/backupRuntime";
+import type { BackupRuntimeStatus, BackupRuntimeTask } from "../shared/backupRuntime";
 import { errorMessage } from "../shared/errors";
 
 export type SettingsOperation =
@@ -24,6 +24,20 @@ const SETTINGS_OPERATION_DOMAINS = new Set(["maintenance", "cleanup"]);
 
 /** 设置页长任务互斥提示：四个入口共用同一份文案，避免各写一遍。 */
 const SETTINGS_BUSY_MESSAGE = "已有备份操作正在运行，请等待完成或先取消当前操作。";
+
+/**
+ * 运行状态里属于设置页的任务。
+ *
+ * 并发调度后同一时刻可能有多个任务，设置页只看自己这一个：`operation` 落在
+ * 维护/清理域、且由用户操作触发（`taskKind === "userOperation"`），因此作品的
+ * 后台自动备份、素材板保存或识别发布都不会把进度或取消动作带到这里。
+ */
+function findSettingsTask(runtime: BackupRuntimeStatus): BackupRuntimeTask | undefined {
+  return runtime.tasks?.find((task) =>
+    task.operation !== null
+    && task.taskKind === "userOperation"
+    && SETTINGS_OPERATION_DOMAINS.has(task.operation));
+}
 
 /**
  * 四个设置页长任务共用的前置流程：读取运行状态 → busy 拒绝 → 占位 → 清提示 →
@@ -63,8 +77,15 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
       return;
     }
     if (current.busy) {
-      notify(SETTINGS_BUSY_MESSAGE);
-      return;
+      // 并发调度后只认同作用域冲突：设置页的任务都是全仓作用域，作品级任务
+      // 不应把这里的入口全部禁掉。
+      const globalConflict = current.tasks?.length
+        ? current.tasks.some((task) => task.scope === "global" && task.taskKind === "userOperation")
+        : current.busy;
+      if (globalConflict) {
+        notify(SETTINGS_BUSY_MESSAGE);
+        return;
+      }
     }
     setSettingsOperation(operation);
     notify(null);
@@ -79,33 +100,45 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
 
   const cancelSettingsOperation = useCallback(async () => {
     try {
-      const requested = await cancel();
+      const requested = await cancel(findSettingsTask(runtime)?.operationId ?? null);
       if (!requested) notify("操作尚未进入可取消阶段，请稍后重试。");
     } catch (error) {
       notify(errorMessage(error));
     }
-  }, [cancel, notify]);
+  }, [cancel, notify, runtime]);
 
+  // 任务列表为空（旧后端）时才回落到单槽字段判定。
+  const settingsTask = findSettingsTask(runtime);
   const runtimeMatchesSettings = runtime.busy
     && runtime.taskKind === "userOperation"
     && runtime.operation !== null
     && SETTINGS_OPERATION_DOMAINS.has(runtime.operation);
-  const visibleSettingsRuntime = runtimeMatchesSettings
-    ? runtime
-    : settingsOperation
-      ? {
-        ...IDLE_BACKUP_RUNTIME,
-        busy: true,
-        operation: settingsOperation,
-        progressLabel: settingsOperation === "repository-backup"
-          ? "正在准备创建备份"
-          : settingsOperation === "unreferenced-scan"
-            ? "正在准备垃圾文件扫描"
-            : settingsOperation === "storage-scan"
-              ? "正在准备磁盘占用扫描"
-              : "正在准备完整性检查",
-      }
-      : null;
+  const visibleSettingsRuntime = settingsTask
+    ? {
+      ...runtime,
+      busy: true,
+      taskKind: settingsTask.taskKind,
+      operation: settingsTask.operation,
+      progressLabel: settingsTask.progressLabel,
+      progressCurrent: settingsTask.progressCurrent,
+      progressTotal: settingsTask.progressTotal,
+    }
+    : runtimeMatchesSettings
+      ? runtime
+      : settingsOperation
+        ? {
+          ...IDLE_BACKUP_RUNTIME,
+          busy: true,
+          operation: settingsOperation,
+          progressLabel: settingsOperation === "repository-backup"
+            ? "正在准备创建备份"
+            : settingsOperation === "unreferenced-scan"
+              ? "正在准备垃圾文件扫描"
+              : settingsOperation === "storage-scan"
+                ? "正在准备磁盘占用扫描"
+                : "正在准备完整性检查",
+        }
+        : null;
 
   return {
     runtime,

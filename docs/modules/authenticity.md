@@ -80,9 +80,8 @@ RFC 3161 时间戳请求使用无重定向客户端，单次硬超时为 30 秒�
 校验分支属于该作品，成品预览、记录预览/导出/删除、大小估算与局部图都按同一作品打开。作品
 标题与回收站状态是根库事实，作品库里没有 `artworks` / `library_nodes`：默认配置的作品标题、
 记录查询里的作品标题都由调用方从根库取好后传入，`publication_target` 先查根库再查作品库，
-不在作品库连接上 JOIN 根表。识别搜索与解码保持跨作品，只带查询或标识符；把这两条查询改到
-根库 `certification_index` 仍未做（批 8），现状与影响见 `docs/planning/todo.md`。识别算法、
-C2PA/TrustMark 校验口径与外部图片授权规则不变，索引契约见下一节，计划正文见
+不在作品库连接上 JOIN 根表。识别搜索与解码保持跨作品，只带查询或标识符，数据来源见下一节；
+识别算法、C2PA/TrustMark 校验口径与外部图片授权规则不变，计划正文见
 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 识别始终读取 C2PA；严格读取器读不出、或把旧软绑定判为 `claim.malformed` 且确认是本应用旧格式时，回退到只读兼容解析（见上），结果状态明确标为 `LegacyUnverified` 而不是「已验证」。模型不可用时只读取 C2PA 清单，不打开整图，模型可用时还会对整图或用户框选区域解码 TrustMark（区域解码接收拥有的解码图，裁剪后释放原图，不再复制整幅图）。整图解码对小区域水印可能检不出，框选与嵌入区域一致时命中率更高；识别页空状态也写明这一限制，不承诺整图必检出。候选匹配分别使用 C2PA `recordId` 与解码出的 TrustMark ID 查询全库索引；旧 C2PA 记录没有 `recordId` 时回退使用声明中的 TrustMark ID。两组结果按记录 ID 去重并保留 `c2pa` / `trustmark` 证据来源，冲突时同时显示两个通道的候选，不把任一候选自动判为可信。点击候选会切换到所属 Artwork、发布分支并高亮具体导出记录。模型解码本身不等于真实性认证，必须结合 C2PA 验证状态和本地记录判断。
@@ -94,8 +93,13 @@ C2PA/TrustMark 校验口径与外部图片授权规则不变，索引契约见�
 校验状态与创建时间）。发布、删除记录或删除/替换成品时，作品库在同一事务里由触发器写入
 `pending_projection`；`src-tauri/src/projection.rs` 按序号幂等地 upsert 或删除根库投影，
 成功后清除待处理行。投影失败不影响发布事务，待处理行保留到下次打开作品、启动重放或后台修复。
-完整记录、C2PA manifest、区域与认证副本路径仍回作品库读取；记录搜索改用全局索引与识别页去
-作品化排在批 8，当前只保证索引随作品库变更收敛。
+
+识别页的记录搜索只查根库 `certification_index`，join `library_nodes` 与 `branch_index` 取
+作品标题与分支标题，上限 100 条；返回的是投影级摘要，不含 C2PA manifest、区域或认证副本
+路径。按记录 ID / 水印 ID 解码时先查投影命中候选，再打开所属作品库取完整记录；作品库不可读
+时保留投影级信息并标记 `detailsAvailable = false`，界面提示完整详情暂不可用。投影指向的记录
+已不存在时删除该投影行。投影未命中不自动全库扫描：识别页提供“重建索引”手动入口，由全仓前台
+长任务清空并逐作品回填，单个作品库不可读时跳过并在结果里指名；该入口只改根库投影，不改作品库。
 
 ## 命令
 
@@ -106,6 +110,7 @@ cancel_branch_publication
 publish_branch_artifact
 decode_authenticity
 search_certification_records
+rebuild_certification_index
 preview_authenticity_image
 preview_branch_artifact
 preview_branch_artifact_output

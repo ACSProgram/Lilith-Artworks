@@ -14,7 +14,7 @@ use super::{
     error::{AuthenticityError, AuthenticityResult},
     file_ops::canonical_existing_file,
     image_resource,
-    model::{CertificationMatch, CertificationRecord, DecodeRequest, DecodeResult},
+    model::{CertificationMatch, DecodeRequest, DecodeResult},
     repository,
     state::AuthenticityState,
     trustmark,
@@ -93,19 +93,23 @@ fn decode_with(
 fn merge_matches(
     matches: &mut Vec<CertificationMatch>,
     indexes: &mut HashMap<String, usize>,
-    records: Vec<CertificationRecord>,
+    records: Vec<repository::LocatedRecord>,
     evidence_source: &str,
 ) {
-    for record in records {
+    for located in records {
+        let record = located.record;
         if let Some(index) = indexes.get(&record.id).copied() {
             let sources = &mut matches[index].evidence_sources;
             if !sources.iter().any(|source| source == evidence_source) {
                 sources.push(evidence_source.to_owned());
             }
+            // 任一证据通道能取到完整记录时，就不要再把它标成「详情不可用」。
+            matches[index].details_available |= located.details_available;
         } else {
             indexes.insert(record.id.clone(), matches.len());
             matches.push(CertificationMatch {
                 record,
+                details_available: located.details_available,
                 evidence_sources: vec![evidence_source.to_owned()],
             });
         }
@@ -117,30 +121,34 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::authenticity::model::CertificationRecord;
     use crate::authenticity::test_support::{fixture_directory, FIXTURE_WATERMARK_ID};
 
-    fn record(id: &str) -> CertificationRecord {
-        CertificationRecord {
-            id: id.into(),
-            artwork_id: "artwork".into(),
-            artwork_title: "Artwork".into(),
-            branch_id: "branch".into(),
-            branch_title: "Branch".into(),
-            history_id: "history".into(),
-            watermark_id: Some(FIXTURE_WATERMARK_ID.into()),
-            trustmark_enabled: true,
-            output_path: "output.jpg".into(),
-            output_sha256: "A".repeat(64),
-            output_bytes: 1,
-            title: "Title".into(),
-            creator: "Creator".into(),
-            rights_statement: String::new(),
-            authentication_content: String::new(),
-            additional_regions: Vec::new(),
-            c2pa_manifest_label: None,
-            c2pa_manifest_json: None,
-            validation_state: None,
-            created_ms: 1,
+    fn record(id: &str) -> repository::LocatedRecord {
+        repository::LocatedRecord {
+            details_available: true,
+            record: CertificationRecord {
+                id: id.into(),
+                artwork_id: "artwork".into(),
+                artwork_title: "Artwork".into(),
+                branch_id: "branch".into(),
+                branch_title: "Branch".into(),
+                history_id: "history".into(),
+                watermark_id: Some(FIXTURE_WATERMARK_ID.into()),
+                trustmark_enabled: true,
+                output_path: "output.jpg".into(),
+                output_sha256: "A".repeat(64),
+                output_bytes: 1,
+                title: "Title".into(),
+                creator: "Creator".into(),
+                rights_statement: String::new(),
+                authentication_content: String::new(),
+                additional_regions: Vec::new(),
+                c2pa_manifest_label: None,
+                c2pa_manifest_json: None,
+                validation_state: None,
+                created_ms: 1,
+            },
         }
     }
 

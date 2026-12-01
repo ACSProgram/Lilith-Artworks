@@ -43,5 +43,6 @@ export const historyApi = {
   resetArtworkHistory: (artworkId: string) =>
     invokeCommand<ArtworkHistory>("reset_artwork_history", { artworkId }),
   runtime: () => invokeCommand<BackupRuntimeStatus>("get_backup_runtime_status"),
-  cancel: () => invokeCommand<boolean>("cancel_backup_operation"),
+  cancel: (operationId?: string | null) =>
+    invokeCommand<boolean>("cancel_backup_operation", { operationId: operationId ?? null }),
 };

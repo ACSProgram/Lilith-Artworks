@@ -233,6 +233,15 @@ pub(crate) fn complete(
     Ok(())
 }
 
+/// 在根库完成一条清理登记（v7 的库外输出登记只在根队列）。用于跨库发布成功
+/// 后移除库外清理意图：此时文件已是用户成品，不能再被队列删除。
+pub(crate) fn complete_external(root: &Path, cleanup_id: &str) -> Result<(), String> {
+    let mut connection = storage::open_repository(root)?;
+    let transaction = connection.transaction().map_err(storage::database_error)?;
+    complete(&transaction, &[cleanup_id.to_owned()])?;
+    transaction.commit().map_err(storage::database_error)
+}
+
 pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String> {
     if storage::is_split_repository(root)? {
         let requested = cleanup_ids.iter().cloned().collect::<HashSet<_>>();

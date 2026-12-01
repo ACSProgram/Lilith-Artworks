@@ -17,12 +17,16 @@ use crate::{
             AppEvent, AppEventKind, CommandError, CommandErrorSummary, OperationDomain,
             OperationOutcome, SharedEventSink,
         },
+        scheduling::TaskKind,
         AppState,
     },
     cancel::CancelToken,
     history::{self, CheckMode},
     platform::path::display_path,
-    repository_lock::{self, OwnerLockError, RepositoryOwnerLock, WritePriority},
+    repository_lock::{
+        self, acquire_barrier, BarrierGuard, BarrierMode, GateError, OwnerLockError,
+        RepositoryOwnerLock, WaitPolicy, WritePriority,
+    },
     storage,
 };
 
@@ -91,12 +95,12 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
         let (window_generation, window_consumed) = idle_window.observe(window_idle);
         // 候选筛选会顺带写「自动备份被跳过」的原因，因此同样按一次写操作取得
         // 跨进程 owner lock。
-        let candidates_owner = match acquire_owner(&app_state, "backup:candidates") {
+        let candidates_owner = match acquire_owner(&app_state, "backup:candidates", None) {
             Ok(OwnerAttempt::Owned(owner)) => owner,
             // 本进程有前台/交互写者：让位，不写分支失败、不推进退避。
             Ok(OwnerAttempt::Skipped(root)) => {
                 log::debug!("scheduler yields the candidate scan to an in-process writer");
-                if !wait_for_write_gate(&state, &root) {
+                if !wait_for_write_gate(&state, &root, None) {
                     break;
                 }
                 continue;
@@ -111,43 +115,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 continue;
             }
         };
-        let branches = match app_state.with_ready_repository(|root| {
-            let branches = history::list_scheduled(root)?;
-            // 网络位置与设备命名空间的工作文件不进入无人值守流程：快速检查会直接
-            // 对这条路径取元数据，全量备份还会打开并整份复制它。这里把原因写进
-            // 分支记录，与「未选择工作文件的分支不参与自动备份」同一口径；
-            // `record_branch_failure` 的 Ineligible 分支在原因未变时不写库，因此每轮调用
-            // 不会产生写入。
-            for branch in &branches {
-                let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path)
-                else {
-                    continue;
-                };
-                // 作品 ID 非法只影响这一条分支的记账：跳过并记日志，不让它把整轮候选
-                // 扫描推翻（否则一个手工改坏的作品 ID 会让调度器每轮都在这里退回重试）。
-                let handle = match storage::ArtworkHandle::new(root, &branch.artwork_id) {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        log::warn!(
-                            "failed to record skipped automatic backup for branch {}: {error}",
-                            branch.id
-                        );
-                        continue;
-                    }
-                };
-                if let Err(error) = history::record_branch_failure(
-                    &handle,
-                    &branch.id,
-                    history::BranchFailure::Ineligible { reason: &reason },
-                ) {
-                    log::warn!(
-                        "failed to record skipped automatic backup for branch {}: {error}",
-                        branch.id
-                    );
-                }
-            }
-            Ok(branches)
-        }) {
+        let branches = match app_state.with_repository_read(history::list_scheduled) {
             Ok(branches) => branches,
             Err(_) => {
                 if !state.wait_scheduler(ERROR_RETRY) {
@@ -156,6 +124,30 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 continue;
             }
         };
+        // 候选只读根库投影；网络位置/设备命名空间的跳过原因要写回作品库，
+        // 因此每条分支按作品作用域单独写，避免与其它作品的交互写互相阻塞。
+        for branch in &branches {
+            let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path)
+            else {
+                continue;
+            };
+            let result = app_state.with_artwork_repository_typed(&branch.artwork_id, |root| {
+                let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)
+                    .map_err(|error| error.to_string())?;
+                history::record_branch_failure(
+                    &handle,
+                    &branch.id,
+                    history::BranchFailure::Ineligible { reason: &reason },
+                )
+                .map_err(|error| error.to_string())
+            });
+            if let Err(error) = result {
+                log::warn!(
+                    "failed to record skipped automatic backup for branch {}: {error}",
+                    branch.id
+                );
+            }
+        }
         drop(candidates_owner);
         // 完成事件需要把分支映射回作品；候选已经带有 artwork_id，这里只留一份
         // 轻量映射，不额外查库。
@@ -223,7 +215,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 Err(VerifyBatchError::ShuttingDown) => break,
                 Err(VerifyBatchError::InProcessWriter(root)) => {
                     log::debug!("idle integrity check yielded to an in-process writer");
-                    if !wait_for_write_gate(&state, &root) {
+                    if !wait_for_write_gate(&state, &root, None) {
                         break;
                     }
                 }
@@ -231,6 +223,13 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     // 跨进程占用等不到本进程信号，直接短退避，不空转抢锁。
                     log::debug!("idle integrity check yielded to another process: {error}");
                     if !state.wait_scheduler(FOREGROUND_YIELD_BACKOFF) {
+                        break;
+                    }
+                }
+                Err(VerifyBatchError::QuotaUnavailable) => {
+                    // 长任务配额被占用（前台让位或十倍等待超时）：短退避后重试。
+                    log::debug!("idle integrity check could not take a long task permit");
+                    if !state.wait_scheduler(CANCEL_RETRY) {
                         break;
                     }
                 }
@@ -245,12 +244,17 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
         }
 
         if let Some(branch_id) = due {
-            let backup_owner = match acquire_owner(&app_state, "backup:automatic") {
+            let artwork_id = branch_artworks.get(&branch_id).cloned();
+            let backup_owner = match acquire_owner(
+                &app_state,
+                "backup:automatic",
+                artwork_id.as_deref(),
+            ) {
                 Ok(OwnerAttempt::Owned(owner)) => owner,
                 // 本进程有前台/交互写者：本轮让位，不写失败也不推进退避。
                 Ok(OwnerAttempt::Skipped(root)) => {
                     log::debug!("scheduler yields branch {branch_id} to an in-process writer");
-                    if !wait_for_write_gate(&state, &root) {
+                    if !wait_for_write_gate(&state, &root, artwork_id.as_deref()) {
                         break;
                     }
                     continue;
@@ -265,23 +269,35 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     continue;
                 }
             };
-            let artwork_id = branch_artworks.get(&branch_id).cloned();
-            let result = state.run_exclusive_typed(
+            let result = state.run_long_task_typed(
                 Some(&branch_id),
+                artwork_id.as_deref(),
                 BackupTaskKind::AutomaticBackup,
+                TaskKind::AutomaticBackup,
+                None,
+                None,
                 || {
-                    app_state
-                        .with_ready_repository(|root| {
-                            Ok(run_scheduled_backup(
-                                root,
-                                &state,
-                                &branch_id,
-                                due_count,
-                                app_state.last_user_activity_ms(),
-                                app_state.chunk_write_options(),
-                            ))
-                        })
-                        .map_err(AutomaticBackupError::Infrastructure)?
+                    let run = |root: &Path| {
+                        run_scheduled_backup(
+                            root,
+                            &state,
+                            &branch_id,
+                            due_count,
+                            app_state.last_user_activity_ms(),
+                            app_state.chunk_write_options(),
+                        )
+                    };
+                    let result = match artwork_id.as_deref() {
+                        Some(artwork_id) => {
+                            app_state.with_artwork_repository_typed(artwork_id, run)
+                        }
+                        None => app_state
+                            .with_ready_repository(|root| {
+                                run(root).map_err(|error| error.to_string())
+                            })
+                            .map_err(AutomaticBackupError::Infrastructure),
+                    };
+                    result
                 },
             );
             drop(backup_owner);
@@ -341,6 +357,11 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                         break;
                     }
                 }
+                Err(ExclusiveRunError::Cancelled | ExclusiveRunError::TimedOut) => {
+                    if !state.wait_scheduler(CANCEL_RETRY) {
+                        break;
+                    }
+                }
                 Err(ExclusiveRunError::ShuttingDown) => break,
             }
             continue;
@@ -382,6 +403,12 @@ enum AutomaticBackupError {
         disabled: bool,
     },
     Infrastructure(String),
+}
+
+impl From<String> for AutomaticBackupError {
+    fn from(error: String) -> Self {
+        Self::Infrastructure(error)
+    }
 }
 
 impl std::fmt::Display for AutomaticBackupError {
@@ -570,12 +597,17 @@ fn user_activity_wait(app_state: &AppState, now: i64) -> Option<Duration> {
 
 /// 挂起等待进程内写门释放，返回 `false` 表示应用正在退出。超时后照常返回，
 /// 由调用方重新检查闸门。
-fn wait_for_write_gate(state: &BackupState, root: &Path) -> bool {
+fn wait_for_write_gate(state: &BackupState, root: &Path, artwork_id: Option<&str>) -> bool {
     let cancel = CancelToken::with_source({
         let state = state.clone();
         move || state.shutting_down()
     });
-    repository_lock::wait_for_write_gate_release(root, WRITE_GATE_RELEASE_TIMEOUT, &cancel);
+    repository_lock::wait_for_write_gate_release_scoped(
+        root,
+        artwork_id,
+        WRITE_GATE_RELEASE_TIMEOUT,
+        &cancel,
+    );
     state.wait_scheduler(Duration::ZERO)
 }
 
@@ -599,35 +631,75 @@ fn record_check_result(
 
 /// 调度器一次取锁的结果。
 ///
-/// `Skipped` 表示**本进程**已有前台/交互写者占用写入闸门：后台任务永不排队，
-/// 本轮直接让位，既不算失败也不推进分支退避。真实跨进程冲突仍走 `Err`。
+/// `Skipped` 表示**本进程**已有前台/交互写者占住闸门，或跨作品屏障正被相反的作用域
+/// 占用：后台任务永不排队，本轮直接让位，既不算失败也不推进分支退避。真实跨进程
+/// 冲突仍走 `Err`。
 enum OwnerAttempt {
-    /// `Box` 压小枚举（`RepositoryOwnerLock` 内含连接与线程句柄），锁本身不
-    /// 因此改变语义。
-    Owned(Option<Box<RepositoryOwnerLock>>),
-    /// 本进程有前台/交互写者占位。携带仓库根目录，供等待写门释放使用。
+    Owned(OwnerGuard),
+    /// 本进程有前台/交互写者占位，或屏障不可用。携带仓库根目录，供等待写门释放使用。
     Skipped(PathBuf),
 }
 
-/// 调度器每次真正写仓库前取得与命令层相同的跨进程 owner lock。未配置仓库或目录
-/// 尚未建立时返回 `None`，让候选查询自己给出规范错误。
+/// 调度器持有的写入门票，按固定锁序保存三层。
 ///
-/// 后台优先级 + `Try` 策略：进程内有写者时立即 [`OwnerAttempt::Skipped`]；
+/// 两个字段都只为 `Drop` 而存在（释放顺序即字段声明顺序：owner lock 内含进程内
+/// 闸门先还、跨作品屏障最后还，保证屏障覆盖整个写入过程）。作品级后台任务取屏障
+/// 共享，跨作品任务取独占；这与命令层一致，因此调度器任务不会被整仓备份/全库
+/// 扫描插进来，反之亦然。
+struct OwnerGuard {
+    _owner: Option<Box<RepositoryOwnerLock>>,
+    _barrier: Option<BarrierGuard>,
+}
+
+/// 调度器每次真正写仓库前取得与命令层相同的跨作品屏障与跨进程 owner lock。
+/// 未配置仓库或目录尚未建立时返回空守卫，让候选查询自己给出规范错误。
+///
+/// 后台优先级 + `Try` 策略：屏障或闸门被本进程占用时立即 [`OwnerAttempt::Skipped`]；
 /// 另一个进程持锁时仍原样返回 [`repository_lock::BUSY_MESSAGE`]。
-fn acquire_owner(app_state: &AppState, operation: &str) -> Result<OwnerAttempt, String> {
+fn acquire_owner(
+    app_state: &AppState,
+    operation: &str,
+    artwork_id: Option<&str>,
+) -> Result<OwnerAttempt, String> {
+    let empty = || {
+        OwnerAttempt::Owned(OwnerGuard {
+            _owner: None,
+            _barrier: None,
+        })
+    };
     let Some(root) = app_state.repository_path()? else {
-        return Ok(OwnerAttempt::Owned(None));
+        return Ok(empty());
     };
     if !root.is_dir() {
-        return Ok(OwnerAttempt::Owned(None));
+        return Ok(empty());
     }
+    // 顺序固定：屏障 → 闸门 → owner lock。反过来会与命令层形成锁序反转。
+    let mode = if artwork_id.is_some() {
+        BarrierMode::Shared
+    } else {
+        BarrierMode::Exclusive
+    };
+    let barrier = match acquire_barrier(&root, mode, WaitPolicy::Try, &CancelToken::standalone()) {
+        Ok(barrier) => barrier,
+        // `Try` 不会超时也不会被取消；剩下的两类失败都按「本轮让位」处理。
+        Err(GateError::Busy | GateError::TimedOut | GateError::Cancelled) => {
+            return Ok(OwnerAttempt::Skipped(root));
+        }
+        Err(GateError::Reentrant) => {
+            return Err("跨作品屏障不可重入（内部错误，请报告该缺陷）".to_owned());
+        }
+    };
     match repository_lock::try_acquire(
         &root,
         app_state.process_role(),
         operation,
+        artwork_id,
         WritePriority::Background,
     ) {
-        Ok(lock) => Ok(OwnerAttempt::Owned(Some(Box::new(lock)))),
+        Ok(lock) => Ok(OwnerAttempt::Owned(OwnerGuard {
+            _owner: Some(Box::new(lock)),
+            _barrier: Some(barrier),
+        })),
         Err(OwnerLockError::InProcessBusy) => Ok(OwnerAttempt::Skipped(root)),
         Err(OwnerLockError::Busy(_)) => Err(repository_lock::BUSY_MESSAGE.to_owned()),
         Err(error) => Err(error.user_message()),
@@ -1605,7 +1677,7 @@ mod tests {
             Some(&artwork.branch_id),
             BackupTaskKind::AutomaticBackup,
             || {
-                assert!(operation_state.request_cancel().unwrap());
+                assert!(operation_state.request_cancel(None).unwrap());
                 run_scheduled_backup(
                     &root,
                     &operation_state,
@@ -2423,7 +2495,7 @@ mod tests {
 
         assert!(
             matches!(
-                acquire_owner(&app_state, "backup:automatic"),
+                acquire_owner(&app_state, "backup:automatic", None),
                 Ok(OwnerAttempt::Skipped(_))
             ),
             "进程内写者占位时后台必须跳过，而不是等锁或报错"
@@ -2440,9 +2512,12 @@ mod tests {
         release_tx.send(()).unwrap();
         holder.join().unwrap();
         // 闸门空闲后后台重新可以取锁。
-        match acquire_owner(&app_state, "backup:automatic") {
-            Ok(OwnerAttempt::Owned(Some(_))) => {}
-            other => panic!("闸门空闲后后台应能取锁（is_ok={}）", other.is_ok()),
+        match acquire_owner(&app_state, "backup:automatic", None) {
+            Ok(OwnerAttempt::Owned(_)) => {}
+            other => panic!(
+                "闸门空闲后后台应能取锁（is_owned={}）",
+                matches!(other, Ok(OwnerAttempt::Owned(_)))
+            ),
         }
     }
 }

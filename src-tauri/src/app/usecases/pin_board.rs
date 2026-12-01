@@ -48,7 +48,7 @@ pub(crate) fn create_board(
     artwork_id: &str,
     name: &str,
 ) -> Result<Vec<PinBoardSummary>, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::create_board(&mut connection, session.root(), artwork_id, name)
             .map_err(CommandError::from)?;
@@ -63,7 +63,7 @@ pub(crate) fn create_board_context(
     artwork_id: &str,
     name: &str,
 ) -> Result<(PinBoardSummary, repository::BoardContext), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let summary = repository::create_board(&mut connection, session.root(), artwork_id, name)
             .map_err(CommandError::from)?;
@@ -80,7 +80,7 @@ pub(crate) fn rename_board(
     board_id: i64,
     name: &str,
 ) -> Result<PinBoardSummary, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::rename_board(&mut connection, session.root(), board_id, name)
             .map_err(CommandError::from)
@@ -92,7 +92,7 @@ pub(crate) fn trash_board(
     artwork_id: &str,
     board_id: i64,
 ) -> Result<(), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::trash_board(&mut connection, session.root(), board_id)
             .map_err(CommandError::from)
@@ -104,7 +104,7 @@ pub(crate) fn restore_board(
     artwork_id: &str,
     board_id: i64,
 ) -> Result<PinBoardSummary, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::restore_board(&mut connection, session.root(), board_id)
             .map_err(CommandError::from)
@@ -116,7 +116,7 @@ pub(crate) fn reorder_boards(
     artwork_id: &str,
     board_ids: &[i64],
 ) -> Result<Vec<PinBoardSummary>, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::reorder_boards(&mut connection, session.root(), artwork_id, board_ids)
             .map_err(CommandError::from)
@@ -128,7 +128,7 @@ pub(crate) fn delete_board_permanently(
     artwork_id: &str,
     board_id: i64,
 ) -> Result<cleanup::CleanupReport, CommandError> {
-    let report = context.run_repository_write(|session| {
+    let report = context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let cleanup_ids = repository::delete_board_permanently(&mut connection, board_id)
             .map_err(CommandError::from)?;
@@ -143,7 +143,7 @@ pub(crate) fn empty_trash(
     context: &CommandContext,
     artwork_id: &str,
 ) -> Result<cleanup::CleanupReport, CommandError> {
-    let report = context.run_repository_write(|session| {
+    let report = context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let cleanup_ids =
             repository::empty_trash(&mut connection, artwork_id).map_err(CommandError::from)?;
@@ -173,7 +173,7 @@ pub(crate) fn save_board(
     items: &[EditablePinBoardItem],
     expected_revision: &str,
 ) -> Result<SavePinBoardResult, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::save_board(
             &mut connection,
@@ -219,7 +219,7 @@ pub(crate) fn paste_items(
     center_y: f64,
     expected_revision: &str,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::paste_items(
             &mut connection,
@@ -246,7 +246,7 @@ pub(crate) fn import_images(
     on_progress: impl FnMut(usize, usize),
     should_cancel: impl Fn() -> bool,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::import_images(
             &mut connection,
@@ -273,7 +273,7 @@ pub(crate) fn import_clipboard_image(
     center_y: f64,
     expected_revision: &str,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::import_clipboard_image(
             &mut connection,
@@ -303,7 +303,7 @@ pub(crate) fn create_text(
     center_y: f64,
     expected_revision: &str,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::create_text(
             &mut connection,
@@ -339,7 +339,7 @@ pub(crate) fn create_stroke(
     center_y: f64,
     expected_revision: &str,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::create_stroke(
             &mut connection,
@@ -370,7 +370,7 @@ pub(crate) fn create_strokes(
     strokes: &[repository::StrokeInsert<'_>],
     expected_revision: &str,
 ) -> Result<(PinBoardView, Vec<i64>), CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let mut connection = super::artwork_connection(session, artwork_id)?;
         repository::create_strokes(
             &mut connection,
@@ -405,7 +405,7 @@ pub(crate) fn export_images(
     on_progress: impl FnMut(usize, usize),
     should_cancel: impl Fn() -> bool,
 ) -> Result<usize, CommandError> {
-    context.run_repository_write(|session| {
+    context.run_repository_write_artwork(artwork_id, |session| {
         let connection = super::artwork_connection(session, artwork_id)?;
         repository::export_images(
             &connection,

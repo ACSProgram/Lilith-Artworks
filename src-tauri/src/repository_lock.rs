@@ -98,19 +98,24 @@ pub(crate) struct RepositoryOwner {
     pub(crate) operation: String,
     pub(crate) run_id: String,
     pub(crate) heartbeat_ms: i64,
+    /// 本进程内有多个写者共享 owner lock 时为真。跨进程语义不变，仍只有一个
+    /// 进程持有内核锁；该字段只用于诊断。
+    #[serde(default)]
+    pub(crate) shared: bool,
 }
 
 impl RepositoryOwner {
     fn describe(&self) -> String {
         format!(
-            "pid={}, process_started_ms={}, version={}, role={}, operation={}, run_id={}, heartbeat_ms={}",
+            "pid={}, process_started_ms={}, version={}, role={}, operation={}, run_id={}, heartbeat_ms={}, shared={}",
             self.pid,
             self.process_started_ms,
             self.app_version,
             self.role,
             self.operation,
             self.run_id,
-            self.heartbeat_ms
+            self.heartbeat_ms,
+            self.shared
         )
     }
 }
@@ -345,20 +350,181 @@ impl Gate {
     }
 }
 
-thread_local! {
-    /// 本线程已持有的闸门键，用于检测同线程重入（debug 构建直接断言失败）。
-    static HELD_GATES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+/// 跨作品屏障。普通作品操作取共享，跨作品操作取独占。
+///
+/// 与写入闸门是两层：屏障先于作品闸门获取（固定锁序），用来保证整仓备份、
+/// 垃圾扫描、永久删除与全库扫描期间没有作品写插进来；作品之间的并行不受影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarrierMode {
+    Shared,
+    Exclusive,
 }
 
-fn is_reentrant(key: &Path) -> bool {
+struct BarrierState {
+    readers: usize,
+    writer: bool,
+    waiting_writers: usize,
+}
+
+struct Barrier {
+    state: Mutex<BarrierState>,
+    wake: Condvar,
+}
+
+static BARRIERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Barrier>>>> = OnceLock::new();
+
+fn barrier_registry() -> &'static Mutex<HashMap<PathBuf, Arc<Barrier>>> {
+    BARRIERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn barrier_entry(root: &Path) -> (PathBuf, Arc<Barrier>) {
+    let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut registry = barrier_registry()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(barrier) = registry.get(&key) {
+        return (key, barrier.clone());
+    }
+    let barrier = Arc::new(Barrier {
+        state: Mutex::new(BarrierState {
+            readers: 0,
+            writer: false,
+            waiting_writers: 0,
+        }),
+        wake: Condvar::new(),
+    });
+    registry.insert(key.clone(), barrier.clone());
+    (key, barrier)
+}
+
+/// 取得跨作品屏障。`Shared` 允许其它作品读/写，`Exclusive` 等待所有共享持有者
+/// 退出。`Try` 策略在不可用时立即返回 [`GateError::Busy`]。
+///
+/// 独占请求在等待期间登记 `waiting_writers`，让新的共享请求排在后面，避免长任务
+/// 被源源不断的作品写饿死；无论成功还是放弃，登记都会在这一函数内撤销。
+pub(crate) fn acquire_barrier(
+    root: &Path,
+    mode: BarrierMode,
+    wait: WaitPolicy,
+    cancel: &CancelToken,
+) -> Result<BarrierGuard, GateError> {
+    let deadline = match wait {
+        WaitPolicy::Try => None,
+        WaitPolicy::Until(at) => Some(at),
+    };
+    let (key, barrier) = barrier_entry(root);
+    let mut state = barrier
+        .state
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let registering = matches!(mode, BarrierMode::Exclusive);
+    if registering {
+        state.waiting_writers += 1;
+    }
+    // 放弃等待：撤销独占登记后唤醒其它等待者（共享请求可能正被这个登记挡着）。
+    let give_up = |state: &mut BarrierState, barrier: &Barrier, error: GateError| {
+        if registering {
+            state.waiting_writers -= 1;
+        }
+        barrier.wake.notify_all();
+        error
+    };
+    loop {
+        let available = match mode {
+            BarrierMode::Shared => !state.writer && state.waiting_writers == 0,
+            BarrierMode::Exclusive => !state.writer && state.readers == 0,
+        };
+        if available {
+            match mode {
+                BarrierMode::Shared => state.readers += 1,
+                BarrierMode::Exclusive => state.writer = true,
+            }
+            if registering {
+                state.waiting_writers -= 1;
+            }
+            drop(state);
+            return Ok(BarrierGuard { key, mode, barrier });
+        }
+        let now = Instant::now();
+        let error = match deadline {
+            None => Some(GateError::Busy),
+            Some(deadline) if now >= deadline => Some(GateError::TimedOut),
+            Some(_) if cancel.is_cancelled() => Some(GateError::Cancelled),
+            Some(_) => None,
+        };
+        if let Some(error) = error {
+            let error = give_up(&mut state, &barrier, error);
+            drop(state);
+            return Err(error);
+        }
+        // `deadline` 必然存在：`Try` 已在上面直接返回 `Busy`。
+        let remaining = deadline.map_or(GATE_POLL_INTERVAL, |deadline| {
+            deadline.saturating_duration_since(now)
+        });
+        let (next, _) = barrier
+            .wake
+            .wait_timeout(state, remaining.min(GATE_POLL_INTERVAL))
+            .unwrap_or_else(|poison| poison.into_inner());
+        state = next;
+    }
+}
+
+/// 屏障持有证明。`Drop` 释放并唤醒等待者。
+#[must_use = "屏障必须持有到跨作品操作结束"]
+pub(crate) struct BarrierGuard {
+    key: PathBuf,
+    mode: BarrierMode,
+    barrier: Arc<Barrier>,
+}
+
+impl std::fmt::Debug for BarrierGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BarrierGuard")
+            .field("root", &self.key)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+impl Drop for BarrierGuard {
+    fn drop(&mut self) {
+        {
+            let mut state = self
+                .barrier
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            match self.mode {
+                BarrierMode::Shared => state.readers = state.readers.saturating_sub(1),
+                BarrierMode::Exclusive => state.writer = false,
+            }
+        }
+        self.barrier.wake.notify_all();
+    }
+}
+
+thread_local! {
+    /// 本线程已持有的闸门键，用于检测同线程重入（debug 构建直接断言失败）。
+    static HELD_GATES: RefCell<Vec<GateKey>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 进程内写入闸门的键：仓库根 + 可选作品 ID。`None` 表示全仓/跨作品作用域。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct GateKey {
+    root: PathBuf,
+    artwork_id: Option<String>,
+}
+
+fn is_reentrant(key: &GateKey) -> bool {
     HELD_GATES.with(|held| held.borrow().iter().any(|entry| entry == key))
 }
 
-fn mark_held(key: &Path) {
-    HELD_GATES.with(|held| held.borrow_mut().push(key.to_path_buf()));
+fn mark_held(key: &GateKey) {
+    HELD_GATES.with(|held| held.borrow_mut().push(key.clone()));
 }
 
-fn unmark_held(key: &Path) {
+fn unmark_held(key: &GateKey) {
     HELD_GATES.with(|held| {
         let mut held = held.borrow_mut();
         if let Some(index) = held.iter().position(|entry| entry == key) {
@@ -367,13 +533,24 @@ fn unmark_held(key: &Path) {
     });
 }
 
-static GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<Gate>>>> = OnceLock::new();
+static GATES: OnceLock<Mutex<HashMap<GateKey, Arc<Gate>>>> = OnceLock::new();
 
 /// 等待该仓库的进程内写入闸门被释放，最多等待 `timeout`。返回 `true` 表示
 /// 观测到一次释放（或等待开始时闸门已经空闲），`false` 表示超时或被取消。
 /// 超时只是防信号丢失，调用方仍应重新检查闸门。
+#[cfg_attr(not(test), allow(dead_code))] // 生产路径使用 scoped 版本；兼容入口供测试与旧调用。
 pub(crate) fn wait_for_write_gate_release(
     root: &Path,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> bool {
+    wait_for_write_gate_release_scoped(root, None, timeout, cancel)
+}
+
+/// 等待指定作品作用域的闸门释放；`None` 表示全仓闸门。
+pub(crate) fn wait_for_write_gate_release_scoped(
+    root: &Path,
+    artwork_id: Option<&str>,
     timeout: Duration,
     cancel: &CancelToken,
 ) -> bool {
@@ -381,7 +558,7 @@ pub(crate) fn wait_for_write_gate_release(
         let registry = gate_registry()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        registry.get(&gate_key(root)).cloned()
+        registry.get(&gate_key(root, artwork_id)).cloned()
     };
     // 闸门已经回收：没有本进程写者占用，按「已释放」处理。
     let Some(gate) = gate else {
@@ -423,7 +600,7 @@ pub(crate) fn gate_release_waiter_count(root: &Path) -> usize {
         let registry = gate_registry()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        registry.get(&gate_key(root)).cloned()
+        registry.get(&gate_key(root, None)).cloned()
     };
     gate.map_or(0, |gate| gate.lock_state().release_waiters)
 }
@@ -442,18 +619,21 @@ pub(crate) fn wake_write_gate_waiters() {
     }
 }
 
-fn gate_registry() -> &'static Mutex<HashMap<PathBuf, Arc<Gate>>> {
+fn gate_registry() -> &'static Mutex<HashMap<GateKey, Arc<Gate>>> {
     GATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// 闸门键：`canonicalize` 让 `F:\repo`、`f:\REPO` 与短路径映射到同一把闸门；
 /// 路径尚不存在时退回原路径（此时两侧的判定同样只是「目录不存在」，不进入闸门）。
-fn gate_key(root: &Path) -> PathBuf {
-    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+fn gate_key(root: &Path, artwork_id: Option<&str>) -> GateKey {
+    GateKey {
+        root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+        artwork_id: artwork_id.map(str::to_owned),
+    }
 }
 
-fn gate_entry(root: &Path) -> (PathBuf, Arc<Gate>) {
-    let key = gate_key(root);
+fn gate_entry(root: &Path, artwork_id: Option<&str>) -> (GateKey, Arc<Gate>) {
+    let key = gate_key(root, artwork_id);
     let mut registry = gate_registry()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -469,12 +649,24 @@ fn gate_entry(root: &Path) -> (PathBuf, Arc<Gate>) {
     (key, gate)
 }
 
-/// 取得进程内写入闸门。返回的守卫在 `Drop` 时释放并唤醒下一个等待者。
+/// 取得全仓写入闸门。作品级写者应使用 [`acquire_write_gate_scoped`]。
+#[cfg_attr(not(test), allow(dead_code))] // 生产路径使用 scoped 版本；兼容入口供测试与旧调用。
+pub(crate) fn acquire_write_gate(
+    root: &Path,
+    priority: WritePriority,
+    wait: WaitPolicy,
+    cancel: &CancelToken,
+) -> Result<WriteGateGuard, GateError> {
+    acquire_write_gate_scoped(root, None, priority, wait, cancel)
+}
+
+/// 取得指定作用域的进程内写入闸门。返回的守卫在 `Drop` 时释放并唤醒下一个等待者。
 ///
 /// 排队顺序：Shutdown > Foreground > Interactive；同优先级先到先得。
 /// `Background` 与 [`WaitPolicy::Try`] 不排队，占用时立即返回 [`GateError::Busy`]。
-pub(crate) fn acquire_write_gate(
+pub(crate) fn acquire_write_gate_scoped(
     root: &Path,
+    artwork_id: Option<&str>,
     priority: WritePriority,
     wait: WaitPolicy,
     cancel: &CancelToken,
@@ -484,12 +676,13 @@ pub(crate) fn acquire_write_gate(
         WaitPolicy::Until(at) => Some(at),
     };
     loop {
-        let (key, gate) = gate_entry(root);
+        let (key, gate) = gate_entry(root, artwork_id);
         if is_reentrant(&key) {
             // 非重入是调用方缺陷：生产环境直接失败（不能等自己），debug 构建断言。
             log::error!(
-                "[gate] re-entrant repository write gate acquisition on the same thread: path={}",
-                key.display()
+                "[gate] re-entrant repository write gate acquisition on the same thread: path={}, artwork={}",
+                key.root.display(),
+                key.artwork_id.as_deref().unwrap_or("")
             );
             debug_assert!(false, "repository write gate is not re-entrant");
             return Err(GateError::Reentrant);
@@ -510,7 +703,7 @@ pub(crate) fn acquire_write_gate(
 /// 进程内写入闸门的持有证明。`Drop` 时释放并把等待者从空闸门里清理掉。
 #[must_use = "持锁证明必须持有到写操作结束；立即丢弃等于没有互斥"]
 pub(crate) struct WriteGateGuard {
-    key: PathBuf,
+    key: GateKey,
     gate: Arc<Gate>,
 }
 
@@ -518,7 +711,8 @@ impl std::fmt::Debug for WriteGateGuard {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("WriteGateGuard")
-            .field("root", &self.key)
+            .field("root", &self.key.root)
+            .field("artwork_id", &self.key.artwork_id)
             .finish()
     }
 }
@@ -526,7 +720,7 @@ impl std::fmt::Debug for WriteGateGuard {
 /// 当前登记在某仓库闸门上的等待者数量。只用于测试断言「等待者已出队」。
 #[cfg(test)]
 pub(crate) fn gate_waiter_count(root: &Path) -> usize {
-    let key = gate_key(root);
+    let key = gate_key(root, None);
     let registry = gate_registry()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -565,16 +759,77 @@ impl Drop for WriteGateGuard {
     }
 }
 
-/// 持有期间独占仓库写入的 owner lock；随连接一起在 `Drop` 时释放。
+/// 持有期间独占仓库写入的 owner lock。
+///
+/// 同一进程内改为**引用计数共享**：第一个写者取得跨进程锁，后续同进程写者共享
+/// 同一个 SQLite 锁；最后一个写者释放。这样不同作品的写可以在进程内并行，而
+/// 另一个进程仍然立即被拒绝。每个句柄仍各自持有自己的进程内闸门（可按作品分）。
 #[must_use = "持锁证明必须持有到写操作结束；立即丢弃等于没有互斥"]
 pub(crate) struct RepositoryOwnerLock {
-    connection: Option<Connection>,
+    key: PathBuf,
+    inner: Option<Arc<OwnerLockInner>>,
+    /// 进程内排队闸门。`acquire`（零等待、不排队）保持 `None`。
+    /// 声明在最后：`Drop` 里先释放 SQLite 锁，再放闸门。
+    gate: Option<WriteGateGuard>,
+}
+
+struct OwnerLockInner {
+    connection: Mutex<Option<Connection>>,
     owner_path: PathBuf,
     heartbeat_stop: Option<mpsc::Sender<()>>,
     heartbeat_thread: Option<thread::JoinHandle<()>>,
-    /// 进程内排队闸门。`acquire`（零等待、不排队）保持 `None`。
-    /// 声明在最后：`Drop` 里先 `ROLLBACK` 释放 SQLite 锁，再放闸门。
-    gate: Option<WriteGateGuard>,
+    record: Arc<Mutex<RepositoryOwner>>,
+}
+
+struct OwnerEntry {
+    inner: Arc<OwnerLockInner>,
+    users: usize,
+}
+
+static OWNER_LOCKS: OnceLock<Mutex<HashMap<PathBuf, OwnerEntry>>> = OnceLock::new();
+
+fn owner_registry() -> &'static Mutex<HashMap<PathBuf, OwnerEntry>> {
+    OWNER_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl Drop for OwnerLockInner {
+    fn drop(&mut self) {
+        if let Some(stop) = self.heartbeat_stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.heartbeat_thread.take() {
+            let _ = handle.join();
+        }
+        // 先移除元数据再释放锁：下一个 owner 取得锁时不会误读本进程的残留。
+        let _ = fs::remove_file(&self.owner_path);
+        if let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
+            let _ = connection.execute_batch("ROLLBACK;");
+        }
+    }
+}
+
+impl OwnerLockInner {
+    fn mark_shared(&self) {
+        let next = match self.record.lock() {
+            Ok(mut record) => {
+                if record.shared {
+                    return;
+                }
+                record.shared = true;
+                record.operation = format!("{} (+shared)", record.operation);
+                record.clone()
+            }
+            Err(_) => return,
+        };
+        if let Err(error) = write_owner_file(&self.owner_path, &next) {
+            log::warn!("[owner] failed to refresh shared owner metadata: {error}");
+        }
+    }
 }
 
 impl RepositoryOwnerLock {
@@ -592,7 +847,8 @@ impl RepositoryOwnerLock {
         Self::acquire_locked(root, role, operation, None)
     }
 
-    /// 先在本进程的写入闸门里排队，再取跨进程 owner lock。
+    /// 先在本进程的写入闸门里排队，再取跨进程 owner lock。`artwork_id` 为 `None`
+    /// 时使用全仓闸门；作品级写者传入作品 ID，与同一作品串行、与其它作品并行。
     ///
     /// 跨进程语义不变：SQLite 侧仍是零等待的 `BEGIN IMMEDIATE`，另一个进程持锁时
     /// 立即返回 [`OwnerLockError::Busy`]（此时刚取得的闸门随之释放）。
@@ -600,6 +856,7 @@ impl RepositoryOwnerLock {
         root: &Path,
         role: &str,
         operation: &str,
+        artwork_id: Option<&str>,
         priority: WritePriority,
         wait: WaitPolicy,
         cancel: &CancelToken,
@@ -607,8 +864,8 @@ impl RepositoryOwnerLock {
         if !root.is_dir() {
             return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
         }
-        let gate =
-            acquire_write_gate(root, priority, wait, cancel).map_err(owner_lock_gate_error)?;
+        let gate = acquire_write_gate_scoped(root, artwork_id, priority, wait, cancel)
+            .map_err(owner_lock_gate_error)?;
         Self::acquire_locked(root, role, operation, Some(gate))
     }
 
@@ -629,6 +886,25 @@ impl RepositoryOwnerLock {
             Some(status) => return Err(OwnerLockError::MaintenanceStale(status.record)),
             None => {}
         }
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut registry = owner_registry()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(entry) = registry.get_mut(&key) {
+            entry.users += 1;
+            let inner = entry.inner.clone();
+            drop(registry);
+            inner.mark_shared();
+            log::debug!(
+                "[owner] shared by another in-process writer: operation={operation}, role={role}"
+            );
+            return Ok(Self {
+                key,
+                inner: Some(inner),
+                gate,
+            });
+        }
+
         let connection = open_lock_database(root).map_err(OwnerLockError::Io)?;
         match connection.execute_batch("BEGIN IMMEDIATE;") {
             Ok(()) => {}
@@ -667,6 +943,7 @@ impl RepositoryOwnerLock {
             operation: operation.to_owned(),
             run_id: crate::app::diagnostics::run_id().to_owned(),
             heartbeat_ms: now_ms(),
+            shared: false,
         };
         let owner_path = root.join(OWNER_FILE_NAME);
         if let Err(error) = write_owner_file(&owner_path, &record) {
@@ -683,11 +960,12 @@ impl RepositoryOwnerLock {
         let record = Arc::new(Mutex::new(record));
         let (stop_tx, stop_rx) = mpsc::channel();
         let heartbeat_path = owner_path.clone();
+        let heartbeat_record = record.clone();
         let heartbeat_thread = thread::spawn(move || loop {
             match stop_rx.recv_timeout(HEARTBEAT_INTERVAL) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let next = match record.lock() {
+                    let next = match heartbeat_record.lock() {
                         Ok(mut record) => {
                             record.heartbeat_ms = now_ms();
                             record.clone()
@@ -701,11 +979,24 @@ impl RepositoryOwnerLock {
             }
         });
 
-        Ok(Self {
-            connection: Some(connection),
+        let inner = Arc::new(OwnerLockInner {
+            connection: Mutex::new(Some(connection)),
             owner_path,
             heartbeat_stop: Some(stop_tx),
             heartbeat_thread: Some(heartbeat_thread),
+            record,
+        });
+        registry.insert(
+            key.clone(),
+            OwnerEntry {
+                inner: inner.clone(),
+                users: 1,
+            },
+        );
+        drop(registry);
+        Ok(Self {
+            key,
+            inner: Some(inner),
             gate,
         })
     }
@@ -715,23 +1006,30 @@ impl std::fmt::Debug for RepositoryOwnerLock {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RepositoryOwnerLock")
-            .field("owner_path", &self.owner_path)
+            .field("key", &self.key)
             .finish()
     }
 }
 
 impl Drop for RepositoryOwnerLock {
     fn drop(&mut self) {
-        if let Some(stop) = self.heartbeat_stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(handle) = self.heartbeat_thread.take() {
-            let _ = handle.join();
-        }
-        // 先移除元数据再释放锁：下一个 owner 取得锁时不会误读本进程的残留。
-        let _ = fs::remove_file(&self.owner_path);
-        if let Some(connection) = self.connection.take() {
-            let _ = connection.execute_batch("ROLLBACK;");
+        let inner = self.inner.take();
+        let mut registry = owner_registry()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let is_last = registry.get_mut(&self.key).is_some_and(|entry| {
+            entry.users = entry.users.saturating_sub(1);
+            entry.users == 0
+        });
+        if is_last {
+            registry.remove(&self.key);
+            // 最后一个句柄必须在注册表锁内完成 SQLite 锁释放：否则同一进程的新写者
+            // 可能在旧连接 ROLLBACK 之前抢到注册表并拿到一次「跨进程占用」。
+            drop(inner);
+            drop(registry);
+        } else {
+            drop(registry);
+            drop(inner);
         }
         // 释放顺序：先放 SQLite 锁，再放进程内闸门。反过来会让下一个本进程写者
         // 先拿到闸门、再被自己进程的 SQLite 锁拒绝。
@@ -1052,12 +1350,14 @@ pub(crate) fn try_acquire(
     root: &Path,
     role: &str,
     operation: &str,
+    artwork_id: Option<&str>,
     priority: WritePriority,
 ) -> Result<RepositoryOwnerLock, OwnerLockError> {
     RepositoryOwnerLock::acquire_queued(
         root,
         role,
         operation,
+        artwork_id,
         priority,
         WaitPolicy::Try,
         &CancelToken::standalone(),
@@ -1185,25 +1485,31 @@ mod tests {
     }
 
     #[test]
-    fn a_second_writer_is_refused_and_release_restores_acquisition() {
+    fn a_second_writer_shares_the_owner_lock_within_the_process() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
 
-        let writer = RepositoryOwnerLock::acquire(root, "gui", "library:write").unwrap();
-        let error = match RepositoryOwnerLock::acquire(root, "headless", "commit") {
-            Ok(_) => panic!("第二个写者必须被拒绝"),
-            Err(error) => error,
-        };
-        match error {
-            OwnerLockError::Busy(owner) => {
-                let owner = owner.expect("侧车元数据应可读");
-                assert_eq!(owner.operation, "library:write");
-                assert_eq!(owner.app_version, env!("CARGO_PKG_VERSION"));
-            }
-            other => panic!("应得到占用错误而不是 IO 错误：{other:?}"),
-        }
+        let first = RepositoryOwnerLock::acquire(root, "gui", "library:write").unwrap();
+        let second = RepositoryOwnerLock::acquire(root, "gui", "pinBoard:save").unwrap();
+        let owner = read_owner(root).expect("共享后侧车元数据应仍可读");
+        assert_eq!(owner.operation, "library:write (+shared)");
+        assert!(owner.shared);
+        assert_eq!(owner.app_version, env!("CARGO_PKG_VERSION"));
 
-        drop(writer);
+        // 第一个句柄释放后锁仍由第二个持有，owner 文件不能被提前删除。
+        drop(first);
+        assert!(owner_path(root).exists());
+        assert!(owner_registry()
+            .lock()
+            .unwrap()
+            .contains_key(&gate_key(root, None).root));
+        drop(second);
+        assert!(!owner_path(root).exists());
+        assert!(!owner_registry()
+            .lock()
+            .unwrap()
+            .contains_key(&gate_key(root, None).root));
+
         let _ =
             RepositoryOwnerLock::acquire(root, "headless", "commit").expect("释放后应能重新取得锁");
     }
@@ -1381,17 +1687,91 @@ mod tests {
     }
 
     #[test]
+    fn the_barrier_allows_shared_holders_and_excludes_exclusive_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let shared = acquire_barrier(
+            root,
+            BarrierMode::Shared,
+            WaitPolicy::Try,
+            &CancelToken::standalone(),
+        )
+        .unwrap();
+        let second_shared = acquire_barrier(
+            root,
+            BarrierMode::Shared,
+            WaitPolicy::Try,
+            &CancelToken::standalone(),
+        )
+        .unwrap();
+        // 有共享持有者时独占立即失败，不排队。
+        assert_eq!(
+            acquire_barrier(
+                root,
+                BarrierMode::Exclusive,
+                WaitPolicy::Try,
+                &CancelToken::standalone(),
+            )
+            .unwrap_err(),
+            GateError::Busy
+        );
+
+        drop(shared);
+        drop(second_shared);
+        let exclusive = acquire_barrier(
+            root,
+            BarrierMode::Exclusive,
+            WaitPolicy::Until(Instant::now() + TEST_WAIT),
+            &CancelToken::standalone(),
+        )
+        .unwrap();
+        // 独占期间新的共享请求失败；独占释放后恢复。
+        assert_eq!(
+            acquire_barrier(
+                root,
+                BarrierMode::Shared,
+                WaitPolicy::Try,
+                &CancelToken::standalone(),
+            )
+            .unwrap_err(),
+            GateError::Busy
+        );
+        drop(exclusive);
+        let _ = acquire_barrier(
+            root,
+            BarrierMode::Shared,
+            WaitPolicy::Try,
+            &CancelToken::standalone(),
+        )
+        .expect("独占释放后共享屏障必须可用");
+    }
+
+    #[test]
     fn a_cross_process_writer_still_refuses_immediately() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        // 线程 A 用零等待的 `acquire` 持锁（不经过闸门），模拟另一个进程的写者。
-        let writer = RepositoryOwnerLock::acquire(root, "headless", "compact").unwrap();
+        // 直接用一个独立的 SQLite 连接持有 `BEGIN IMMEDIATE`，模拟另一个进程的写者。
+        // 同进程的多个 `RepositoryOwnerLock` 现在按引用计数共享，不再互相拒绝。
+        let writer = open_lock_database(root).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let owner = RepositoryOwner {
+            pid: 999_999,
+            process_started_ms: 1,
+            app_version: "0.0.0-other".into(),
+            role: "headless".into(),
+            operation: "compact".into(),
+            run_id: "other".into(),
+            heartbeat_ms: 1,
+            shared: false,
+        };
+        write_owner_file(&owner_path(root), &owner).unwrap();
 
         let started = Instant::now();
         let error = RepositoryOwnerLock::acquire_queued(
             root,
             "gui",
             "library:write",
+            None,
             WritePriority::Interactive,
             WaitPolicy::Until(Instant::now() + Duration::from_secs(2)),
             &CancelToken::standalone(),
@@ -1411,6 +1791,7 @@ mod tests {
         // 跨进程拒绝必须把刚取得的闸门还回去，否则本进程会被自己的失败卡住。
         assert_eq!(gate_waiter_count(root), 0);
 
+        let _ = writer.execute_batch("ROLLBACK;");
         drop(writer);
         let _ = acquire_write_gate(
             root,
@@ -1429,6 +1810,7 @@ mod tests {
             root,
             "gui",
             "pinBoard:finalize",
+            None,
             WritePriority::Shutdown,
             WaitPolicy::Until(Instant::now() + TEST_WAIT),
             &CancelToken::standalone(),
@@ -1522,6 +1904,7 @@ mod tests {
             operation: "crashed-commit".into(),
             run_id: "stale".into(),
             heartbeat_ms: 1,
+            shared: false,
         };
         write_owner_file(&owner_path(root), &stale).unwrap();
 

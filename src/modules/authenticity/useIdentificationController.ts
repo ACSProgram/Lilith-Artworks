@@ -5,7 +5,8 @@ import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { authenticityApi } from "./api";
 import type {
-  CertificationRecord,
+  CertificationIndexRebuildReport,
+  CertificationRecordSummary,
   DecodeResult,
   NormalizedRegion,
   PreviewImage,
@@ -22,10 +23,12 @@ export function useIdentificationController({ onError }: IdentificationControlle
   const [region, setRegion] = useState<NormalizedRegion | null>(null);
   const [result, setResult] = useState<DecodeResult | null>(null);
   const [query, setQuery] = useState("");
-  const [records, setRecords] = useState<CertificationRecord[]>([]);
+  const [records, setRecords] = useState<CertificationRecordSummary[]>([]);
+  const [rebuildReport, setRebuildReport] = useState<CertificationIndexRebuildReport | null>(null);
   const { busy: previewBusy, run: runPreview } = useAsyncOperation();
   const { busy: decodeBusy, run: runDecode } = useAsyncOperation();
   const { busy: searching, run: runSearch } = useAsyncOperation();
+  const { busy: rebuilding, run: runRebuild } = useAsyncOperation();
   const { begin: beginPreview, isCurrent: isPreviewCurrent } = useRequestEpoch();
   const { begin: beginDecode, invalidate: invalidateDecode, isCurrent: isDecodeCurrent } = useRequestEpoch();
   const { begin: beginSearch, invalidate: invalidateSearch, isCurrent: isSearchCurrent } = useRequestEpoch();
@@ -109,6 +112,26 @@ export function useIdentificationController({ onError }: IdentificationControlle
     });
   }, [beginSearch, invalidateSearch, isSearchCurrent, onError, query, runSearch]);
 
+  // 手动重建根库认证索引：长任务、可取消；成功后按当前搜索词重查，让列表
+  // 立刻反映重建结果。重建失败（如作品库不可读被跳过）由调用方提示。
+  const rebuildIndex = useCallback(async () => {
+    await runRebuild(async () => {
+      onError(null);
+      try {
+        const report = await authenticityApi.rebuildCertificationIndex();
+        setRebuildReport(report);
+        const requestedQuery = query.trim();
+        if (requestedQuery) {
+          const requestId = beginSearch();
+          const next = await authenticityApi.searchRecords(requestedQuery);
+          if (isSearchCurrent(requestId)) setRecords(next);
+        }
+      } catch (error) {
+        onError(errorMessage(error));
+      }
+    });
+  }, [beginSearch, isSearchCurrent, onError, query, runRebuild]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => { void searchRecords(); }, 220);
     return () => window.clearTimeout(timer);
@@ -130,12 +153,15 @@ export function useIdentificationController({ onError }: IdentificationControlle
     query,
     setQuery,
     records,
+    rebuildReport,
     busy: previewBusy || decodeBusy,
     searching: searching && query.trim().length > 0,
+    rebuilding,
     choose,
     importDropped,
     decode,
     searchRecords,
+    rebuildIndex,
     previewLoupe,
   };
 }

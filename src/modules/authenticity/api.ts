@@ -2,7 +2,8 @@ import { invokeCommand } from "../../shared/tauri";
 import type { CleanupReport } from "../../shared/fileCleanup";
 import type {
   BranchPublication,
-  CertificationRecord,
+  CertificationIndexRebuildReport,
+  CertificationRecordSummary,
   DecodeResult,
   DroppedImageImport,
   FileSizeEstimate,
@@ -59,5 +60,7 @@ export const authenticityApi = {
       request: { inputPath, region },
     }),
   searchRecords: (query: string) =>
-    invokeCommand<CertificationRecord[]>("search_certification_records", { query }),
+    invokeCommand<CertificationRecordSummary[]>("search_certification_records", { query }),
+  rebuildCertificationIndex: () =>
+    invokeCommand<CertificationIndexRebuildReport>("rebuild_certification_index"),
 };

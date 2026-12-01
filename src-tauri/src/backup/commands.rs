@@ -124,6 +124,19 @@ pub(crate) fn get_backup_runtime_status(
 }
 
 #[tauri::command]
-pub(crate) fn cancel_backup_operation(state: State<'_, BackupState>) -> Result<bool, String> {
-    state.request_cancel()
+pub(crate) fn cancel_backup_operation(
+    operation_id: Option<String>,
+    state: State<'_, BackupState>,
+) -> Result<bool, String> {
+    state.request_cancel(operation_id.as_deref())
+}
+
+/// 主界面当前查看的作品：只影响之后取长任务配额时的优先级，不改任何数据。
+#[tauri::command]
+pub(crate) fn set_foreground_artwork(
+    artwork_id: Option<String>,
+    state: State<'_, BackupState>,
+) -> Result<(), String> {
+    state.set_foreground_artwork(artwork_id);
+    Ok(())
 }

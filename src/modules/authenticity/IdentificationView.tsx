@@ -2,20 +2,21 @@ import { Fingerprint, LoaderCircle, ScanSearch, Search, ShieldCheck, X } from "l
 import { useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 import { fileName } from "../../shared/format";
-import type { CertificationRecord } from "./types";
+import type { CertificationRecordSummary } from "./types";
 import { RecordList } from "./RecordList";
 import { RegionEditor } from "./RegionEditor";
 import { useIdentificationController } from "./useIdentificationController";
 
 interface IdentificationViewProps {
   onError: (message: string | null) => void;
-  onNavigateRecord: (record: CertificationRecord) => void;
+  onNavigateRecord: (record: CertificationRecordSummary) => void;
 }
 
 export function IdentificationView({ onError, onNavigateRecord }: IdentificationViewProps) {
   const {
-    path, preview, region, setRegion, result, query, setQuery, records, busy, searching,
-    choose, importDropped, decode, searchRecords, previewLoupe,
+    path, preview, region, setRegion, result, query, setQuery, records, rebuilding,
+    rebuildReport, busy, searching, choose, importDropped, decode, searchRecords,
+    rebuildIndex, previewLoupe,
   } = useIdentificationController({ onError });
   const [dragActive, setDragActive] = useState(false);
 
@@ -80,12 +81,16 @@ export function IdentificationView({ onError, onNavigateRecord }: Identification
           <dl className="claim-grid"><div><dt>作品</dt><dd>{result.title ?? "未声明"}</dd></div><div><dt>创作者</dt><dd>{result.creator ?? "未声明"}</dd></div><div><dt>权利声明</dt><dd>{result.rightsStatement ?? "未声明"}</dd></div><div><dt>认证内容</dt><dd>{result.authenticationContent ?? "未声明"}</dd></div></dl>
           {result.c2paValidationStatus.length > 0 && <ul className="validation-list">{result.c2paValidationStatus.map((item) => <li key={`${item.code}-${item.explanation}`}><strong>{item.code}</strong><span>{item.explanation}</span></li>)}</ul>}
           {result.manifestJson && <details className="manifest-details" open><summary>原始 C2PA 报告</summary><pre>{result.manifestJson}</pre></details>}
+          {result.matches.some((match) => !match.detailsAvailable) && <div className="auth-empty auth-empty-error" role="status">
+            <span>部分候选所属作品库当前不可读，只能显示根库索引中的记录信息；完整 C2PA 详情与认证副本暂不可用。</span>
+          </div>}
           <RecordList records={result.matches.map((match) => match.record)} evidence={Object.fromEntries(result.matches.map((match) => [match.record.id, match.evidenceSources]))} onNavigate={onNavigateRecord} compact />
         </>}
       </section>
       <section className="record-search">
-        <header><Search size={17} /><div><strong>搜索导出记录</strong><span>按 ID、标题、创作者或首次输出路径</span></div></header>
+        <header><Search size={17} /><div><strong>搜索导出记录</strong><span>按 ID、标题、创作者或首次输出路径</span></div><button className="text-button" type="button" disabled={rebuilding} onClick={() => void rebuildIndex()}>{rebuilding ? <LoaderCircle className="spin" size={14} /> : null}重建索引</button></header>
         <div className="record-search-control"><input value={query} maxLength={160} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchRecords(); }} /><button className="secondary-button" disabled={searching} onClick={() => void searchRecords()}>{searching ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />}搜索</button></div>
+        {rebuildReport && <small className="record-search-note">索引重建完成：{rebuildReport.indexed} 条记录，覆盖 {rebuildReport.totalArtworks} 个作品{rebuildReport.skippedArtworks.length > 0 ? `，跳过 ${rebuildReport.skippedArtworks.length} 个不可读作品` : ""}。</small>}
         <RecordList records={records} onNavigate={onNavigateRecord} compact />
       </section>
     </div>

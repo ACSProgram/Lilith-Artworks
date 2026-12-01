@@ -4,6 +4,7 @@ use crate::{
     app::{
         command_runtime::{CommandContext, CommandError},
         contracts::RepositoryScrubProvider,
+        scheduling::TaskKind,
     },
     authenticity, backup, cleanup,
     contracts::BackupVerificationMode,
@@ -32,7 +33,7 @@ pub(crate) fn commit(
         "manual backup started: branch_id={branch_id}, note_chars={}",
         note.chars().count()
     );
-    let result = context.run_write_scoped(Some(branch_id), |session| {
+    let result = context.run_write_artwork(Some(branch_id), artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let result = backup::worker::run_backup(
             session.root(),
@@ -86,7 +87,7 @@ pub(crate) fn restore(
         "history restore target: history_id={history_id}, operation_id={}",
         context.operation_id()
     );
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, Some(artwork_id), TaskKind::Restore, |session| {
         backup::restore::restore(
             session.root(),
             artwork_id,
@@ -108,7 +109,7 @@ pub(crate) fn compact(
         "history compact target: history_id={history_id}, operation_id={}",
         context.operation_id()
     );
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, Some(artwork_id), TaskKind::Compact, |session| {
         backup::restore::compact_node(
             session.root(),
             artwork_id,
@@ -131,7 +132,7 @@ pub(crate) fn delete_subtree(
         "history subtree delete target: history_id={history_id}, branch_id={branch_id}, operation_id={}",
         context.operation_id()
     );
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, Some(artwork_id), TaskKind::Compact, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
         let target = history::load_node(&handle, history_id).map_err(CommandError::from)?;
@@ -171,7 +172,7 @@ pub(crate) fn set_checkpoint(
         "history checkpoint target: history_id={history_id}, enabled={enabled}, operation_id={}",
         context.operation_id()
     );
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, Some(artwork_id), TaskKind::Checkpoint, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
         if enabled {
@@ -260,7 +261,7 @@ pub(crate) fn scrub_repository(
 ) -> Result<RepositoryScrubReport, CommandError> {
     // 扫描现在顺带刷新节点级校验状态，因此按前台写命令取得跨进程 owner lock：
     // 只读命令不得变成写者的原则不再适用于这个入口。
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
         let root = session.root();
         context.report_progress("正在检查历史文件", 0, 0);
         let history_nodes = backup::scrub_history(root, context.cancel(), |current, total| {
@@ -300,7 +301,7 @@ pub(crate) fn scrub_history_and_controlled(
     context: &CommandContext,
 ) -> Result<(u64, u64, u64), CommandError> {
     // 与 GUI 扫描相同：历史节点状态会被刷新，因此按写命令执行。
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
         let root = session.root();
         let nodes = backup::scrub_history(root, context.cancel(), |current, total| {
             context.report_progress("全库扫描", current, total)
@@ -320,7 +321,7 @@ pub(crate) fn create_repository_backup(
     context: &CommandContext,
     destination_parent: &Path,
 ) -> Result<backup::RepositoryBackupReport, CommandError> {
-    context.run_foreground(None, |session| {
+    context.run_foreground_task(None, None, TaskKind::RepositoryBackup, |session| {
         context.report_progress("正在准备备份", 0, 0);
         let report = backup::create_repository_backup(
             session.root(),

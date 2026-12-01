@@ -5,7 +5,7 @@ import {
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import type { CleanupReport } from "../../shared/fileCleanup";
 import { fileName, formatBytes } from "../../shared/format";
-import type { AuthenticityBranch, CertificationRecord } from "./types";
+import type { AuthenticityBranch, CertificationRecordSummary } from "./types";
 import { PublicationPreviewDialog } from "./PublicationPreviewDialog";
 import { RecordList } from "./RecordList";
 import { RecordView } from "./RecordView";
@@ -26,7 +26,7 @@ export interface PublicationViewProps {
   recordNavigationKey?: number;
   onSelectBranch: (branchId: string) => void;
   onError: (message: string | null) => void;
-  onNavigateRecord: (record: CertificationRecord) => void;
+  onNavigateRecord: (record: CertificationRecordSummary) => void;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onPublicationChanged?: () => Promise<void>;
 }

@@ -18,7 +18,7 @@ export interface RuntimeProgressContextValue {
   cancelPending: boolean;
   refresh: () => Promise<BackupRuntimeStatus>;
   setPolling: (active: boolean) => void;
-  cancel: () => Promise<boolean>;
+  cancel: (operationId?: string | null) => Promise<boolean>;
 }
 
 /**

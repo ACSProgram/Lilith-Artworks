@@ -33,6 +33,9 @@ pub(crate) struct AppSettings {
     /// 空闲完整性检查开关。默认关闭；旧设置文件缺少该字段时同样视为关闭，
     /// 因此不需要提升设置版本。
     pub(crate) idle_integrity_check_enabled: bool,
+    /// 仓库级并发档位（`low` / `medium` / `high`），决定长任务并发上限与
+    /// `TaskBudget` 参数。它与素材板纹理缓存等级是两个独立维度。
+    pub(crate) concurrency_level: String,
     pub(super) automatic_backup_check_mode: String,
     /// ChunkFile v2 写入开关。默认开启：只影响此后新写出的 snapshot/delta，
     /// 旧 v1 节点继续由 v1 reader 读取；关闭后新写入回到 v1。
@@ -52,6 +55,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             pause_automatic_backups: false,
             idle_integrity_check_enabled: false,
+            concurrency_level: "medium".into(),
             automatic_backup_check_mode: "quick".into(),
             chunk_file_format_v2: true,
             window: WindowSettings::default(),
@@ -167,6 +171,13 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.automatic_backup_check_mode = fallback.automatic_backup_check_mode;
         repaired = true;
     }
+    if !matches!(
+        settings.concurrency_level.as_str(),
+        "low" | "medium" | "high"
+    ) {
+        settings.concurrency_level = fallback.concurrency_level;
+        repaired = true;
+    }
     if !matches!(settings.content.density.as_str(), "comfortable" | "compact") {
         settings.content.density = fallback.content.density;
         repaired = true;
@@ -272,6 +283,12 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), String> {
     ) {
         return Err("自动备份检查方式设置无效".into());
     }
+    if !matches!(
+        settings.concurrency_level.as_str(),
+        "low" | "medium" | "high"
+    ) {
+        return Err("并发档位设置无效".into());
+    }
     if !matches!(settings.content.density.as_str(), "comfortable" | "compact") {
         return Err("内容密度设置无效".into());
     }
@@ -341,6 +358,35 @@ mod tests {
     use super::*;
 
     use crate::fuzz_support::random_bytes;
+
+    #[test]
+    fn concurrency_level_defaults_to_medium_and_rejects_unknown_values() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.concurrency_level, "medium");
+        validate_settings(&settings).unwrap();
+
+        settings.concurrency_level = "turbo".into();
+        assert_eq!(
+            validate_settings(&settings).unwrap_err(),
+            "并发档位设置无效"
+        );
+
+        settings.concurrency_level = "turbo".into();
+        assert!(sanitize_settings(&mut settings));
+        assert_eq!(settings.concurrency_level, "medium");
+    }
+
+    #[test]
+    fn legacy_settings_without_a_concurrency_level_load_as_medium() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, "{\"version\":2,\"theme\":\"dark\"}").unwrap();
+
+        let (settings, warning) = load_settings(&path);
+        assert!(warning.is_none());
+        assert_eq!(settings.concurrency_level, "medium");
+        assert_eq!(settings.theme, "dark");
+    }
 
     #[test]
     fn default_settings_round_trip() {

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  useEffect,
   useMemo,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -38,6 +39,8 @@ interface LibraryModuleProps {
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onAcknowledgeBackupDisableNotices: (artworkIds: string[]) => Promise<void>;
   onOpenBackupDisableNotice: () => Promise<BackupDisableNoticeTarget | null>;
+  /** 上报主界面当前查看的作品，供调度器做前台优先；没有选中作品时为 null。 */
+  onForegroundArtworkChange?: (artworkId: string | null) => void;
   renderArtworkWorkspace: (props: LibraryArtworkWorkspaceProps) => ReactNode;
 }
 
@@ -84,7 +87,7 @@ interface PendingConfirm extends ConfirmView {
   run: () => Promise<void>;
 }
 
-export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, renderArtworkWorkspace }: LibraryModuleProps) {
+export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, onForegroundArtworkChange, renderArtworkWorkspace }: LibraryModuleProps) {
   const controller = useLibraryController({ repositoryReady, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices });
   const {
     tree, loading, operationBusy, expandedIds, setExpandedIds, selectedIds, setSelectedIds,
@@ -111,6 +114,16 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     [expandedIds, tree.nodes],
   );
   const activeNode = activeId ? nodeById.get(activeId) ?? null : null;
+  const foregroundArtworkId = activeNode?.kind === "artwork" ? activeNode.id : null;
+
+  // 前台作品只影响之后取长任务配额时的优先级，不改变任何数据。卸载时清空，
+  // 避免关闭主界面后仍把旧作品当成前台。
+  useEffect(() => {
+    onForegroundArtworkChange?.(foregroundArtworkId);
+  }, [foregroundArtworkId, onForegroundArtworkChange]);
+  useEffect(() => () => {
+    onForegroundArtworkChange?.(null);
+  }, [onForegroundArtworkChange]);
   const backupNoticeArtworkIds = useMemo(() => allNodes
     .filter((node) => (node.artwork?.backupDisableNoticeCount ?? 0) > 0)
     .map((node) => node.id), [allNodes]);
