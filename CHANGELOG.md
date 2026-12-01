@@ -15,6 +15,8 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-01
+
 ### Fixed
 
 - Reserve a dedicated grid row for the publication cleanup-failure banner so it

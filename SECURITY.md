@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-Security fixes are made for the newest stable release (`0.2.0`) and the current
-development line (`0.3.x`). Anything older is not covered; upgrade to `0.2.0`
-or newer.
+Security fixes cover the newest stable release (`0.2.0`) and the current
+development line (`0.3.x`). Older versions are not covered; upgrading to
+`0.2.0` or newer is required before use.
 
 ## Reporting a vulnerability
 
@@ -14,9 +14,9 @@ https://github.com/ACSProgram/Lilith-Artworks/security/advisories/new
 
 If that private form is unavailable, vulnerability details are exchanged
 through a private channel first. Open a minimal public issue titled
-`[Security contact request]` containing only the affected version and a way for
-the maintainer to contact you; the maintainer arranges the private channel
-before reproduction details or files are shared.
+`[Security contact request]` containing only the affected version and a contact
+address for private follow-up; the channel is arranged before reproduction
+details or files are shared.
 
 A complete private report covers:
 
@@ -29,7 +29,7 @@ A complete private report covers:
 A report needs no real signing keys, private artwork, or a user's repository; a
 minimal temporary repository and disposable credentials are enough.
 
-The maintainer aims to acknowledge a complete report within seven days. Fix
+Acknowledgement of a complete report is targeted within seven days. Fix
 timing depends on severity and whether coordinated disclosure is required.
 
 ## Security-sensitive areas

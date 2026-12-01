@@ -129,7 +129,7 @@ delta 打开时不再把压缩体和完整解压体同时读入内存。zstd 或
 
 ## 提交与恢复
 
-提交顺序沿用 LilithClient：读取前后比较源文件元数据，临时生成 snapshot/delta，`sync_all`，以不覆盖方式发布文件，最后在 SQLite 事务中切换 head。数据库失败会清理本次新文件（回滚路径上文件本就未被数据库引用，直接删失败只留泄漏、不留不一致，由清理扫描兜底）。父节点是检查点时 worker 不生成反向增量，事务只为这条边登记空路径（原因见「检查点只留 snapshot」）；其余情况下缺少增量会让父节点失去唯一表示，提交直接拒绝。提交释放的父 snapshot（父节点不再是 head 或检查点、且无其它分支引用时）在同一事务内入队 `pending_file_cleanup`（原因 `history_commit_release`），提交成功后由 worker 单遍重放删除；删除失败只留队列可重试，不影响已成功的提交结果。工作文件与 head 的 SHA-256 相同时，worker 直接记为内容未变化并写入快速检查基线，不再读回旧 snapshot 复检或自动修复（release 实测 1.28 GB 复检 2,020 ms，占这类检查 31%）。旧 snapshot 的完整性由恢复路径的链校验、`verify_history_node` / `scrub_history` 与整仓备份承担；空闲完整性检查默认关闭，关闭时提交路径不会主动发现这份损坏。内容未变化的提交不创建新历史节点，也不改写现有 snapshot。主动提交备注可为空并生成“主动提交”节点；调度器使用独立的 automatic 类型和空备注，不会覆盖主动提交备注。
+提交顺序沿用 LilithClient：读取前后比较源文件元数据，临时生成 snapshot/delta，`sync_all`，以不覆盖方式发布文件，最后在 SQLite 事务中切换 head。数据库失败会清理本次新文件（回滚路径上文件本就未被数据库引用，直接删失败只留泄漏、不留不一致，由清理扫描兜底）。父节点是检查点时 worker 不生成反向增量，事务只为这条边登记空路径（原因见「检查点只留 snapshot」）；其余情况下缺少增量会让父节点失去唯一表示，提交直接拒绝。提交释放的父 snapshot（父节点不再是 head 或检查点、且无其它分支引用时）在同一事务内入队 `pending_file_cleanup`（原因 `history_commit_release`），提交成功后由 worker 单遍重放删除；删除失败只留队列可重试，不影响已成功的提交结果。工作文件与 head 的 SHA-256 相同时，worker 直接记为内容未变化并写入快速检查基线，不再读回旧 snapshot 复检或自动修复。旧 snapshot 的完整性由恢复路径的链校验、`verify_history_node` / `scrub_history` 与整仓备份承担；空闲完整性检查默认关闭，关闭时提交路径不会主动发现这份损坏。内容未变化的提交不创建新历史节点，也不改写现有 snapshot。主动提交备注可为空并生成“主动提交”节点；调度器使用独立的 automatic 类型和空备注，不会覆盖主动提交备注。
 
 恢复从目标节点向下寻找最近可用 snapshot，再沿父链逐条 `resolve` 反向 delta（惰性，不产生中间 snapshot 文件），最后一次性把结果流式导出为临时文件并禁止覆盖；链起点与每步结果都会与数据库摘要比对，导出时逐块验哈希并核对整文件摘要。`history::materialization_chain` 用一次递归 CTE 同时选出最近 snapshot、父链节点与每步使用的 delta 路径，不再按节点逐条查库；目标自身持有 snapshot 时仍直接返回该节点。恢复、精简和检查点共用同一条惰性解析路径：精简只物化被移除节点的父链，子链只取块索引，然后从父链的虚拟存储中按需读取变化的块重建反向 delta，改接事务内把被移除节点与旧边占用的文件入队 `pending_file_cleanup`（原因 `history_compaction`）；检查点把解析结果一次性写成 snapshot 文件并 `sync_all` 后发布；取消普通检查点时先在事务外重建「唯一子节点到该节点」的反向增量（`restore::build_reverse_delta`，复用同一物化内核），再在一个事务里把边换成真实路径、清掉 `snapshot_path`；建立、取消或替换检查点释放的旧 snapshot 在同一事务内入队（原因 `history_checkpoint_release` / `history_snapshot_replaced`）；全库 scrub 走同一条链但把结果流入 sink，只校验不写临时文件，并刷新节点级校验状态。上述入队均由调用方在提交成功后单遍重放，删除失败只留队列可重试。所有长操作经 `OperationCoordinator` 记录开始、结束、耗时与 typed 错误字段（`code`/`kind`/`retryable`/operation id）。
 
@@ -256,6 +256,7 @@ delete_artwork_branch
 reset_artwork_history
 scrub_repository_integrity
 create_repository_backup
+get_last_repository_backup_run
 list_pending_file_cleanup
 retry_pending_file_cleanup
 scan_repository_unreferenced

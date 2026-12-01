@@ -75,7 +75,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 
 - `src-tauri/tauri.conf.json`：`bundle.targets`（现为 `["nsis"]`）与 icon（现为仅
   `.ico`）。
-- `.github/workflows/windows-ci.yml` 与 `release.yml`：`runs-on: windows-latest`。
+- `.github/workflows/windows-ci.yml` 的 `validate` 作业与 `release.yml` 的构建作业：`runs-on: windows-latest`；`windows-ci.yml` 的 `dependency-audit` 作业在 `ubuntu-latest` 运行。
 - `src-tauri/resources/`：图标格式（如 macOS 需要 `.icns`）。
 - `docs/guides/release-policy.md`：签名口径（Authenticode 之外的平台签名另立条目）。
 
