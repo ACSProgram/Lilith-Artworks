@@ -1206,17 +1206,22 @@ fn artwork_temp_scratch_paths(repository: &std::path::Path) -> Vec<String> {
 ///
 /// 断言全部基于磁盘事实：
 ///
-/// 1. 快照临时文件残留——这是「杀在管道里」的证据；产品契约承认这类崩溃残留：作品
-///    `temp/` 下的 `.tmp*` 由未引用扫描报为候选（`history/contracts.rs` 的扫描目录），
-///    经用户确认后清理，且 30 分钟宽限期会跳过刚写入的文件（`cleanup.rs` 的
-///    `SCAN_GRACE_MS`），因此**不断言它被立即清掉**；本用例随后把残留回拨到宽限期之外，
-///    走完「扫描发现 → 确认清理 → 再扫描」的跨进程闭环（仓库根 `temp/` 的启动清扫只扫
-///    根目录这一层——预览会话目录与根 `temp/` 的 `.tmp*`——不深入作品 `temp/`，因此
-///    管道残留只能靠未引用扫描回收）；
+/// 1. 快照临时文件残留——这是「杀在管道里」的证据；产品契约对这类崩溃残留的处置是
+///    **自动清扫**：仓库路径首次就绪时删除作品 `temp/` 下修改时间超出 30 分钟宽限期的
+///    `.tmp*` 普通文件（`cleanup.rs` 的 `sweep_artwork_temp`，见 `state.rs` 的
+///    `ready_repository_path`）。本用例把残留回拨到宽限期之外，再触发一次仓库就绪
+///    （扫描命令），断言残留**已被自动清走**——它不再进入未引用扫描的候选，
+///    这正是人工复验「超过 30 分钟的 `.tmp*` 消失」的跨进程等价物；
+/// 1⁺. 「扫描发现 → 确认清理 → 再扫描为空」的闭环改由自动清扫**不碰**的孤儿数据文件
+///     驱动：向现有作品的 `snapshots/` 放置一枚合法命名（UUID `.lbc`）且过期、不被任何
+///     历史节点引用的快照，扫描必须报告它，确认清理删除它，被引用的历史文件即便同样
+///     过期也不得进入候选（小体积孤儿只增加一次磁盘写，不随档位膨胀）。
+///     该闭环与清理组（`stress_cleanup`）的小文件版本同断言，此处把前提搬到真实大文件
+///     崩溃现场之后；
 /// 2. `snapshots/` 与 `deltas/` 无任何半成品：发布是对临时文件的原子改名，不会出现
 ///    半个快照或半个增量；
 /// 3. 仓库可重开、`verify` + `scrub` 通过、历史不推进；
-/// 4. 孤儿临时文件**不阻塞**后续提交，head 恢复与工作文件逐位一致。
+/// 4. 崩溃残留被自动清扫后**不阻塞**后续提交，head 恢复与工作文件逐位一致。
 #[test]
 fn c9_large_file_parallel_pipeline_mid_kill() {
     const KILL_TRIGGER_BYTES: u64 = MIB;
@@ -1284,12 +1289,12 @@ fn c9_large_file_parallel_pipeline_mid_kill() {
         json!({ "logicalBytes": scenario.logical, "regionBytes": scenario.region_bytes() }),
     );
 
-    // ③⁺ 残留临时文件的清理闭环：扫描发现 → 确认清理 → 再扫描为空。
-    // 扫描有 30 分钟宽限期，先把残留回拨到窗口之外。
+    // ③⁺ 崩溃残留的自动清扫：把残留回拨到宽限期之外，下一次命令打开仓库时
+    // 必须已被自动清走（cleanup.rs 的 sweep_artwork_temp）。
     let scratch = artwork_temp_scratch_paths(&scenario.repository);
     assert!(
         !scratch.is_empty(),
-        "强杀后必须能定位到残留的暂存文件，否则清理闭环失去前提"
+        "强杀后必须能定位到残留的暂存文件，否则清扫无从谈起"
     );
     for relative in &scratch {
         backdate(
@@ -1297,8 +1302,40 @@ fn c9_large_file_parallel_pipeline_mid_kill() {
             SCRATCH_BACKDATE_SECONDS,
         );
     }
+
+    // 「扫描 → 确认清理 → 再扫描为空」的闭环改由自动清扫不碰的孤儿快照驱动：
+    // 向现有作品 snapshots/ 放置一枚 UUID 命名、过期、不被引用的快照，并把全部
+    // 历史文件同样回拨——「过期」不再是变量，被引用文件即便过期也不得报告。
+    let artwork_name = scratch[0]
+        .split('/')
+        .nth(1)
+        .expect("残留路径必须形如 artworks/<id>/temp/<file>");
+    let snapshots_dir = scenario
+        .repository
+        .join("artworks")
+        .join(artwork_name)
+        .join("snapshots");
+    fs::create_dir_all(&snapshots_dir).expect("无法创建快照目录");
+    let orphan_name = "c9000000-0000-4000-8000-0000000000c9.lbc";
+    let orphan_relative = format!("artworks/{artwork_name}/snapshots/{orphan_name}");
+    let orphan_path = snapshots_dir.join(orphan_name);
+    fs::write(&orphan_path, b"orphan").expect("无法写入孤儿快照");
+    backdate(&orphan_path, SCRATCH_BACKDATE_SECONDS);
+    for relative in after.snapshots.iter().chain(after.deltas.iter()) {
+        backdate(
+            &scenario.repository.join(relative),
+            SCRATCH_BACKDATE_SECONDS,
+        );
+    }
+
     let scan = scenario.command("scan-unreferenced").finish();
     scan.expect_ok();
+    for relative in &scratch {
+        assert!(
+            !scenario.repository.join(relative).exists(),
+            "残留 {relative} 应被打开仓库时的自动清扫删除"
+        );
+    }
     let candidates = scan
         .data("candidates")
         .as_array()
@@ -1309,33 +1346,32 @@ fn c9_large_file_parallel_pipeline_mid_kill() {
         .collect::<Vec<_>>();
     assert_eq!(
         scan.data_u64("count"),
-        scratch.len() as u64,
-        "扫描应只报告强杀残留的暂存文件：{candidates:?}\n{}",
+        1,
+        "扫描只应报告孤儿快照（过期 .tmp* 已被自动清扫，被引用文件不报告）：{candidates:?}\n{}",
         scan.describe()
     );
-    for relative in &scratch {
+    assert!(
+        candidates.contains(&orphan_relative),
+        "孤儿快照未被报告：{candidates:?}"
+    );
+    for relative in after.snapshots.iter().chain(after.deltas.iter()) {
         assert!(
-            candidates.contains(relative),
-            "残留 {relative} 未被扫描报告：{candidates:?}"
+            !candidates.contains(relative),
+            "被引用文件不得进入候选：{relative}"
         );
     }
     let cleanup = scenario
         .command("cleanup-unreferenced")
-        .arg("ids", candidates.join(","))
+        .arg("ids", orphan_relative.clone())
         .finish();
     cleanup.expect_ok();
     assert_eq!(
         cleanup.data_u64("cleanedCount"),
-        scratch.len() as u64,
+        1,
         "{}",
         cleanup.describe()
     );
-    for relative in &scratch {
-        assert!(
-            !scenario.repository.join(relative).exists(),
-            "残留 {relative} 应被确认清理删除"
-        );
-    }
+    assert!(!orphan_path.exists(), "孤儿快照应被确认清理删除");
     let rescan = scenario.command("scan-unreferenced").finish();
     rescan.expect_ok();
     assert_eq!(
@@ -1345,7 +1381,7 @@ fn c9_large_file_parallel_pipeline_mid_kill() {
         rescan.describe()
     );
 
-    // ④ 孤儿临时文件不阻塞后续提交；head 恢复与工作文件逐位一致。
+    // ④ 崩溃残留被自动清扫后不阻塞后续提交；head 恢复与工作文件逐位一致。
     scenario.next_change(2);
     scenario.commit("after pipeline kill");
     assert_eq!(scenario.healthy().nodes, 2);

@@ -44,8 +44,9 @@
 ## 压力测试：便宜的分组进 CI，昂贵的仍只在发布前运行
 
 `src-tauri/tests/` 下的十二组压力测试（`stress_cancel` 取消边界、`stress_crash` 跨进程强杀、
-`stress_large` 大文件端到端与大文件中断（含 C9 并行管道中间强杀与残留临时文件的扫描清理闭环、
-C10 的 4 MiB 管道切换边界）、`stress_scale` 规模与灾备与参数边界、`stress_cleanup` 崩溃孤儿
+`stress_large` 大文件端到端与大文件中断（含 C9 并行管道中间强杀与残留自动清扫、过期孤儿
+快照的「扫描 → 确认清理 → 再扫描为 0」闭环、C10 的 4 MiB 管道切换边界）、`stress_scale`
+规模与灾备与参数边界、`stress_cleanup` 崩溃孤儿
 回收闭环、`stress_pin_board` 画板 DDS 完整性、笔迹 BLOB 边界与批量读写、`stress_authenticity`
 认证发布内存与回读、`stress_damage` 快照/增量/主库的损坏检测与恢复（含随机化单点损坏、画板
 DDS 损坏与损坏后内容变化再提交 R7）、`stress_format` ChunkFile 格式矩阵——合成 `.clip`
