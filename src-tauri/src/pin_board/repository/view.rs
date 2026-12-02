@@ -13,8 +13,8 @@ use super::super::stroke;
 use super::boards::{require_active_board, ArtworkScope};
 use super::paths::{board_directory, is_item_dds_file};
 use super::{
-    EditablePinBoardItem, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP, ITEM_KIND_STROKE,
-    ITEM_KIND_TEXT, MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
+    EditablePinBoardItem, TextStyle, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP,
+    ITEM_KIND_STROKE, ITEM_KIND_TEXT, MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
 };
 use crate::storage;
 
@@ -42,6 +42,10 @@ pub(crate) enum PinBoardItemPayload {
         font_size: f64,
         color: String,
         align: String,
+        /// 样式三列平铺进 DTO：前端条目与草稿都按同名的布尔字段读。
+        bold: bool,
+        italic: bool,
+        underline: bool,
     },
     /// 笔迹只带标量元数据；几何 BLOB 走 `read_pin_board_strokes` 的二进制通道，
     /// 不进 `load_pin_board` 的 JSON。
@@ -94,6 +98,7 @@ pub(super) struct TextPayload {
     pub(super) font_size: f64,
     pub(super) color: String,
     pub(super) align: String,
+    pub(super) style: TextStyle,
 }
 
 /// 文字载荷的统一校验：新建与保存更新共用同一份口径，返回归一化后的颜色。
@@ -223,6 +228,9 @@ struct StateRow {
     font_size: Option<f64>,
     text_color: Option<String>,
     align: Option<String>,
+    bold: Option<i64>,
+    italic: Option<i64>,
+    underline: Option<i64>,
     stroke_tool: Option<i64>,
     stroke_color: Option<String>,
     stroke_width: Option<f64>,
@@ -241,6 +249,7 @@ pub(super) fn current_states(
                     CAST(s.width AS REAL), CAST(s.height AS REAL),
                     h.deleted, h.layer, h.sort_order, h.transform_json,
                     t.text, t.font_family, t.font_size, t.color, t.align,
+                    t.bold, t.italic, t.underline,
                     s.tool, s.color, s.stroke_width
                FROM pin_board_items i
                LEFT JOIN pin_board_bitmaps b ON b.item_id = i.id
@@ -274,9 +283,12 @@ pub(super) fn current_states(
                 font_size: row.get(15)?,
                 text_color: row.get(16)?,
                 align: row.get(17)?,
-                stroke_tool: row.get(18)?,
-                stroke_color: row.get(19)?,
-                stroke_width: row.get(20)?,
+                bold: row.get(18)?,
+                italic: row.get(19)?,
+                underline: row.get(20)?,
+                stroke_tool: row.get(21)?,
+                stroke_color: row.get(22)?,
+                stroke_width: row.get(23)?,
             })
         })
         .map_err(storage::database_error)?
@@ -308,6 +320,13 @@ pub(super) fn current_states(
                         font_size: row.font_size.ok_or("文字条目缺少字号")?,
                         color: row.text_color.clone().ok_or("文字条目缺少颜色")?,
                         align: row.align.clone().ok_or("文字条目缺少对齐方式")?,
+                        // 三列自 v7 起 NOT NULL；读到 NULL 只可能来自外部改库，
+                        // 按常规体处理而不是让整块画板打不开。
+                        style: TextStyle {
+                            bold: row.bold.unwrap_or(0) != 0,
+                            italic: row.italic.unwrap_or(0) != 0,
+                            underline: row.underline.unwrap_or(0) != 0,
+                        },
                     };
                     (width, height, Some(payload), None)
                 }
@@ -384,6 +403,9 @@ pub(crate) fn load_view(
                     font_size: text.font_size,
                     color: text.color,
                     align: text.align,
+                    bold: text.style.bold,
+                    italic: text.style.italic,
+                    underline: text.style.underline,
                 }
             }
             ITEM_KIND_STROKE => {
@@ -512,6 +534,9 @@ mod tests {
                 font_size: 24.0,
                 color: "#112233".into(),
                 align: "center".into(),
+                bold: true,
+                italic: false,
+                underline: true,
             },
             ..bitmap
         };
@@ -519,6 +544,10 @@ mod tests {
         assert_eq!(value["kind"], "text");
         assert_eq!(value["fontFamily"], TEXT_FONT_FAMILY);
         assert_eq!(value["fontSize"], 24.0);
+        // 样式三列平铺在条目 DTO 上，前端按同名布尔字段读。
+        assert_eq!(value["bold"], true);
+        assert_eq!(value["italic"], false);
+        assert_eq!(value["underline"], true);
 
         let editable: EditablePinBoardItem = serde_json::from_value(serde_json::json!({
             "itemId": 7,

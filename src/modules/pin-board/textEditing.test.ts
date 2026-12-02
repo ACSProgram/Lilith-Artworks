@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinBoardTextItem } from "./types";
+import { PIN_BOARD_TEXT_REGULAR_STYLE } from "./textLayout";
 import {
   buildTextQuad,
   databaseFontSizeFor,
@@ -42,6 +43,7 @@ function textItem(overrides: Partial<PinBoardTextItem> = {}): PinBoardTextItem {
     fontSize: 20,
     color: "#112233",
     align: "center",
+    ...PIN_BOARD_TEXT_REGULAR_STYLE,
     ...overrides,
   };
 }
@@ -94,8 +96,16 @@ describe("pin-board text editing geometry", () => {
   });
 
   it("grows the edit box with the content at the same screen font size", () => {
-    const short = pinBoardTextScreenMetrics({ text: "ab", fontSize: 20 }, 1, 2);
-    const long = pinBoardTextScreenMetrics({ text: "abcd", fontSize: 20 }, 1, 2);
+    const short = pinBoardTextScreenMetrics(
+      { text: "ab", fontSize: 20, ...PIN_BOARD_TEXT_REGULAR_STYLE },
+      1,
+      2,
+    );
+    const long = pinBoardTextScreenMetrics(
+      { text: "abcd", fontSize: 20, ...PIN_BOARD_TEXT_REGULAR_STYLE },
+      1,
+      2,
+    );
     expect(short.screenFontSize).toBe(40);
     expect(short.width).toBe(20);
     expect(long.width).toBe(40);
@@ -109,12 +119,15 @@ describe("pin-board text payload", () => {
       .toBe(pinBoardTextSignature(textItem({ color: "#aabbcc" })));
   });
 
-  it("includes content, size, align and measurement in the signature", () => {
+  it("includes content, size, align, style and measurement in the signature", () => {
     const base = pinBoardTextSignature(textItem());
     for (const item of [
       textItem({ text: "abc" }),
       textItem({ fontSize: 21 }),
       textItem({ align: "left" }),
+      textItem({ bold: true }),
+      textItem({ italic: true }),
+      textItem({ underline: true }),
       textItem({ width: 21 }),
       textItem({ height: 27 }),
     ]) {
@@ -123,11 +136,14 @@ describe("pin-board text payload", () => {
   });
 
   it("builds a draft from the persisted item", () => {
-    expect(textDraftFromItem(textItem({ color: "#AABBCC" }))).toEqual({
+    expect(textDraftFromItem(textItem({ color: "#AABBCC", bold: true, underline: true }))).toEqual({
       text: "ab",
       fontSize: 20,
       color: "#aabbcc",
       align: "center",
+      bold: true,
+      italic: false,
+      underline: true,
     });
   });
 
@@ -136,7 +152,13 @@ describe("pin-board text payload", () => {
       points: [[0, 0], [40, 0], [40, 52], [0, 52]],
     });
     const result = resolvePinBoardTextDraft(
-      { text: "abcd", fontSize: 20, color: "#AABBCC", align: "left" },
+      {
+        text: "abcd",
+        fontSize: 20,
+        color: "#AABBCC",
+        align: "left",
+        ...PIN_BOARD_TEXT_REGULAR_STYLE,
+      },
       pinBoardTextScale(item),
       [20, 26],
       0,
@@ -153,16 +175,37 @@ describe("pin-board text payload", () => {
     )).toBeCloseTo(80, 10);
   });
 
+  it("carries the style through the resolved draft", () => {
+    const result = resolvePinBoardTextDraft(
+      {
+        text: "ab",
+        fontSize: 20,
+        color: "#000000",
+        align: "left",
+        bold: true,
+        italic: true,
+        underline: false,
+      },
+      { x: 1, y: 1 },
+      [0, 0],
+      0,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect([result.bold, result.italic, result.underline]).toEqual([true, true, false]);
+  });
+
   it("rejects empty, over-long, out-of-range and invalid drafts", () => {
     const scale = { x: 1, y: 1 };
+    const regular = PIN_BOARD_TEXT_REGULAR_STYLE;
     const cases = [
-      { text: "   ", fontSize: 20, color: "#000000", align: "left" as const },
-      { text: "字".repeat(5001), fontSize: 20, color: "#000000", align: "left" as const },
-      { text: "ab", fontSize: 0, color: "#000000", align: "left" as const },
-      { text: "ab", fontSize: 1001, color: "#000000", align: "left" as const },
-      { text: "ab", fontSize: 20, color: "green", align: "left" as const },
-      { text: "ab", fontSize: 20, color: "#000000", align: "justify" as never },
-      { text: "x".repeat(820), fontSize: 20, color: "#000000", align: "left" as const },
+      { text: "   ", fontSize: 20, color: "#000000", align: "left" as const, ...regular },
+      { text: "字".repeat(5001), fontSize: 20, color: "#000000", align: "left" as const, ...regular },
+      { text: "ab", fontSize: 0, color: "#000000", align: "left" as const, ...regular },
+      { text: "ab", fontSize: 1001, color: "#000000", align: "left" as const, ...regular },
+      { text: "ab", fontSize: 20, color: "green", align: "left" as const, ...regular },
+      { text: "ab", fontSize: 20, color: "#000000", align: "justify" as never, ...regular },
+      { text: "x".repeat(820), fontSize: 20, color: "#000000", align: "left" as const, ...regular },
     ];
     for (const draft of cases) {
       const result = resolvePinBoardTextDraft(draft, scale, [0, 0], 0);
@@ -174,7 +217,15 @@ describe("pin-board text payload", () => {
 describe("pin-board new text payload", () => {
   it("resolves the draft into a create request with item scale 1", () => {
     const result = resolveNewPinBoardTextDraft(
-      { text: "abcd", fontSize: 20, color: "#AABBCC", align: "right" },
+      {
+        text: "abcd",
+        fontSize: 20,
+        color: "#AABBCC",
+        align: "right",
+        bold: true,
+        italic: false,
+        underline: true,
+      },
       [100, 50],
     );
     expect(result).toEqual({
@@ -184,6 +235,9 @@ describe("pin-board new text payload", () => {
         fontSize: 20,
         color: "#aabbcc",
         align: "right",
+        bold: true,
+        italic: false,
+        underline: true,
         measuredWidth: 40,
         measuredHeight: 26,
         centerX: 100,
@@ -194,7 +248,13 @@ describe("pin-board new text payload", () => {
 
   it("keeps the validation errors of the shared draft resolver", () => {
     const result = resolveNewPinBoardTextDraft(
-      { text: "   ", fontSize: 20, color: "#000000", align: "center" },
+      {
+        text: "   ",
+        fontSize: 20,
+        color: "#000000",
+        align: "center",
+        ...PIN_BOARD_TEXT_REGULAR_STYLE,
+      },
       [0, 0],
     );
     expect(result.ok).toBe(false);

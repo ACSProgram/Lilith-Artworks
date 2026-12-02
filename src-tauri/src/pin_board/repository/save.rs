@@ -79,6 +79,7 @@ pub(crate) fn save_board(
                 || payload.font_size != stored_text.font_size
                 || color != stored_text.color
                 || payload.align != stored_text.align
+                || payload.style() != stored_text.style
                 || payload.measured_width != state.width
                 || payload.measured_height != state.height
             {
@@ -107,17 +108,22 @@ pub(crate) fn save_board(
 
     // 文字载荷与变换写在同一事务里：一次保存只会推进一个 step、一次 revision。
     for (item_id, (payload, color)) in &text_updates {
+        let style = payload.style();
         let updated = transaction
             .execute(
                 "UPDATE pin_board_texts
                     SET text = ?1, font_size = ?2, color = ?3, align = ?4,
-                        measured_width = ?5, measured_height = ?6
-                  WHERE item_id = ?7",
+                        bold = ?5, italic = ?6, underline = ?7,
+                        measured_width = ?8, measured_height = ?9
+                  WHERE item_id = ?10",
                 params![
                     &payload.text,
                     payload.font_size,
                     color,
                     &payload.align,
+                    style.bold as i64,
+                    style.italic as i64,
+                    style.underline as i64,
                     payload.measured_width,
                     payload.measured_height,
                     item_id
@@ -297,7 +303,8 @@ mod tests {
         board_revision, create_test_artwork, insert_deleted_state_image, insert_live_bitmap,
         scalar, scalar_for_board, shape_geometry, test_repository,
     };
-    use crate::pin_board::repository::view::load_view;
+    use crate::pin_board::repository::view::{load_view, PinBoardItemPayload};
+    use crate::pin_board::repository::TextStyle;
     use crate::pin_board::stroke;
 
     #[test]
@@ -331,6 +338,7 @@ mod tests {
             20.0,
             "#00FF00",
             "left",
+            TextStyle::default(),
             80.0,
             30.0,
             500.0,
@@ -443,6 +451,7 @@ mod tests {
             20.0,
             "#00FF00",
             "left",
+            TextStyle::default(),
             80.0,
             30.0,
             300.0,
@@ -671,11 +680,34 @@ mod tests {
         width: f64,
         height: f64,
     ) -> EditableTextPayload {
+        text_payload_with(
+            text,
+            font_size,
+            color,
+            align,
+            TextStyle::default(),
+            width,
+            height,
+        )
+    }
+
+    fn text_payload_with(
+        text: &str,
+        font_size: f64,
+        color: &str,
+        align: &str,
+        style: TextStyle,
+        width: f64,
+        height: f64,
+    ) -> EditableTextPayload {
         EditableTextPayload {
             text: text.into(),
             font_size,
             color: color.into(),
             align: align.into(),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
             measured_width: width,
             measured_height: height,
         }
@@ -696,10 +728,11 @@ mod tests {
         }
     }
 
-    fn text_row(connection: &Connection) -> (String, f64, String, String, f64, f64) {
+    fn text_row(connection: &Connection) -> (String, f64, String, String, bool, bool, bool, f64, f64) {
         connection
             .query_row(
-                "SELECT text, font_size, color, align, measured_width, measured_height
+                "SELECT text, font_size, color, align, bold, italic, underline,
+                        measured_width, measured_height
                    FROM pin_board_texts",
                 [],
                 |row| {
@@ -708,8 +741,11 @@ mod tests {
                         row.get(1)?,
                         row.get(2)?,
                         row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
+                        row.get::<_, i64>(4)? != 0,
+                        row.get::<_, i64>(5)? != 0,
+                        row.get::<_, i64>(6)? != 0,
+                        row.get(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
@@ -731,6 +767,7 @@ mod tests {
             20.0,
             "#00FF00",
             "center",
+            TextStyle::default(),
             80.0,
             30.0,
             0.0,
@@ -761,7 +798,7 @@ mod tests {
         assert_eq!(saved.now_step, before_step + 1);
         assert_ne!(saved.revision, revision);
 
-        // 颜色按仓库口径归一化；字号、对齐与度量随文字载荷一起更新。
+        // 颜色按仓库口径归一化；字号、对齐、样式与度量随文字载荷一起更新。
         assert_eq!(
             text_row(&connection),
             (
@@ -769,6 +806,9 @@ mod tests {
                 26.0,
                 "#A1B2C3".into(),
                 "left".into(),
+                false,
+                false,
+                false,
                 100.0,
                 40.0
             )
@@ -793,6 +833,129 @@ mod tests {
     }
 
     #[test]
+    fn saves_text_style_changes_and_reloads_them() {
+        let (directory, mut connection) = test_repository();
+        let root = directory.path().join("repository");
+        let artwork_id = create_test_artwork(&connection);
+        let board = create_board(&mut connection, &root, &artwork_id, "样式板").unwrap();
+        let revision = board_revision(&connection, board.board_id);
+        let (view, text_ids) = create_text(
+            &mut connection,
+            &root,
+            board.board_id,
+            "样式",
+            20.0,
+            "#00FF00",
+            "center",
+            TextStyle::default(),
+            80.0,
+            30.0,
+            0.0,
+            0.0,
+            &revision,
+        )
+        .unwrap();
+        let item = view
+            .items
+            .iter()
+            .find(|item| item.item_id == text_ids[0])
+            .unwrap();
+
+        // 只把粗体与下划线打开，其余字段不变：这也是一次文字变化，必须写回并推进一步。
+        let style = TextStyle {
+            bold: true,
+            italic: false,
+            underline: true,
+        };
+        let revision = board_revision(&connection, board.board_id);
+        let saved = save_board(
+            &mut connection,
+            &root,
+            board.board_id,
+            &[editable_from(
+                item,
+                Some(text_payload_with("样式", 20.0, "#00FF00", "center", style, 80.0, 30.0)),
+            )],
+            &revision,
+        )
+        .unwrap();
+        assert!(saved.saved);
+        assert_eq!(saved.now_step, view.now_step + 1);
+        // 样式-only 与文字/变换改动同口径：一次保存也推进 revision。
+        assert_ne!(saved.revision, revision);
+        assert_eq!(
+            text_row(&connection),
+            (
+                "样式".into(),
+                20.0,
+                "#00FF00".into(),
+                "center".into(),
+                true,
+                false,
+                true,
+                80.0,
+                30.0
+            )
+        );
+
+        // 读侧把三列带回 DTO：前端条目与草稿都靠它还原样式。
+        let reloaded = load_view(&connection, &root, board.board_id).unwrap();
+        let text = reloaded
+            .items
+            .iter()
+            .find(|item| item.item_id == text_ids[0])
+            .unwrap();
+        match &text.payload {
+            PinBoardItemPayload::Text {
+                bold,
+                italic,
+                underline,
+                ..
+            } => assert_eq!((*bold, *italic, *underline), (true, false, true)),
+            other => panic!("文字条目应带文字载荷：{other:?}"),
+        }
+
+        // 同一份样式再提交一次不算改动，不产生新步骤。
+        let revision = board_revision(&connection, board.board_id);
+        let saved = save_board(
+            &mut connection,
+            &root,
+            board.board_id,
+            &[editable_from(
+                text,
+                Some(text_payload_with("样式", 20.0, "#00FF00", "center", style, 80.0, 30.0)),
+            )],
+            &revision,
+        )
+        .unwrap();
+        assert!(!saved.saved);
+    }
+
+    #[test]
+    fn rejects_text_payloads_that_omit_style_bits() {
+        // 样式三位是必填契约：缺字段必须直接拒绝，不能按 `false` 落库——那会把库里的
+        // 粗体/斜体/下划线静默重置成常规体，并多记一步。
+        let payload = serde_json::json!({
+            "itemId": 7,
+            "order": 0,
+            "layer": 1,
+            "deleted": false,
+            "points": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            "uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            "text": {
+                "text": "旧载荷",
+                "fontSize": 20.0,
+                "color": "#000000",
+                "align": "left",
+                "measuredWidth": 40.0,
+                "measuredHeight": 26.0,
+            },
+        });
+        let error = serde_json::from_value::<EditablePinBoardItem>(payload).unwrap_err();
+        assert!(error.to_string().contains("bold"), "{error}");
+    }
+
+    #[test]
     fn merges_text_and_transform_changes_into_one_step() {
         let (directory, mut connection) = test_repository();
         let root = directory.path().join("repository");
@@ -807,6 +970,7 @@ mod tests {
             20.0,
             "#00FF00",
             "center",
+            TextStyle::default(),
             80.0,
             30.0,
             0.0,
@@ -899,6 +1063,7 @@ mod tests {
             20.0,
             "#00FF00",
             "center",
+            TextStyle::default(),
             80.0,
             30.0,
             0.0,
@@ -950,6 +1115,7 @@ mod tests {
             20.0,
             "#00FF00",
             "center",
+            TextStyle::default(),
             80.0,
             30.0,
             0.0,
@@ -995,6 +1161,7 @@ mod tests {
             20.0,
             "#00FF00",
             "center",
+            TextStyle::default(),
             80.0,
             30.0,
             0.0,

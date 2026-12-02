@@ -3,7 +3,7 @@ use crate::{
     cleanup,
     pin_board::repository::{
         self, EditablePinBoardItem, PinBoardClipboardItem, PinBoardSummary, PinBoardView,
-        SavePinBoardResult,
+        SavePinBoardResult, TextStyle,
     },
 };
 
@@ -297,6 +297,7 @@ pub(crate) fn create_text(
     font_size: f64,
     color: &str,
     align: &str,
+    style: TextStyle,
     measured_width: f64,
     measured_height: f64,
     center_x: f64,
@@ -313,6 +314,7 @@ pub(crate) fn create_text(
             font_size,
             color,
             align,
+            style,
             measured_width,
             measured_height,
             center_x,

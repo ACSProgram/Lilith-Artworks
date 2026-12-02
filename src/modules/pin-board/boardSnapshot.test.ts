@@ -7,6 +7,7 @@ import {
   snapshotImages,
 } from "./boardSnapshot";
 import { pinBoardTextSignature } from "./textEditing";
+import { PIN_BOARD_TEXT_REGULAR_STYLE } from "./textLayout";
 import type { PinBoardItem, PinBoardTextItem } from "./types";
 
 function textItem(overrides: Partial<PinBoardTextItem> = {}): PinBoardTextItem {
@@ -27,6 +28,7 @@ function textItem(overrides: Partial<PinBoardTextItem> = {}): PinBoardTextItem {
     fontSize: 20,
     color: "#112233",
     align: "center",
+    ...PIN_BOARD_TEXT_REGULAR_STYLE,
     ...overrides,
   };
 }
@@ -80,7 +82,17 @@ describe("pin-board board snapshot", () => {
         layer: 2,
         points: [[0, 0], [10, 0], [10, 10], [0, 10]],
         uv: [[0, 0], [1, 0], [1, 1], [0, 1]],
-        text: { text: "undo", fontSize: 20, color: "#112233", align: "center", width: 40, height: 26 },
+        text: {
+          text: "undo",
+          fontSize: 20,
+          color: "#112233",
+          align: "center",
+          bold: true,
+          italic: false,
+          underline: true,
+          width: 40,
+          height: 26,
+        },
       },
       {
         itemId: unchanged.itemId,
@@ -88,7 +100,15 @@ describe("pin-board board snapshot", () => {
         layer: 1,
         points: unchanged.points,
         uv: unchanged.uv,
-        text: { text: "same", fontSize: 20, color: "#112233", align: "center", width: 40, height: 26 },
+        text: {
+          text: "same",
+          fontSize: 20,
+          color: "#112233",
+          align: "center",
+          ...PIN_BOARD_TEXT_REGULAR_STYLE,
+          width: 40,
+          height: 26,
+        },
       },
       {
         itemId: bitmap.itemId,
@@ -102,6 +122,8 @@ describe("pin-board board snapshot", () => {
     expect(changed.deleted).toBe(true);
     expect(changed.layer).toBe(2);
     expect(changed.text).toBe("undo");
+    // 样式也随快照一起回滚：撤销一次「加粗」必须把粗体关掉。
+    expect([changed.bold, changed.italic, changed.underline]).toEqual([true, false, true]);
     expect(changedIds).toEqual([changed.itemId]);
   });
 
@@ -110,6 +132,15 @@ describe("pin-board board snapshot", () => {
     const before = boardStateKey([image]);
 
     image.text = "changed";
+
+    expect(boardStateKey([image])).not.toBe(before);
+  });
+
+  it("counts style-only changes in the board state key", () => {
+    const image = textItem();
+    const before = boardStateKey([image]);
+
+    image.underline = true;
 
     expect(boardStateKey([image])).not.toBe(before);
   });

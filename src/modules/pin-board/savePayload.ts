@@ -29,6 +29,9 @@ export function editableTextPayload(item: PinBoardTextItem): PinBoardEditableTex
     fontSize: item.fontSize,
     color: item.color,
     align: item.align,
+    bold: item.bold,
+    italic: item.italic,
+    underline: item.underline,
     measuredWidth: item.width,
     measuredHeight: item.height,
   };

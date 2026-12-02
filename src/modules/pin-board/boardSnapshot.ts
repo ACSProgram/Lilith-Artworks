@@ -26,6 +26,9 @@ export type ImageSnapshot = {
     fontSize: number;
     color: string;
     align: PinBoardTextAlign;
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
     width: number;
     height: number;
   };
@@ -60,6 +63,9 @@ export function snapshotImages(
             fontSize: image.fontSize,
             color: image.color,
             align: image.align,
+            bold: image.bold,
+            italic: image.italic,
+            underline: image.underline,
             width: image.width,
             height: image.height,
           },
@@ -90,6 +96,9 @@ export function restoreSnapshots(
       image.fontSize = snapshot.text.fontSize;
       image.color = snapshot.text.color;
       image.align = snapshot.text.align;
+      image.bold = snapshot.text.bold;
+      image.italic = snapshot.text.italic;
+      image.underline = snapshot.text.underline;
       image.width = snapshot.text.width;
       image.height = snapshot.text.height;
       if (pinBoardTextSignature(image) !== textBefore) changedTextIds.push(image.itemId);

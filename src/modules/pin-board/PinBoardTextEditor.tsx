@@ -2,8 +2,11 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  Bold,
+  Italic,
   Minus,
   Plus,
+  Underline,
 } from "lucide-react";
 import {
   useCallback,
@@ -18,6 +21,7 @@ import type { PinBoardRenderer, PinBoardTextEditState } from "./renderer";
 import {
   PIN_BOARD_TEXT_FONT_FAMILY,
   PIN_BOARD_TEXT_LINE_HEIGHT_RATIO,
+  PIN_BOARD_TEXT_UNDERLINE_THICKNESS_RATIO,
 } from "./textLayout";
 import {
   PIN_BOARD_TEXT_EDIT_MAX_FONT_SIZE,
@@ -35,6 +39,13 @@ const ALIGN_OPTIONS: { align: PinBoardTextAlign; label: string; icon: typeof Ali
   { align: "center", label: "居中", icon: AlignCenter },
   { align: "right", label: "右对齐", icon: AlignRight },
 ];
+
+/** 三个样式开关按整条文字生效，与仓库 `pin_board_texts` 的三列一一对应。 */
+const STYLE_OPTIONS = [
+  { key: "bold", label: "粗体", icon: Bold },
+  { key: "italic", label: "斜体", icon: Italic },
+  { key: "underline", label: "下划线", icon: Underline },
+] as const;
 
 function formatFontSize(value: number): string {
   return String(Math.round(value * 10) / 10);
@@ -225,6 +236,17 @@ export function PinBoardTextEditor({
     fontSize: `${metrics.screenFontSize}px`,
     lineHeight: PIN_BOARD_TEXT_LINE_HEIGHT_RATIO,
     fontFamily: PIN_BOARD_TEXT_FONT_FAMILY,
+    // 编辑框必须与栅格化同形：字体串的粗细/斜体与下划线都要跟着草稿走，
+    // 否则编辑时看到的与提交后画布上的不是同一段字。
+    fontWeight: draft.bold ? 700 : 400,
+    fontStyle: draft.italic ? "italic" : "normal",
+    // 全局 `:root` 关掉了字体合成，但 canvas 栅格化不受 CSS 影响：字体缺少斜体/
+    // 粗体字形时 canvas 会自动合成。编辑框必须打开合成，否则编辑时是直立的常规体，
+    // 提交后才变成斜体/粗体。
+    fontSynthesis: "weight style",
+    textDecoration: draft.underline ? "underline" : "none",
+    // 与栅格化同一条线粗口径，避免编辑时的下划线比成品更粗或更细。
+    textDecorationThickness: `${PIN_BOARD_TEXT_UNDERLINE_THICKNESS_RATIO}em`,
     color: draft.color,
     textAlign: draft.align,
   };
@@ -319,6 +341,23 @@ export function PinBoardTextEditor({
           >
             <Plus size={13} aria-hidden="true" />
           </button>
+        </div>
+        <span className="pin-board-divider" />
+        <div className="pin-board-text-editor-style" role="group" aria-label="字形">
+          {STYLE_OPTIONS.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              className={draft[key] ? "active" : undefined}
+              aria-pressed={draft[key]}
+              aria-label={label}
+              title={label}
+              disabled={composing || creating}
+              onClick={() => applyDraft({ ...draft, [key]: !draft[key] })}
+            >
+              <Icon size={15} aria-hidden="true" />
+            </button>
+          ))}
         </div>
         <span className="pin-board-divider" />
         <PinBoardColorPicker

@@ -2,7 +2,7 @@ import {
   PIN_BOARD_NATIVE_TEXTURE_LIMIT,
   PIN_BOARD_RGBA_PREVIEW_BUDGET_BYTES,
 } from "./texturePolicy";
-import type { PinBoardTextAlign, PinBoardTextItem } from "./types";
+import type { PinBoardTextAlign, PinBoardTextItem, PinBoardTextStyle } from "./types";
 
 /** 与 Rust `pin_board::repository::TEXT_FONT_FAMILY` 保持一致。 */
 export const PIN_BOARD_TEXT_FONT_FAMILY =
@@ -11,6 +11,18 @@ export const PIN_BOARD_TEXT_LINE_HEIGHT_RATIO = 1.3;
 export const PIN_BOARD_TEXT_MAX_DIMENSION = 8192;
 /** 与 Rust `pin_board::repository::MAX_TEXT_CHARS` 保持一致。 */
 export const PIN_BOARD_TEXT_MAX_CHARS = 5000;
+
+/** 常规体：新建文字的默认样式，也是迁移前旧文字的取值。 */
+export const PIN_BOARD_TEXT_REGULAR_STYLE: PinBoardTextStyle = {
+  bold: false,
+  italic: false,
+  underline: false,
+};
+
+/** 下划线的粗细与位置：相对字号的固定比例，随字号一起缩放。 */
+/** 下划线线粗与下沉量，按字号取比例；编辑框的 CSS 下划线也复用线粗比例。 */
+export const PIN_BOARD_TEXT_UNDERLINE_THICKNESS_RATIO = 0.06;
+const UNDERLINE_OFFSET_RATIO = 0.12;
 
 export interface PinBoardTextMetrics {
   lines: string[];
@@ -23,6 +35,17 @@ export interface PinBoardTextRaster {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+}
+
+/**
+ * 样式对应的 canvas 字体串。
+ *
+ * 度量与栅格化必须用同一份字体串：粗体改变字宽，漏掉它会让四边形与实际墨迹
+ * 对不上（文字被拉伸或留白）。斜体只改变字形倾斜，不改变前进宽度，但仍要一起给。
+ */
+export function pinBoardTextFont(style: PinBoardTextStyle, fontSize: number): string {
+  const prefix = `${style.italic ? "italic " : ""}${style.bold ? "bold " : ""}`;
+  return `${prefix}${fontSize}px ${PIN_BOARD_TEXT_FONT_FAMILY}`;
 }
 
 function textLines(text: string): string[] {
@@ -50,12 +73,16 @@ function metricContext(): CanvasRenderingContext2D {
 }
 
 /** 屏幕显示与导出共用的字体度量：行宽取最长行，行高固定比例。 */
-export function measurePinBoardText(text: string, fontSize: number): PinBoardTextMetrics {
+export function measurePinBoardText(
+  text: string,
+  fontSize: number,
+  style: PinBoardTextStyle,
+): PinBoardTextMetrics {
   const safeSize = Number.isFinite(fontSize) ? Math.max(1, fontSize) : 1;
   const lines = textLines(text);
   const lineHeight = Math.ceil(safeSize * PIN_BOARD_TEXT_LINE_HEIGHT_RATIO);
   const context = metricContext();
-  context.font = `${safeSize}px ${PIN_BOARD_TEXT_FONT_FAMILY}`;
+  context.font = pinBoardTextFont(style, safeSize);
   const width = Math.max(
     1,
     Math.ceil(Math.max(...lines.map((line) => context.measureText(line || " ").width))),
@@ -77,7 +104,8 @@ function clamp01(value: number): number {
  *
  * 进入就地编辑时用它把右键/第二次点击的位置落成插入点。行按 1.3 倍行盒取，
  * 列按当前对齐方式对到该行行首，再在逐字前缀宽度里找最近的位置；点击落在行外
- * 时收敛到最近的一行，不会把光标放到不存在的行。
+ * 时收敛到最近的一行，不会把光标放到不存在的行。样式必须一起给：粗体字宽不同，
+ * 用常规体量前缀会把光标落偏一个字。
  */
 export function pinBoardTextCaretIndex(
   text: string,
@@ -86,15 +114,16 @@ export function pinBoardTextCaretIndex(
   blockWidth: number,
   localX: number,
   localY: number,
+  style: PinBoardTextStyle,
 ): number {
-  const metrics = measurePinBoardText(text, fontSize);
+  const metrics = measurePinBoardText(text, fontSize, style);
   const lineIndex = Math.min(
     metrics.lines.length - 1,
     Math.max(0, Math.floor(localY / Math.max(metrics.lineHeight, 1))),
   );
   const line = metrics.lines[lineIndex];
   const context = metricContext();
-  context.font = `${Math.max(1, fontSize)}px ${PIN_BOARD_TEXT_FONT_FAMILY}`;
+  context.font = pinBoardTextFont(style, Math.max(1, fontSize));
   const lineWidth = context.measureText(line).width;
   const lineStart = align === "left"
     ? 0
@@ -227,13 +256,13 @@ function measureTextInk(
 
 /** 按请求长边把文字画到离屏 canvas；显示纹理这一条路径的绘制逻辑。 */
 function drawPinBoardText(item: PinBoardTextItem, maxDimension: number): DrawnText {
-  const metrics = measurePinBoardText(item.text, item.fontSize);
+  const metrics = measurePinBoardText(item.text, item.fontSize, item);
   const [width, height] = textTextureDimensions(item, maxDimension);
   const scale = Math.min(width / metrics.width, height / metrics.height);
   const { canvas, context } = createCanvas(width, height);
   context.clearRect(0, 0, width, height);
   let fontSize = item.fontSize * scale;
-  context.font = `${fontSize}px ${PIN_BOARD_TEXT_FONT_FAMILY}`;
+  context.font = pinBoardTextFont(item, fontSize);
   context.fillStyle = item.color;
   context.textAlign = item.align;
   context.textBaseline = "alphabetic";
@@ -243,16 +272,46 @@ function drawPinBoardText(item: PinBoardTextItem, maxDimension: number): DrawnTe
   // 极端字形（组合符号、表情等）可能高于行盒；等比缩小绘制字号，避免上下裁切。
   if (ink.ascent + ink.descent > lineHeight) {
     fontSize *= lineHeight / (ink.ascent + ink.descent);
-    context.font = `${fontSize}px ${PIN_BOARD_TEXT_FONT_FAMILY}`;
+    context.font = pinBoardTextFont(item, fontSize);
     ink = measureTextInk(context, metrics.lines, fontSize);
   }
   // 旧实现用 textBaseline = "top"，1.3 倍行高的余量全留在下方，文字因此偏上且
   // 顶部越出纹理。这里把墨迹块在每行行盒里垂直居中，再按墨迹上界定位基线。
   const inkOffset = (lineHeight - ink.ascent - ink.descent) / 2;
   metrics.lines.forEach((line, index) => {
-    context.fillText(line, x, index * lineHeight + inkOffset + ink.ascent);
+    const baseline = index * lineHeight + inkOffset + ink.ascent;
+    context.fillText(line, x, baseline);
+    if (item.underline && line.length > 0) {
+      drawUnderline(context, line, item.align, width, height, baseline, fontSize);
+    }
   });
   return { canvas, context, width, height };
+}
+
+/**
+ * 每行在基线下方画一条与文字等宽的横线。
+ *
+ * 只覆盖这一行自己的宽度（不是整个块宽）：多行文字各自下划线，短行不会拉出一条
+ * 通到右边的长线。起点按对齐方式对齐到该行的字形范围，与 `fillText` 的锚点同源。
+ * 极端字形（墨迹几乎撑满行盒）时线会落到纹理底边外，此时上提到贴边位置——
+ * 宁可贴边也不让最后一行没有下划线。
+ */
+function drawUnderline(
+  context: CanvasRenderingContext2D,
+  line: string,
+  align: PinBoardTextItem["align"],
+  blockWidth: number,
+  blockHeight: number,
+  baseline: number,
+  fontSize: number,
+): void {
+  const lineWidth = context.measureText(line).width;
+  if (!(lineWidth > 0)) return;
+  const startX = align === "left" ? 0 : align === "right" ? blockWidth - lineWidth : (blockWidth - lineWidth) / 2;
+  const thickness = Math.max(1, Math.round(fontSize * PIN_BOARD_TEXT_UNDERLINE_THICKNESS_RATIO));
+  const offset = Math.max(1, Math.round(fontSize * UNDERLINE_OFFSET_RATIO));
+  const y = Math.max(0, Math.min(baseline + offset, blockHeight - thickness));
+  context.fillRect(startX, y, lineWidth, thickness);
 }
 
 export function rasterizePinBoardText(

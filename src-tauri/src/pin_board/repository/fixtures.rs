@@ -16,8 +16,9 @@ use crate::storage;
 
 /// v7 每作品一库夹具：根库与作品库都由正式建库/建作品路径生成，不手写建表 SQL。
 ///
-/// `test_repository` 仍是 v6 单库夹具（根库即作品库），用于验证两种版本都可用；
-/// 拆库回归用这里的 `SplitRepository`。
+/// 单连接夹具见 [`test_repository`]：它保留「根库即作品库」的形状并补齐 v7 的
+/// 文字样式列，用于需要同时读写根库事实的用例；跨作品与拆库回归用这里的
+/// `SplitRepository`。
 pub(super) struct SplitRepository {
     pub(super) _directory: tempfile::TempDir,
     pub(super) root: PathBuf,
@@ -55,12 +56,28 @@ impl SplitRepository {
     }
 }
 
+/// 单连接夹具：v6 根库（根库即作品库）+ v7 作品库的文字样式列。
+///
+/// 素材板仓储测试需要一个连接同时读写根库事实（作品标题、回收站）与画板表，因此
+/// 保留「根库即作品库」的单库形状；运行期只在 v7 作品库里跑，而 v7 的
+/// `pin_board_texts` 比 v6 多出 `bold` / `italic` / `underline` 三列，这里补上，
+/// 让夹具的列集与运行期一致。除此之外它仍是 v6 布局，不是任何真实的仓库版本。
 pub(super) fn test_repository() -> (tempfile::TempDir, Connection) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repository");
     std::fs::create_dir(&root).unwrap();
     crate::library::initialize(&root).unwrap();
     let connection = crate::storage::open_repository(&root).unwrap();
+    connection
+        .execute_batch(
+            "ALTER TABLE pin_board_texts
+               ADD COLUMN bold INTEGER NOT NULL DEFAULT 0 CHECK (bold IN (0, 1));
+             ALTER TABLE pin_board_texts
+               ADD COLUMN italic INTEGER NOT NULL DEFAULT 0 CHECK (italic IN (0, 1));
+             ALTER TABLE pin_board_texts
+               ADD COLUMN underline INTEGER NOT NULL DEFAULT 0 CHECK (underline IN (0, 1));",
+        )
+        .unwrap();
     (directory, connection)
 }
 

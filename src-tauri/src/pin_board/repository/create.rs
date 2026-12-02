@@ -21,7 +21,7 @@ use super::view::{
     effective_layer, ensure_revision, open_board_context, validate_editable, validate_text_payload,
 };
 use super::{
-    EditablePinBoardItem, ImageTransform, PinBoardClipboardItem, PinBoardView, FULL_UV,
+    EditablePinBoardItem, ImageTransform, PinBoardClipboardItem, PinBoardView, TextStyle, FULL_UV,
     ITEM_KIND_BITMAP, ITEM_KIND_STROKE, ITEM_KIND_TEXT, TEXT_FONT_FAMILY,
 };
 use crate::storage;
@@ -39,6 +39,7 @@ fn insert_text_payload(
     font_size: f64,
     color: &str,
     align: &str,
+    style: TextStyle,
     measured_width: f64,
     measured_height: f64,
 ) -> Result<(), String> {
@@ -46,8 +47,8 @@ fn insert_text_payload(
         .execute(
             "INSERT INTO pin_board_texts
                (item_id, text, font_family, font_size, color, align,
-                measured_width, measured_height)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                bold, italic, underline, measured_width, measured_height)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 item_id,
                 text,
@@ -55,6 +56,9 @@ fn insert_text_payload(
                 font_size,
                 color,
                 align,
+                style.bold as i64,
+                style.italic as i64,
+                style.underline as i64,
                 measured_width,
                 measured_height
             ],
@@ -315,6 +319,7 @@ pub(crate) fn paste_items(
                     payload.font_size,
                     &payload.color,
                     &payload.align,
+                    payload.style,
                     measured_width,
                     measured_height,
                 )?;
@@ -512,7 +517,7 @@ pub(crate) fn import_clipboard_image(
 }
 
 /// 新增文字条目。度量由前端用最终显示字体完成并持久化；四边形尺寸直接取度量
-/// 结果，不再依赖栅格化 padding。
+/// 结果，不再依赖栅格化 padding。样式三列由调用方给出（常规体是默认值）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn create_text(
     connection: &mut Connection,
@@ -522,6 +527,7 @@ pub(crate) fn create_text(
     font_size: f64,
     color: &str,
     align: &str,
+    style: TextStyle,
     measured_width: f64,
     measured_height: f64,
     center_x: f64,
@@ -557,6 +563,7 @@ pub(crate) fn create_text(
         font_size,
         &color,
         align,
+        style,
         measured_width,
         measured_height,
     )?;
@@ -888,6 +895,7 @@ mod tests {
             24.0,
             "#a1b2c3",
             "center",
+            TextStyle::default(),
             120.0,
             40.0,
             640.0,
@@ -911,12 +919,17 @@ mod tests {
                 font_size,
                 color,
                 align,
+                bold,
+                italic,
+                underline,
             } => {
                 assert_eq!(text, "Hello 画板");
                 assert_eq!(font_family, TEXT_FONT_FAMILY);
                 assert_eq!(*font_size, 24.0);
                 assert_eq!(color, "#A1B2C3");
                 assert_eq!(align, "center");
+                // 这里传的是 `TextStyle::default()`：三个 0/1 列都应落成 0。
+                assert_eq!((*bold, *italic, *underline), (false, false, false));
             }
             other => panic!("应返回文字载荷：{other:?}"),
         }
@@ -1330,6 +1343,11 @@ mod tests {
             24.0,
             "#112233",
             "left",
+            TextStyle {
+                bold: true,
+                italic: true,
+                underline: false,
+            },
             60.0,
             30.0,
             300.0,
@@ -1401,6 +1419,18 @@ mod tests {
             ),
             1
         );
+        // 样式跟着载荷一起复制：粘贴出的文字不能退回常规体。
+        let pasted_style: (i64, i64, i64) = connection
+            .query_row(
+                &format!(
+                    "SELECT bold, italic, underline FROM pin_board_texts WHERE item_id = {}",
+                    new_ids[1]
+                ),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(pasted_style, (1, 1, 0), "粘贴必须沿用源条目的样式");
         assert_eq!(
             scalar(
                 &connection,
@@ -1545,6 +1575,7 @@ mod tests {
             20.0,
             "#112233",
             "left",
+            TextStyle::default(),
             40.0,
             20.0,
             100.0,

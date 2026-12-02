@@ -12,7 +12,7 @@ import {
   measurePinBoardText,
   pinBoardTextCaretIndex,
 } from "./textLayout";
-import type { PinBoardTextAlign, PinBoardTextItem } from "./types";
+import type { PinBoardTextAlign, PinBoardTextItem, PinBoardTextStyle } from "./types";
 
 /** 字体栏的有效字号输入范围（CSS 像素无关：显示值与数据库字号 × 条目缩放同单位）。 */
 export const PIN_BOARD_TEXT_EDIT_MIN_FONT_SIZE = 12;
@@ -20,7 +20,7 @@ export const PIN_BOARD_TEXT_EDIT_MAX_FONT_SIZE = 240;
 /** 与 Rust 文字载荷校验一致：数据库字号不得超过该值。 */
 export const PIN_BOARD_TEXT_MAX_DATABASE_FONT_SIZE = 1000;
 
-export interface PinBoardTextDraft {
+export interface PinBoardTextDraft extends PinBoardTextStyle {
   text: string;
   /** 数据库里的世界单位字号；有效字号 = fontSize × 条目缩放。 */
   fontSize: number;
@@ -46,7 +46,7 @@ export interface PinBoardTextEditGeometry {
 }
 
 /** 新建文字提交给 `create_pin_board_text` 的载荷。 */
-export interface PinBoardNewTextRequest {
+export interface PinBoardNewTextRequest extends PinBoardTextStyle {
   text: string;
   fontSize: number;
   color: string;
@@ -75,6 +75,9 @@ export type PinBoardTextDraftResult =
     fontSize: number;
     color: string;
     align: PinBoardTextAlign;
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
     points: Quad;
   }
   | { ok: false; error: string };
@@ -103,16 +106,23 @@ export function databaseFontSizeFor(effective: number, scale: number): number {
  * 文字签名：保存 payload 的取舍口径。
  *
  * 颜色统一小写，因为取色器输出小写、仓库返回大写；两处必须视为同一个值，
- * 否则每次保存都会误判成“文字变了”。
+ * 否则每次保存都会误判成“文字变了”。三个样式位一起参与签名：只把字改成粗体
+ * 也算一次文字变化，必须写回仓库。
  */
 export function pinBoardTextSignature(
-  item: Pick<PinBoardTextItem, "text" | "fontSize" | "color" | "align" | "width" | "height">,
+  item: Pick<
+    PinBoardTextItem,
+    "text" | "fontSize" | "color" | "align" | "width" | "height"
+  > & PinBoardTextStyle,
 ): string {
   return JSON.stringify([
     item.text,
     item.fontSize,
     item.color.toLowerCase(),
     item.align,
+    item.bold,
+    item.italic,
+    item.underline,
     item.width,
     item.height,
   ]);
@@ -124,6 +134,18 @@ export function textDraftFromItem(item: PinBoardTextItem): PinBoardTextDraft {
     fontSize: item.fontSize,
     color: item.color.toLowerCase(),
     align: item.align,
+    bold: item.bold,
+    italic: item.italic,
+    underline: item.underline,
+  };
+}
+
+/** 草稿里的样式位收敛成布尔：只有 `true` 算开启，其余一律视为关闭。 */
+function textStyleOf(source: PinBoardTextStyle): PinBoardTextStyle {
+  return {
+    bold: source.bold === true,
+    italic: source.italic === true,
+    underline: source.underline === true,
   };
 }
 
@@ -168,12 +190,12 @@ export function pinBoardTextEditGeometry(
 
 /** 编辑框的屏幕字号与宽高：随内容增长，始终以四边形中心为锚点。 */
 export function pinBoardTextScreenMetrics(
-  draft: Pick<PinBoardTextDraft, "text" | "fontSize">,
+  draft: Pick<PinBoardTextDraft, "text" | "fontSize"> & PinBoardTextStyle,
   scale: number,
   pixelsPerWorldUnit: number,
 ): PinBoardTextScreenMetrics {
   const screenFontSize = Math.max(1, draft.fontSize * scale * pixelsPerWorldUnit);
-  const metrics = measurePinBoardText(draft.text, screenFontSize);
+  const metrics = measurePinBoardText(draft.text, screenFontSize, draft);
   return {
     screenFontSize,
     width: Math.max(metrics.width, 2),
@@ -215,7 +237,8 @@ export function resolvePinBoardTextDraft(
   if (!matchesAlign(draft.align)) {
     return { ok: false, error: "文字对齐方式无效" };
   }
-  const metrics = measurePinBoardText(draft.text, draft.fontSize);
+  const style = textStyleOf(draft);
+  const metrics = measurePinBoardText(draft.text, draft.fontSize, style);
   if (metrics.width > PIN_BOARD_TEXT_MAX_DIMENSION
     || metrics.height > PIN_BOARD_TEXT_MAX_DIMENSION) {
     return { ok: false, error: "文字尺寸超出素材板上限，请缩短内容或减小字号" };
@@ -227,6 +250,7 @@ export function resolvePinBoardTextDraft(
     fontSize: draft.fontSize,
     color,
     align: draft.align,
+    ...style,
     points: buildTextQuad(center, angle, metrics.width * scale.x, metrics.height * scale.y),
   };
 }
@@ -254,6 +278,9 @@ export function resolveNewPinBoardTextDraft(
       fontSize: resolved.fontSize,
       color: resolved.color,
       align: resolved.align,
+      bold: resolved.bold,
+      italic: resolved.italic,
+      underline: resolved.underline,
       measuredWidth: resolved.width,
       measuredHeight: resolved.height,
       centerX: center[0],
@@ -269,7 +296,10 @@ export function resolveNewPinBoardTextDraft(
  * `pinBoardTextCaretIndex`。四边形退化时返回 null，调用方退回文本末尾。
  */
 export function pinBoardTextCaretIndexAtPoint(
-  item: Pick<PinBoardTextItem, "text" | "fontSize" | "align" | "width" | "height" | "points">,
+  item: Pick<
+    PinBoardTextItem,
+    "text" | "fontSize" | "align" | "width" | "height" | "points"
+  > & PinBoardTextStyle,
   point: Point,
 ): number | null {
   const [origin, right, , bottom] = item.points;
@@ -288,6 +318,7 @@ export function pinBoardTextCaretIndexAtPoint(
     item.width,
     Math.min(1, Math.max(0, alongX)) * item.width,
     Math.min(1, Math.max(0, alongY)) * item.height,
+    item,
   );
 }
 

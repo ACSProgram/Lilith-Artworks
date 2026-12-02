@@ -552,8 +552,8 @@
   overflow: hidden;
   background: transparent;
   color: var(--text);
-  font-weight: 400;
-  font-style: normal;
+  /* 粗细、斜体与下划线由内联样式按草稿给出（见 PinBoardTextEditor），这里不设默认值，
+     免得两处各写一份。 */
   letter-spacing: normal;
   text-transform: none;
   white-space: pre;
@@ -594,6 +594,7 @@
 .pin-board-text-editor-bar .pin-board-color-swatch { width: 14px; height: 14px; border-radius: 3px; }
 .pin-board-text-editor-bar .pin-board-color-hex { font-size: 11px; }
 .pin-board-text-editor-size,
+.pin-board-text-editor-style,
 .pin-board-text-editor-align { display: flex; align-items: center; gap: 2px; }
 .pin-board-text-editor-label {
   padding: 0 3px 0 2px;
@@ -602,6 +603,7 @@
   line-height: 1;
 }
 .pin-board-text-editor-size button,
+.pin-board-text-editor-style button,
 .pin-board-text-editor-align button {
   display: grid;
   width: 26px;
@@ -614,12 +616,15 @@
   cursor: pointer;
 }
 .pin-board-text-editor-size button:hover:not(:disabled),
+.pin-board-text-editor-style button:hover:not(:disabled),
 .pin-board-text-editor-align button:hover:not(:disabled) {
   color: var(--pb-accent-text);
   background: var(--pb-accent-soft);
 }
 .pin-board-text-editor-size button:disabled,
+.pin-board-text-editor-style button:disabled,
 .pin-board-text-editor-align button:disabled { opacity: .35; cursor: default; }
+.pin-board-text-editor-style button.active,
 .pin-board-text-editor-align button.active {
   color: var(--pb-accent-text);
   background: var(--pb-accent-soft);

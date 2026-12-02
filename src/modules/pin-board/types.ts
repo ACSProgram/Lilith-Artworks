@@ -94,8 +94,20 @@ export interface PinBoardBitmapItem extends PinBoardItemBase {
   kind: "bitmap";
 }
 
+/**
+ * 文字样式：整条文字共用一套，不按字符分段。
+ *
+ * 对应仓库 `pin_board_texts` 的三个 0/1 列；度量、栅格化、就地编辑框与保存载荷
+ * 都读同一份取值，任何一处漏掉都会让「显示的字」与「存下的字」不一致。
+ */
+export interface PinBoardTextStyle {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
 /** 文字条目：没有实体文件，由前端按需栅格化。 */
-export interface PinBoardTextItem extends PinBoardItemBase {
+export interface PinBoardTextItem extends PinBoardItemBase, PinBoardTextStyle {
   kind: "text";
   text: string;
   fontFamily: string;
@@ -127,7 +139,7 @@ export interface PinBoardEditableItem {
 }
 
 /** 保存时的文字载荷；字体族固定，不随保存提交。 */
-export interface PinBoardEditableText {
+export interface PinBoardEditableText extends PinBoardTextStyle {
   text: string;
   fontSize: number;
   color: string;

@@ -114,7 +114,7 @@ import {
   textureBudgetsForLevel,
   type PinBoardTextureBudgets,
 } from "./texturePolicy";
-import { requestedTextTextureDimension } from "./textLayout";
+import { PIN_BOARD_TEXT_REGULAR_STYLE, requestedTextTextureDimension } from "./textLayout";
 import {
   pinBoardTextCaretIndexAtPoint,
   pinBoardTextEditGeometry,
@@ -416,12 +416,13 @@ export class PinBoardRenderer {
     caret: number | null;
   } | null = null;
   private textEditSessionId = 0;
-  /** 上次提交的新文字样式：下一次新建沿用，首次为 48 / 黑 / 居中。 */
+  /** 上次提交的新文字样式：下一次新建沿用，首次为 48 / 黑 / 居中 / 常规体。 */
   private textDefaults: PinBoardTextDraft = {
     text: "",
     fontSize: 48,
     color: "#000000",
     align: "center",
+    ...PIN_BOARD_TEXT_REGULAR_STYLE,
   };
   /** 文字放置模式：左键落点新建，右键或 Escape 取消。 */
   private placingText = false;
@@ -1410,6 +1411,9 @@ export class PinBoardRenderer {
       fontSize: draft.fontSize,
       color: draft.color.toLowerCase(),
       align: draft.align,
+      bold: draft.bold === true,
+      italic: draft.italic === true,
+      underline: draft.underline === true,
     };
   }
 
@@ -1458,11 +1462,15 @@ export class PinBoardRenderer {
     );
     if (!resolved.ok) return resolved.error;
     // 没有实际改动时不动模型：旋转文字的四边形是按中心与角度重建的，浮点误差会让
-    // 「进去看看又退出」也留下一条撤销记录和一次保存。
+    // 「进去看看又退出」也留下一条撤销记录和一次保存。样式位也参与比较——只点一下
+    // 粗体按钮再退出，同样不该留下记录。
     if (image.text === edit.draft.text
       && image.fontSize === resolved.fontSize
       && image.color === resolved.color
       && image.align === resolved.align
+      && image.bold === resolved.bold
+      && image.italic === resolved.italic
+      && image.underline === resolved.underline
       && image.width === resolved.width
       && image.height === resolved.height) {
       this.closeTextEdit(suppressClickEdit);
@@ -1472,6 +1480,9 @@ export class PinBoardRenderer {
     image.fontSize = resolved.fontSize;
     image.color = resolved.color;
     image.align = resolved.align;
+    image.bold = resolved.bold;
+    image.italic = resolved.italic;
+    image.underline = resolved.underline;
     image.width = resolved.width;
     image.height = resolved.height;
     image.points = resolved.points;
@@ -1508,6 +1519,9 @@ export class PinBoardRenderer {
       fontSize: edit.draft.fontSize,
       color: edit.draft.color.toLowerCase(),
       align: edit.draft.align,
+      bold: edit.draft.bold,
+      italic: edit.draft.italic,
+      underline: edit.draft.underline,
     };
     this.closeTextEdit(false);
   }

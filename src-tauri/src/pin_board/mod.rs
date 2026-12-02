@@ -337,7 +337,7 @@ pub(crate) async fn import_pin_board_clipboard_image(
         .map_err(String::from)
 }
 
-/// 新增文字条目：文本、字体度量与颜色由前端给出，Rust 只负责存储与位置。
+/// 新增文字条目：文本、字体度量、颜色与样式由前端给出，Rust 只负责存储与位置。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn create_pin_board_text(
@@ -348,6 +348,9 @@ pub(crate) async fn create_pin_board_text(
     font_size: f64,
     color: String,
     align: String,
+    bold: bool,
+    italic: bool,
+    underline: bool,
     measured_width: f64,
     measured_height: f64,
     center_x: f64,
@@ -365,6 +368,11 @@ pub(crate) async fn create_pin_board_text(
                 font_size,
                 &color,
                 &align,
+                repository::TextStyle {
+                    bold,
+                    italic,
+                    underline,
+                },
                 measured_width,
                 measured_height,
                 center_x,

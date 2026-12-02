@@ -107,8 +107,34 @@ pub(crate) struct EditableTextPayload {
     font_size: f64,
     color: String,
     align: String,
+    /// 样式三位是契约必填，与前端 `PinBoardTextStyle` 一致。不能给 `serde(default)`：
+    /// 缺字段会按 `false` 落库，把库里的粗体/斜体/下划线静默重置成常规体，还多记一步。
+    bold: bool,
+    italic: bool,
+    underline: bool,
     measured_width: f64,
     measured_height: f64,
+}
+
+impl EditableTextPayload {
+    pub(crate) fn style(&self) -> TextStyle {
+        TextStyle {
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+        }
+    }
+}
+
+/// 文字样式三态：整条文字共用一套，不按字符分段。
+///
+/// 对应 `pin_board_texts` 的 `bold` / `italic` / `underline` 三个 0/1 列；写入、
+/// 读取、粘贴与保存比较都走这一份形状，避免各处各拼一组布尔。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TextStyle {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) underline: bool,
 }
 
 #[derive(Debug, Serialize)]

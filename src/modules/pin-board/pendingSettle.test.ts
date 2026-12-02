@@ -112,6 +112,9 @@ describe("pin-board pending settle", () => {
       fontSize: 20,
       color: "#00ff00",
       align: "center",
+      bold: true,
+      italic: false,
+      underline: true,
     };
 
     stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [text] });
@@ -126,6 +129,9 @@ describe("pin-board pending settle", () => {
           fontSize: 20,
           color: "#00ff00",
           align: "center",
+          bold: true,
+          italic: false,
+          underline: true,
           measuredWidth: 80,
           measuredHeight: 30,
         },

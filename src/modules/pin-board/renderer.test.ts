@@ -11,6 +11,7 @@ import {
 } from "./pendingSettle";
 import type { PinBoardItem, PinBoardStrokeItem, PinBoardTextItem, PinBoardView } from "./types";
 import { pinBoardTextSignature } from "./textEditing";
+import { PIN_BOARD_TEXT_REGULAR_STYLE } from "./textLayout";
 import {
   STROKE_TOOL,
   decodeStrokeHeader,
@@ -75,7 +76,7 @@ function rendererWith(options: Record<string, unknown>): PinBoardRenderer {
     savedTextSignatures: new Map(),
     textEdit: null,
     placingText: false,
-    textDefaults: { text: "", fontSize: 48, color: "#000000", align: "center" },
+    textDefaults: { text: "", fontSize: 48, color: "#000000", align: "center", ...PIN_BOARD_TEXT_REGULAR_STYLE },
     textEditSessionId: 0,
     suppressClickEdit: false,
     pressClient: null,
@@ -1323,6 +1324,7 @@ describe("pin-board arrangement", () => {
     fontSize: 14,
     color: "#ffffff",
     align: "left",
+    ...PIN_BOARD_TEXT_REGULAR_STYLE,
   });
 
   it("sends only bitmap items to the native command and applies the result", async () => {
@@ -1883,6 +1885,7 @@ describe("pin-board text inline editing", () => {
       fontSize: 20,
       color: "#112233",
       align: "center",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
       ...overrides,
     };
   }
@@ -1946,10 +1949,22 @@ describe("pin-board text inline editing", () => {
 
     expect(renderer.beginTextEdit(7)).toBe(true);
     const state = renderer.interactionState.textEditing;
-    expect(state?.draft).toEqual({ text: "ab", fontSize: 20, color: "#112233", align: "center" });
+    expect(state?.draft).toEqual({
+      text: "ab",
+      fontSize: 20,
+      color: "#112233",
+      align: "center",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
+    });
     expect(state?.scale).toBe(2);
 
-    renderer.updateTextEditDraft({ text: "abcd", fontSize: 24, color: "#AABBCC", align: "left" });
+    renderer.updateTextEditDraft({
+      text: "abcd",
+      fontSize: 24,
+      color: "#AABBCC",
+      align: "left",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
+    });
     expect(renderer.commitTextEdit()).toBeNull();
 
     expect(image.text).toBe("abcd");
@@ -1972,12 +1987,60 @@ describe("pin-board text inline editing", () => {
     expect(renderer.interactionState.textEditing).toBeNull();
   });
 
+  it("applies a style-only draft change and records it in history", () => {
+    const image = textItem();
+    const renderer = textRenderer([image]);
+
+    renderer.beginTextEdit(7);
+    // 只点粗体与下划线：文字、字号、颜色、对齐与度量都没变。
+    renderer.updateTextEditDraft({
+      text: "ab",
+      fontSize: 20,
+      color: "#112233",
+      align: "center",
+      bold: true,
+      italic: false,
+      underline: true,
+    });
+    expect(renderer.commitTextEdit()).toBeNull();
+
+    expect([image.bold, image.italic, image.underline]).toEqual([true, false, true]);
+    expect(image.width).toBe(20);
+    const historyItems = () => (renderer as unknown as {
+      historyStack: { items: readonly { before: unknown[] }[] };
+    }).historyStack.items;
+    expect(historyItems()).toHaveLength(1);
+    expect(historyItems()[0].before[0]).toMatchObject({
+      text: expect.objectContaining({ bold: false, underline: false }),
+    });
+
+    // 再进一次、样式原样提交：模型无变化，不应再留下撤销记录。
+    renderer.beginTextEdit(7);
+    renderer.updateTextEditDraft({
+      text: "ab",
+      fontSize: 20,
+      color: "#112233",
+      align: "center",
+      bold: true,
+      italic: false,
+      underline: true,
+    });
+    expect(renderer.commitTextEdit()).toBeNull();
+    expect(historyItems()).toHaveLength(1);
+  });
+
   it("cancels an emptied draft instead of deleting the text", () => {
     const image = textItem();
     const renderer = textRenderer([image]);
 
     renderer.beginTextEdit(7);
-    renderer.updateTextEditDraft({ text: "   ", fontSize: 20, color: "#112233", align: "center" });
+    renderer.updateTextEditDraft({
+      text: "   ",
+      fontSize: 20,
+      color: "#112233",
+      align: "center",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
+    });
     expect(renderer.commitTextEdit()).toBeNull();
 
     expect(image.text).toBe("ab");
@@ -2008,7 +2071,13 @@ describe("pin-board text inline editing", () => {
     const renderer = textRenderer([image]);
 
     renderer.beginTextEdit(7);
-    renderer.updateTextEditDraft({ text: "x".repeat(820), fontSize: 20, color: "#112233", align: "center" });
+    renderer.updateTextEditDraft({
+      text: "x".repeat(820),
+      fontSize: 20,
+      color: "#112233",
+      align: "center",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
+    });
 
     const error = renderer.commitTextEdit();
     expect(error).toContain("超出素材板上限");
@@ -2204,12 +2273,21 @@ describe("pin-board text inline editing", () => {
       fontSize: 48,
       color: "#000000",
       align: "center",
+      ...PIN_BOARD_TEXT_REGULAR_STYLE,
     });
     const defaults = (renderer as unknown as {
       textDefaults: { fontSize: number; color: string; align: string };
     }).textDefaults;
     expect(defaults.fontSize).toBe(48);
-    renderer.updateTextEditDraft({ text: "hi", fontSize: 64, color: "#AABBCC", align: "left" });
+    renderer.updateTextEditDraft({
+      text: "hi",
+      fontSize: 64,
+      color: "#AABBCC",
+      align: "left",
+      bold: true,
+      italic: true,
+      underline: true,
+    });
     const resolved = renderer.resolveNewTextEdit();
     expect(resolved).toMatchObject({
       ok: true,
@@ -2218,6 +2296,9 @@ describe("pin-board text inline editing", () => {
         fontSize: 64,
         color: "#aabbcc",
         align: "left",
+        bold: true,
+        italic: true,
+        underline: true,
         measuredWidth: 20,
         measuredHeight: 84,
       },
@@ -2225,11 +2306,26 @@ describe("pin-board text inline editing", () => {
 
     renderer.completeNewTextEdit();
     expect(renderer.interactionState.textEditing).toBeNull();
-    // 下一次新建沿用这次提交的样式。
+    // 下一次新建沿用这次提交的样式（含粗体/斜体/下划线）。
     const nextDefaults = (renderer as unknown as {
-      textDefaults: { fontSize: number; color: string; align: string };
+      textDefaults: {
+        fontSize: number;
+        color: string;
+        align: string;
+        bold: boolean;
+        italic: boolean;
+        underline: boolean;
+      };
     }).textDefaults;
-    expect(nextDefaults).toEqual({ text: "", fontSize: 64, color: "#aabbcc", align: "left" });
+    expect(nextDefaults).toEqual({
+      text: "",
+      fontSize: 64,
+      color: "#aabbcc",
+      align: "left",
+      bold: true,
+      italic: true,
+      underline: true,
+    });
   });
 
   it("cancels text placement without opening a menu", () => {

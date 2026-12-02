@@ -15,8 +15,23 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Added
+
+- Pin-board text supports bold, italic, and underline. The in-place editor's font
+  bar gains three independent toggles, and the same style drives measurement, the
+  rasterized texture (underline drawn per line at the aligned line width), the
+  edit box's own font, and the saved payload. `create_pin_board_text` and the text
+  payload carry the three flags, `pin_board_texts` stores them, and pasting keeps
+  them. A style-only change counts as a text change: one undo entry, one step, one
+  revision. Existing text stays regular, matching the migration's 0 defaults.
+
 ### Fixed
 
+- The pin-board text editor now enables font synthesis for its own edit box. The
+  app disables synthesis globally for UI text, so a font without an italic or bold
+  face rendered upright and too light while editing, then turned slanted and
+  heavier after the canvas rasterized it. The editor's underline also uses the
+  rasterizer's 0.06em thickness, so both views draw the same line weight.
 - Operation cancellation now observes only the matching operation ID, so yielding
   background work cannot cancel an unrelated foreground command. Repository
   switches and upgrades register their task with the command ID, so cancellation
