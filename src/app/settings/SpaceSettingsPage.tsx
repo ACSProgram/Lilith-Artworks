@@ -8,6 +8,7 @@ import {
   cleanupReasonLabel,
   isExternalCleanupEntry,
 } from "../../shared/fileCleanup";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 interface SpaceSettingsPageProps {
   repository: RepositoryStatus;
@@ -24,6 +25,7 @@ export function SpaceSettingsPage({
   visibleSettingsRuntime,
   cancelPending,
 }: SpaceSettingsPageProps) {
+  const writeGuard = useWriteGuard({ action: "仓库维护" });
   const {
     pendingCleanup,
     pendingCleanupSummary,
@@ -72,7 +74,7 @@ export function SpaceSettingsPage({
             className="secondary-button"
             type="button"
             onClick={() => void maintenance.retryCleanup([])}
-            disabled={settingsBusy || !repository.ready || repositoryCleanupCount === 0}
+            disabled={settingsBusy || !repository.ready || repositoryCleanupCount === 0 || writeGuard.disabled}
             title="只重放仓库内条目；仓库外文件需逐条确认"
           >
             <RotateCcw aria-hidden="true" size={15} />全部重试
@@ -88,7 +90,7 @@ export function SpaceSettingsPage({
             className="secondary-button"
             type="button"
             onClick={() => void maintenance.scanUnreferenced()}
-            disabled={settingsBusy || !repository.ready}
+            disabled={settingsBusy || !repository.ready || writeGuard.disabled}
           >
             <SearchCheck aria-hidden="true" size={15} />开始扫描
           </button>
@@ -123,7 +125,7 @@ export function SpaceSettingsPage({
                   <button
                     className="danger-button"
                     type="button"
-                    disabled={settingsBusy}
+                    disabled={settingsBusy || writeGuard.disabled}
                     onClick={() => setExternalCleanupTarget(entry)}
                   >
                     <Trash2 aria-hidden="true" size={15} />确认删除…
@@ -132,7 +134,7 @@ export function SpaceSettingsPage({
                   <button
                     className="secondary-button"
                     type="button"
-                    disabled={settingsBusy}
+                    disabled={settingsBusy || writeGuard.disabled}
                     onClick={() => void maintenance.retryCleanup([entry.id])}
                   >
                     <RotateCcw aria-hidden="true" size={15} />重试
@@ -151,7 +153,7 @@ export function SpaceSettingsPage({
             <div>
               <button className="text-button" type="button" onClick={() => setScanCandidates(null)}>关闭</button>
               {scanCandidates.length > 0 && (
-                <button className="danger-button" type="button" disabled={settingsBusy} onClick={() => setScanConfirmOpen(true)}>
+                <button className="danger-button" type="button" disabled={settingsBusy || writeGuard.disabled} onClick={() => setScanConfirmOpen(true)} title={writeGuard.title}>
                   <Trash2 aria-hidden="true" size={15} />清理这些文件
                 </button>
               )}

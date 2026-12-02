@@ -1,0 +1,44 @@
+import { LoaderCircle, X } from "lucide-react";
+import { useEffect } from "react";
+import { useRuntimeProgress } from "../shared/runtimeProgressContext";
+import { useRepositoryWriteState } from "../shared/repositoryWriteState";
+
+export function RepositoryWriteBanner() {
+  const { exclusiveTask } = useRepositoryWriteState();
+  const { cancel, cancelPending, refresh } = useRuntimeProgress();
+  useEffect(() => {
+    let disposed = false;
+    const poll = () => {
+      if (!disposed) void refresh().catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 3_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+  if (!exclusiveTask) return null;
+
+  const progress = exclusiveTask.progressTotal > 0
+    ? Math.round(exclusiveTask.progressCurrent * 100 / exclusiveTask.progressTotal)
+    : null;
+  const label = exclusiveTask.progressLabel ?? "仓库维护进行中";
+
+  return (
+    <aside className="repository-write-banner" role="status" aria-live="polite">
+      <LoaderCircle className="spin" aria-hidden="true" size={16} />
+      <span>{label}{progress === null ? " · 写入已暂停" : ` · ${progress}% · 写入已暂停`}</span>
+      <button
+        className="icon-button"
+        type="button"
+        title="取消当前操作"
+        aria-label="取消当前操作"
+        disabled={cancelPending}
+        onClick={() => void cancel(exclusiveTask.operationId)}
+      >
+        {cancelPending ? <LoaderCircle className="spin" size={15} /> : <X size={15} />}
+      </button>
+    </aside>
+  );
+}

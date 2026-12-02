@@ -96,3 +96,5 @@
 | [2026-12-01-0.4-batch-4-upgrade-executor.md](records/2026-12-01-0.4-batch-4-upgrade-executor.md) | 0.4 批 4：维护租约、源/载荷指纹、暂存状态、原子提交、回退、自检与旧根库清理、headless 升级入口、决策与验证结论。 |
 | [2026-12-01-0.4-batch-5-startup-screen.md](records/2026-12-01-0.4-batch-5-startup-screen.md) | 0.4 批 5：开始界面 13 个状态、升级进度与失败决策、启动路由、运行期切到 v7、新建仓库直接 v7、设置页改为更换入口，以及验证结论。 |
 | [2026-12-01-0.4-batch-6-cross-artwork-multi-db.md](records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md) | 0.4 批 6：投影 outbox 应用与重放、v7 作品树/搜索/删除/清理/空间统计/整仓备份/调度候选的多库口径、决策、未覆盖项与验证结论。 |
+
+| [2026-12-02-repository-backup.md](plans/2026-12-02-repository-backup.md) | 整仓备份修复、升级页统一前台任务、进度与写操作守卫的实施计划和验证记录。 |

@@ -76,15 +76,15 @@ export function StartupScreen({ controller }: { controller: StartupController })
             </div>
           )}
 
-          {phase === "upgrading" && (
+          {(phase === "upgrading" || phase === "backingUp") && (
             <div className="startup-progress">
-              <strong>{progress?.label ?? "正在升级"}</strong>
+              <strong>{progress?.label ?? (phase === "backingUp" ? "正在备份仓库" : "正在升级")}</strong>
               <ProgressBar current={progress?.current ?? 0} total={progress?.total ?? 0} />
               <small>{progress ? `${progress.current} / ${progress.total}` : "准备中"}</small>
             </div>
           )}
 
-          {phase !== "loading" && phase !== "checking" && phase !== "upgrading" && (
+          {phase !== "loading" && phase !== "checking" && phase !== "upgrading" && phase !== "backingUp" && (
             <Body controller={controller} onContinue={() => setConfirm("continue")} onRollback={() => setConfirm("rollback")} />
           )}
         </div>
@@ -336,6 +336,12 @@ function Actions({
   const status = startup?.status ?? "noAddress";
 
   if (phase === "loading" || phase === "checking") return null;
+
+  if (phase === "backingUp") {
+    return <button className="secondary-button" type="button" disabled={!controller.backupCanCancel} onClick={() => void controller.cancelBackup()}>
+      <X size={15} />取消备份
+    </button>;
+  }
 
   if (phase === "upgrading") {
     return committing

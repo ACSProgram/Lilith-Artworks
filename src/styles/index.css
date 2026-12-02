@@ -92,6 +92,19 @@ button { color: inherit; }
 .repository-indicator { width: 7px; height: 7px; border-radius: 50%; background: #b26935; }
 .repository-state.ready > .repository-indicator { background: #379066; }
 .topbar-actions { align-self: stretch; display: flex; align-items: center; }
+.repository-write-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  font-size: 12px;
+}
+.repository-write-banner > span { flex: 1; }
 .settings-button { margin: 0 8px; app-region: no-drag; }
 .window-controls { align-self: stretch; display: flex; }
 .window-control { display: grid; place-items: center; width: 46px; min-width: 46px; height: 100%; padding: 0; border: 0; border-radius: 0; color: var(--text); background: transparent; cursor: default; app-region: no-drag; }

@@ -13,6 +13,7 @@ import { NoticeCenter } from "./NoticeCenter";
 import { useNotice } from "./noticeContext";
 import { SettingsDialog } from "./SettingsDialog";
 import { WindowTitleBar } from "./WindowTitleBar";
+import { RepositoryWriteBanner } from "./RepositoryWriteBanner";
 import { preventWebViewFileDrop, preventWebViewReload } from "./webviewShortcuts";
 
 /**
@@ -114,6 +115,7 @@ function AppShell() {
         onOpenSettings={openSettings}
         onError={notify}
       />
+      <RepositoryWriteBanner />
 
       {busy && !snapshot ? (
         <section className="workspace full-workspace">

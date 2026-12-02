@@ -11,6 +11,7 @@ import { RecordList } from "./RecordList";
 import { RecordView } from "./RecordView";
 import { RegionEditor } from "./RegionEditor";
 import { usePublicationController } from "./usePublicationController";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 export interface PublicationViewProps {
   artworkId: string;
@@ -67,6 +68,7 @@ export function PublicationView({
   onRetryFileCleanup,
   onPublicationChanged,
 }: PublicationViewProps) {
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "发布操作" });
   const {
     publication, config, setConfig, preview, artifactPreviewBusy, artifactPreviewError,
     outputPreview, outputPreviewOpen, setOutputPreviewOpen, outputPreviewBusy,
@@ -102,7 +104,7 @@ export function PublicationView({
         </select>
         {publication?.artifact && <details className="auth-more-menu">
           <summary className="icon-button" title="更多发布操作"><MoreVertical size={17} /></summary>
-          <div><button className="danger" type="button" disabled={busy} onClick={(event) => {
+          <div><button className="danger" type="button" disabled={busy || repositoryWriteGuard.disabled} title={repositoryWriteGuard.title} onClick={(event) => {
             (event.currentTarget.closest("details") as HTMLDetailsElement).open = false;
             setDeleteConfirmOpen(true);
           }}><Trash2 size={15} />取消发布并删除本地数据</button></div>
@@ -114,7 +116,7 @@ export function PublicationView({
       !publication?.artifact ? <section className="publication-gate">
         <div className="gate-icon"><LockKeyhole size={24} /></div>
         <div><h2>让“{selectedBranch.title}”进入发布状态</h2><p>选择最终发布图片后，当前 HEAD 会强制设为检查点，成品复制进仓库并锁定该分支。</p></div>
-        <button className="primary-button" type="button" disabled={busy || !selectedBranch.headHistoryId} onClick={() => void enterPublication()}>
+        <button className="primary-button" type="button" disabled={busy || repositoryWriteGuard.disabled || !selectedBranch.headHistoryId} title={repositoryWriteGuard.title} onClick={() => void enterPublication()}>
           {busy ? <LoaderCircle className="spin" size={16} /> : <FileImage size={16} />}选择最终成品
         </button>
         {!selectedBranch.headHistoryId && <small>至少需要一个历史节点才能发布。</small>}
@@ -165,10 +167,10 @@ export function PublicationView({
           {outputPreviewBusy ? <div className="output-preview-progress" role="status" aria-live="polite">
             <div><LoaderCircle className="spin" aria-hidden="true" size={18} /><span><strong>{cancelling ? "正在取消质量预览" : "正在生成质量预览"}</strong><small>{cancelling ? "等待当前处理阶段安全结束" : "正在渲染并编码正式 JPG 预览"}</small></span></div>
             <button className="secondary-button" type="button" disabled={cancelling} onClick={() => void cancelAuthenticityOperation()}><X aria-hidden="true" size={16} />取消</button>
-          </div> : <button className="primary-button publish-command" type="button" disabled={busy} onClick={() => void generateOutputPreview()}><Eye aria-hidden="true" size={17} />生成质量预览</button>}
+          </div> : <button className="primary-button publish-command" type="button" disabled={busy || repositoryWriteGuard.disabled} title={repositoryWriteGuard.title} onClick={() => void generateOutputPreview()}><Eye aria-hidden="true" size={17} />生成质量预览</button>}
         </section>
         <RecordList records={publication.records} onNavigate={openRecord} selectedId={selectedRecordId} />
-        {outputPreviewOpen && outputPreview && <PublicationPreviewDialog preview={outputPreview} busy={publishing} cancelling={cancelling} onRequestTile={previewOutputTile} onBack={() => setOutputPreviewOpen(false)} onCancel={() => void cancelAuthenticityOperation()} onPublish={() => void publish()} />}
+        {outputPreviewOpen && outputPreview && <PublicationPreviewDialog preview={outputPreview} busy={publishing} cancelling={cancelling} publishBlocked={repositoryWriteGuard.disabled} publishBlockedReason={repositoryWriteGuard.title} onRequestTile={previewOutputTile} onBack={() => setOutputPreviewOpen(false)} onCancel={() => void cancelAuthenticityOperation()} onPublish={() => void publish()} />}
       </div> : config && artifactPreviewError ? <>
         <section className="publication-gate">
           <div className="gate-icon"><FileImage size={24} /></div>

@@ -15,6 +15,19 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Fixed
+
+- Repository backups now filter v6 history checks by artwork, exclude temporary
+  repository data, retry transient Windows publish errors while retaining failed
+  staging directories, and report globally monotonic phase progress. Startup
+  backups use the same foreground task, cancellation, repository barrier, and
+  cross-process owner lock as settings backups. Repository writes are disabled
+  in history, publication, library, pin-board, and maintenance actions while a
+  repository-maintenance task holds the global barrier or a task holds the
+  matching artwork lock. Startup **backup** cancellation waits for its operation ID
+  and targets only that backup. Backup progress uses non-overlapping stages and
+  reports node and file counts with the correct units.
+
 ### Changed
 
 - Writes are now scoped to an artwork. Artwork-level commands (history, authenticity, and

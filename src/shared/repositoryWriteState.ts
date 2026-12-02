@@ -1,0 +1,31 @@
+import { IDLE_BACKUP_RUNTIME, useOptionalRuntimeProgress } from "./runtimeProgressContext";
+
+export function useRepositoryWriteState() {
+  const runtime = useOptionalRuntimeProgress()?.runtime ?? IDLE_BACKUP_RUNTIME;
+  const tasks = runtime.tasks ?? [];
+  const exclusiveTask = tasks.find((task) => task.repositoryMaintenance);
+
+  const canWrite = (artworkId?: string | null) => {
+    if (exclusiveTask) return false;
+    return !tasks.some((task) => task.scope === "artwork" && task.artworkId === artworkId);
+  };
+
+  const blockedReason = exclusiveTask
+    ? `${exclusiveTask.progressLabel ?? "仓库维护"}，仓库写入暂不可用`
+    : null;
+
+  return { runtime, tasks, exclusiveTask, canWrite, blockedReason };
+}
+
+export function useWriteGuard({ artworkId, action }: { artworkId?: string | null; action: string }) {
+  const { canWrite, blockedReason, tasks } = useRepositoryWriteState();
+  const blocked = !canWrite(artworkId);
+  const scopedTask = tasks.find((task) => task.scope === "artwork" && task.artworkId === artworkId);
+  const reason = blockedReason ?? (scopedTask
+    ? "该作品正在执行维护任务，稍后可继续"
+    : null);
+  return {
+    disabled: blocked,
+    title: blocked ? reason ?? `${action}暂不可用` : undefined,
+  };
+}

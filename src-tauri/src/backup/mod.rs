@@ -57,6 +57,8 @@ pub(crate) struct BackupRuntimeTask {
     pub(crate) task_kind: BackupTaskKind,
     /// 任务种类（`restore`、`repositoryBackup` 等）。
     pub(crate) kind: String,
+    /// 持有仓库级独占屏障的维护任务；普通全仓交互写不设置此标记。
+    pub(crate) repository_maintenance: bool,
     pub(crate) tier: crate::app::scheduling::TaskTier,
     pub(crate) operation: Option<String>,
     pub(crate) progress_label: Option<String>,

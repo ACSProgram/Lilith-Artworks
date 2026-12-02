@@ -11,7 +11,7 @@ import {
   IDLE_BACKUP_RUNTIME,
   RuntimeProgressContext,
   type RuntimeProgressContextValue,
-} from "./runtimeProgressContext";
+} from "../shared/runtimeProgressContext";
 import { useRuntimeSubscription } from "../shared/useRuntimeSubscription";
 
 /** 事件丢失或后台调度任务（无 coordinator 事件）时的兜底快照间隔。 */
@@ -53,6 +53,10 @@ export function RuntimeProgressProvider({ children }: { children: ReactNode }) {
   useRuntimeSubscription((event) => {
     // 素材板写入不经过共享运行锁，进度事件不影响这里的运行状态。
     if (event.domain === "pinBoard") return;
+    if (event.type === "repositoryMaintenanceChanged") {
+      scheduleRefresh();
+      return;
+    }
     if (event.type === "operationProgress") {
       if (event.operationId) progressOperations.current.add(event.operationId);
       scheduleRefresh();
@@ -66,7 +70,7 @@ export function RuntimeProgressProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (event.type === "cleanupQueueChanged") scheduleRefresh();
-  }, { enabled: polling });
+  }, { enabled: true });
 
   useEffect(() => {
     if (!polling) return undefined;

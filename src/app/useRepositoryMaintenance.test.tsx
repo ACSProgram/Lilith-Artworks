@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDLE_BACKUP_RUNTIME, RuntimeProgressContext } from "./runtimeProgressContext";
+import { IDLE_BACKUP_RUNTIME, RuntimeProgressContext } from "../shared/runtimeProgressContext";
 import type { SettingsController } from "./useSettingsController";
 import { useRepositoryMaintenance } from "./useRepositoryMaintenance";
 

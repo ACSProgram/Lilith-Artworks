@@ -1,8 +1,14 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render as renderUi, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PIN_BOARD_INTERACTION, type PinBoardRenderer } from "./renderer";
 import { PinBoardToolbar, type PinBoardToolbarProps } from "./PinBoardToolbar";
 import type { PinBoardView } from "./types";
+import { RuntimeProgressProvider } from "../../app/RuntimeProgressProvider";
+
+function render(ui: ReactNode) {
+  return renderUi(<RuntimeProgressProvider>{ui}</RuntimeProgressProvider>);
+}
 
 const view: PinBoardView = {
   boardId: 1,
@@ -15,6 +21,7 @@ const view: PinBoardView = {
 
 function toolbarProps(overrides: Partial<PinBoardToolbarProps> = {}): PinBoardToolbarProps {
   return {
+    artworkId: "artwork-a",
     sidebar: true,
     title: "Board",
     view,

@@ -322,7 +322,7 @@ pub(crate) fn create_repository_backup(
     destination_parent: &Path,
 ) -> Result<backup::RepositoryBackupReport, CommandError> {
     context.run_foreground_task(None, None, TaskKind::RepositoryBackup, |session| {
-        context.report_progress("正在准备备份", 0, 0);
+        context.report_progress("正在准备备份", 0, 1000);
         let report = backup::create_repository_backup(
             session.root(),
             destination_parent,

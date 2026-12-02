@@ -18,6 +18,7 @@ pub(crate) use self::{
     events::{
         AppEvent, AppEventKind, EventSink, NoopEventSink, OperationObserver, OperationOutcome,
         SharedEventSink, TauriEventSink, APP_EVENT_NAME, APP_EVENT_VERSION,
+        REPOSITORY_MAINTENANCE_EVENT_VERSION,
     },
     types::{OperationClass, OperationDomain, OperationId},
 };

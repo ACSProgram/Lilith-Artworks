@@ -289,7 +289,10 @@ impl OperationCoordinator {
             TaskKind::Generic,
             || self.run_repository_body(artwork_id, operation),
         );
-        self.finish_write(context, result)
+        let result = self.finish_write(context, result);
+        drop(_owner);
+        drop(_barrier);
+        result
     }
 
     /// 前台长命令：登记前台等待 + 请求后台让位，再取写入闸门（Foreground）与
@@ -329,16 +332,88 @@ impl OperationCoordinator {
             WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
             &self.gate_cancel(),
         )?;
-        let result = self.inner.backup_state.run_long_task_typed(
-            branch_id,
-            artwork_id,
-            BackupTaskKind::UserOperation,
-            task_kind,
-            Some(&mut waiting),
-            Some(context.cancel()),
-            || self.run_repository_body(artwork_id, operation),
+        let _maintenance_event = RepositoryMaintenanceEventGuard::new(
+            context,
+            artwork_id.is_none()
+                && matches!(
+                    task_kind,
+                    TaskKind::RepositoryBackup | TaskKind::RepositoryScan
+                ),
         );
-        self.finish_write(context, result)
+        let result = self
+            .inner
+            .backup_state
+            .run_long_task_typed_with_operation_id(
+                Some(context.operation_id().as_str()),
+                branch_id,
+                artwork_id,
+                BackupTaskKind::UserOperation,
+                task_kind,
+                Some(&mut waiting),
+                Some(context.cancel()),
+                || self.run_repository_body(artwork_id, operation),
+            );
+        let result = self.finish_write(context, result);
+        drop(_owner);
+        drop(_barrier);
+        drop(_maintenance_event);
+        result
+    }
+
+    /// 前台整仓长任务，显式绑定启动界面的候选仓库，不读取当前设置仓库。
+    pub(crate) fn run_foreground_task_on<T>(
+        &self,
+        context: &CommandContext,
+        root: &Path,
+        task_kind: TaskKind,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let _activity = UserActivity::begin(&self.inner.app_state);
+        context.set_class(OperationClass::Foreground);
+        let _barrier = acquire_barrier(
+            root,
+            BarrierMode::Exclusive,
+            WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
+            &self.gate_cancel(),
+        )
+        .map_err(gate_error)?;
+        let mut waiting = self.inner.backup_state.begin_foreground_wait();
+        let _ = self.inner.backup_state.cancel_background();
+        let _owner = self
+            .acquire_owner_for_root(
+                root,
+                "repository:backup",
+                None,
+                WritePriority::Foreground,
+                WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
+                &self.gate_cancel(),
+            )
+            .map_err(owner_lock_error)?;
+        let _maintenance_event = RepositoryMaintenanceEventGuard::new(
+            context,
+            matches!(
+                task_kind,
+                TaskKind::RepositoryBackup | TaskKind::RepositoryScan
+            ),
+        );
+        let result = self
+            .inner
+            .backup_state
+            .run_long_task_typed_with_operation_id(
+                Some(context.operation_id().as_str()),
+                None,
+                None,
+                BackupTaskKind::UserOperation,
+                task_kind,
+                Some(&mut waiting),
+                Some(context.cancel()),
+                || operation(&RepositorySession::new(root)),
+            );
+        let result = self.finish_write(context, result);
+        drop(_owner);
+        drop(_barrier);
+        drop(_maintenance_event);
+        result
     }
 
     /// 按作用域进入仓库体：作品级用作品操作锁，全仓用仓库操作锁。
@@ -906,6 +981,28 @@ pub(crate) struct CommandContext {
     last_progress_log: Mutex<Option<(Instant, String)>>,
 }
 
+struct RepositoryMaintenanceEventGuard<'a> {
+    context: &'a CommandContext,
+    active: bool,
+}
+
+impl<'a> RepositoryMaintenanceEventGuard<'a> {
+    fn new(context: &'a CommandContext, active: bool) -> Self {
+        if active {
+            context.emit_repository_maintenance(true);
+        }
+        Self { context, active }
+    }
+}
+
+impl Drop for RepositoryMaintenanceEventGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.context.emit_repository_maintenance(false);
+        }
+    }
+}
+
 impl CommandContext {
     pub(crate) fn operation_id(&self) -> &OperationId {
         &self.operation_id
@@ -1032,6 +1129,16 @@ impl CommandContext {
             .run_foreground_task(self, branch_id, artwork_id, task_kind, operation)
     }
 
+    pub(crate) fn run_foreground_task_on<T>(
+        &self,
+        root: &Path,
+        task_kind: TaskKind,
+        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.coordinator
+            .run_foreground_task_on(self, root, task_kind, operation)
+    }
+
     pub(crate) fn run_foreground_read<T>(
         &self,
         branch_id: Option<&str>,
@@ -1082,6 +1189,18 @@ impl CommandContext {
         self.coordinator.emit_progress(self, label, current, total);
         self.coordinator
             .report_runtime_progress(self, label, current, total);
+    }
+
+    fn emit_repository_maintenance(&self, active: bool) {
+        let event = AppEvent::new(
+            AppEventKind::RepositoryMaintenanceChanged { active },
+            self.repository_key.clone(),
+            Some(self.operation_id.as_str().to_owned()),
+            Some(OperationDomain::Maintenance),
+            active,
+            self.coordinator.completion_revision(),
+        );
+        self.coordinator.inner.events.emit(&event);
     }
 
     pub(crate) fn emit_cleanup_queue_changed(&self, pending_count: Option<u64>) {
@@ -1166,6 +1285,30 @@ mod tests {
         }));
         assert_eq!(events[0].version, 1);
         assert_eq!(events[0].operation_id, events[2].operation_id);
+    }
+
+    #[test]
+    fn repository_maintenance_events_bracket_the_active_operation() {
+        let (coordinator, sink) = test_coordinator();
+        coordinator
+            .execute(OperationDomain::Backup, |context| {
+                let _event = RepositoryMaintenanceEventGuard::new(context, true);
+                Ok::<_, CommandError>(())
+            })
+            .unwrap();
+
+        let events = sink.events.lock().unwrap();
+        assert!(matches!(
+            events[1].kind,
+            AppEventKind::RepositoryMaintenanceChanged { active: true }
+        ));
+        assert!(matches!(
+            events[2].kind,
+            AppEventKind::RepositoryMaintenanceChanged { active: false }
+        ));
+        assert_eq!(events[1].version, 2);
+        assert_eq!(events[2].version, 2);
+        assert_eq!(events[1].operation_id, events[2].operation_id);
     }
 
     #[test]

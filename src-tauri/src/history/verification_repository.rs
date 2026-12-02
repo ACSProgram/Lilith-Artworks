@@ -28,8 +28,9 @@ pub(crate) fn artwork_verification_inventory(
                 node.created_ms
          FROM history_nodes node
          LEFT JOIN history_edges edge ON edge.child_history_id = node.id
+         WHERE node.artwork_id = ?1
          ORDER BY node.created_ms, node.id",
-        &[],
+        &[&handle.artwork_id()],
     )
 }
 

@@ -356,7 +356,14 @@ impl BackupState {
         kind: BackupTaskKind,
         branch_id: Option<&str>,
     ) -> BackgroundTaskGuard {
-        self.register_task(kind, TaskKind::Generic, TaskScope::Global, branch_id, None)
+        self.register_task(
+            kind,
+            TaskKind::Generic,
+            TaskScope::Global,
+            branch_id,
+            None,
+            None,
+        )
     }
 
     fn register_task(
@@ -366,8 +373,11 @@ impl BackupState {
         scope: TaskScope,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
+        operation_id: Option<&str>,
     ) -> BackgroundTaskGuard {
-        let operation_id = OperationId::new().as_str().to_owned();
+        let operation_id = operation_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| OperationId::new().as_str().to_owned());
         let cancel = CancelToken::standalone();
         if let Ok(mut active) = self.inner.active_tasks.lock() {
             active.push(ActiveTask {
@@ -437,6 +447,11 @@ impl BackupState {
                 artwork_id: task.scope.artwork_id().map(str::to_owned),
                 task_kind: task.kind,
                 kind: task.task_kind.as_str().to_owned(),
+                repository_maintenance: task.scope.as_str() == "global"
+                    && matches!(
+                        task.task_kind,
+                        TaskKind::RepositoryBackup | TaskKind::RepositoryScan
+                    ),
                 tier: task.tier,
                 operation: task.operation.clone(),
                 progress_label: task.progress_label.clone(),
@@ -502,6 +517,7 @@ impl BackupState {
             TaskKind::Generic,
             Some(waiting),
             None,
+            None,
             operation,
         )
     }
@@ -519,6 +535,30 @@ impl BackupState {
         wait_cancel: Option<&CancelToken>,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
+        self.run_long_task_typed_with_operation_id(
+            None,
+            branch_id,
+            artwork_id,
+            kind,
+            task_kind,
+            waiting,
+            wait_cancel,
+            operation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_long_task_typed_with_operation_id<T, E>(
+        &self,
+        operation_id: Option<&str>,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        kind: BackupTaskKind,
+        task_kind: TaskKind,
+        waiting: Option<&mut ForegroundWait>,
+        wait_cancel: Option<&CancelToken>,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
         self.run_task_typed(
             branch_id,
             artwork_id,
@@ -526,6 +566,7 @@ impl BackupState {
             task_kind,
             waiting,
             wait_cancel,
+            operation_id,
             operation,
         )
     }
@@ -555,6 +596,7 @@ impl BackupState {
             TaskKind::Generic,
             None,
             None,
+            None,
             operation,
         )
     }
@@ -569,7 +611,7 @@ impl BackupState {
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
         self.run_task_typed(
-            branch_id, artwork_id, kind, task_kind, None, None, operation,
+            branch_id, artwork_id, kind, task_kind, None, None, None, operation,
         )
     }
 
@@ -582,6 +624,7 @@ impl BackupState {
         task_kind: TaskKind,
         foreground_wait: Option<&mut ForegroundWait>,
         wait_cancel: Option<&CancelToken>,
+        operation_id: Option<&str>,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
         if self.inner.shutting_down.load(Ordering::SeqCst) {
@@ -664,7 +707,7 @@ impl BackupState {
         if let Some(waiting) = foreground_wait {
             waiting.release();
         }
-        let task = self.register_task(kind, task_kind, scope, branch_id, artwork_id);
+        let task = self.register_task(kind, task_kind, scope, branch_id, artwork_id, operation_id);
         let result = operation().map_err(ExclusiveRunError::Operation);
         task.complete();
         result
@@ -1069,6 +1112,41 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(state.status().unwrap().completion_revision, 2);
+    }
+
+    #[test]
+    fn repository_maintenance_status_excludes_ordinary_global_writes() {
+        let state = BackupState::default();
+        let ordinary = state.register_task(
+            BackupTaskKind::UserOperation,
+            TaskKind::Generic,
+            TaskScope::Global,
+            None,
+            None,
+            None,
+        );
+        let ordinary_status = state.status().unwrap();
+        assert_eq!(ordinary_status.tasks.len(), 1);
+        assert!(!ordinary_status.tasks[0].repository_maintenance);
+        ordinary.complete();
+
+        state
+            .run_long_task_typed_with_operation_id(
+                Some("command-operation"),
+                None,
+                None,
+                BackupTaskKind::UserOperation,
+                TaskKind::RepositoryBackup,
+                None,
+                None,
+                || {
+                    let task = state.status().unwrap().tasks.remove(0);
+                    assert_eq!(task.operation_id, "command-operation");
+                    assert!(task.repository_maintenance);
+                    Ok::<_, String>(())
+                },
+            )
+            .unwrap();
     }
 
     /// 在指定任务类型下运行一段操作，期间用 `cancel_background` 请求让位，返回

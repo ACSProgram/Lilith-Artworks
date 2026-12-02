@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import type { RepositoryBackupResult } from "../useRepositoryMaintenance";
 import type { SettingsUpdate } from "./shared";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 interface BackupSettingsPageProps {
   draft: AppSettings;
@@ -37,6 +38,7 @@ export function BackupSettingsPage({
   cancelPending,
   lastRepositoryBackup,
 }: BackupSettingsPageProps) {
+  const writeGuard = useWriteGuard({ action: "整仓备份" });
   return <>
     <div className="settings-section">
       <div className="settings-section-title"><Clock3 aria-hidden="true" size={17} /><h3>自动备份</h3></div>
@@ -105,7 +107,7 @@ export function BackupSettingsPage({
             <strong>创建备份</strong>
             <small>复制数据库与全部仓库文件并校验副本；恢复时选择副本中的 repository 目录。</small>
           </span>
-          <button className="secondary-button" type="button" onClick={() => void backupRepository()} disabled={settingsBusy || !repository.ready}>
+          <button className="secondary-button" type="button" onClick={() => void backupRepository()} disabled={settingsBusy || !repository.ready || writeGuard.disabled} title={writeGuard.title}>
             <DatabaseBackup aria-hidden="true" size={15} />创建备份
           </button>
         </div>

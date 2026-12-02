@@ -363,22 +363,26 @@ pub(crate) fn backup_repository(
     if !root.is_dir() {
         return Err(CommandError::invalid_input("作品仓库目录不存在"));
     }
-    context.run_repository_switch(None, true, || {
-        context.report_progress("正在准备备份", 0, 0);
-        let report = backup::create_repository_backup(
-            &root,
-            destination_parent,
-            context.cancel(),
-            &RepositoryScrubProvider,
-            BackupVerificationMode::Sample,
-            |label, current, total| context.report_progress(label, current, total),
-        )
-        .map_err(CommandError::from)?;
-        if let Err(error) = backup::record_repository_backup_run(&root, &report) {
-            log::warn!("仓库升级前的备份结果未能写入记录：{error}");
-        }
-        Ok(report)
-    })
+    context.run_foreground_task_on(
+        &root,
+        crate::app::scheduling::TaskKind::RepositoryBackup,
+        |_session| {
+            context.report_progress("正在准备备份", 0, 1000);
+            let report = backup::create_repository_backup(
+                &root,
+                destination_parent,
+                context.cancel(),
+                &RepositoryScrubProvider,
+                BackupVerificationMode::Sample,
+                |label, current, total| context.report_progress(label, current, total),
+            )
+            .map_err(CommandError::from)?;
+            if let Err(error) = backup::record_repository_backup_run(&root, &report) {
+                log::warn!("仓库升级前的备份结果未能写入记录：{error}");
+            }
+            Ok(report)
+        },
+    )
 }
 
 /// 解析并校验候选路径：必须是绝对路径，且不是磁盘/文件系统根目录。

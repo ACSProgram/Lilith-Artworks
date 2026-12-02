@@ -1,6 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
-import { APP_EVENT_NAME, APP_EVENT_VERSION, type AppEvent } from "./appEvents";
+import {
+  APP_EVENT_NAME,
+  APP_EVENT_VERSION,
+  REPOSITORY_MAINTENANCE_EVENT_VERSION,
+  type AppEvent,
+} from "./appEvents";
 import { diagnosticsLog, isTauriRuntime } from "./diagnostics";
 import { errorMessage } from "./errors";
 
@@ -55,7 +60,9 @@ function warnUnknownVersion(version: number): void {
  * 与乱序丢弃只有一份实现。较早的 `timestampMs` 视为过期事件直接丢弃。
  */
 export function dispatchRuntimeEvent(event: AppEvent): void {
-  if (!event || typeof event !== "object" || event.version !== APP_EVENT_VERSION) {
+  const supportedVersion = event?.version === APP_EVENT_VERSION
+    || event?.version === REPOSITORY_MAINTENANCE_EVENT_VERSION;
+  if (!event || typeof event !== "object" || !supportedVersion) {
     warnUnknownVersion(event?.version ?? -1);
     return;
   }
@@ -108,7 +115,7 @@ export interface RuntimeSubscriptionOptions {
 }
 
 /**
- * 统一的 `AppEvent` v1 消费入口。所有 controller 共用同一个原生监听与同一套
+ * 统一的 `AppEvent` v1/v2 消费入口。所有 controller 共用同一个原生监听与同一套
  * 版本/仓库/乱序过滤，不各自 `listen`，也不重新定义事件。
  */
 export function useRuntimeSubscription(

@@ -25,6 +25,7 @@ import type { ArtworkBranch, ArtworkHistory, HistoryNode } from "./types";
 import { useCompactSelection } from "./useCompactSelection";
 import { useHistoryController } from "./useHistoryController";
 import { useNodePreview } from "./useNodePreview";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 interface HistoryModuleProps {
   artworkId: string;
@@ -73,7 +74,8 @@ export function HistoryModule({
   // 写操作要和后台任务共用运行锁，因此沿用 runtime.busy；草稿输入只在本页自己的
   // 或另一个前台用户操作进行时锁住，后台自动备份与空闲校验期间可以继续编辑，
   // 写回等锁释放后再发生。
-  const writeLocked = busy || runtime.busy;
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "历史写入" });
+  const writeLocked = busy || runtime.busy || repositoryWriteGuard.disabled;
   const draftLocked = busy || (runtime.busy && runtime.taskKind === "userOperation");
 
   const selectedBranch = history?.branches.find((branch) => branch.id === selectedBranchId) ?? null;

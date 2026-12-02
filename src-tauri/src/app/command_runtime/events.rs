@@ -9,6 +9,7 @@ use super::types::OperationDomain;
 /// `AppEvent` 契约版本。v1 的信封字段与事件语义冻结：后续只能追加可选字段，
 /// 新事件类型以独立版本号引入。
 pub(crate) const APP_EVENT_VERSION: u32 = 1;
+pub(crate) const REPOSITORY_MAINTENANCE_EVENT_VERSION: u32 = 2;
 
 /// Tauri 侧事件名。前端订阅这一个通道，再按 `type` 分发。
 pub(crate) const APP_EVENT_NAME: &str = "app_event";
@@ -38,6 +39,9 @@ impl OperationOutcome {
 pub(crate) enum AppEventKind {
     OperationStarted,
     OperationProgress,
+    RepositoryMaintenanceChanged {
+        active: bool,
+    },
     OperationFinished {
         outcome: OperationOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,8 +94,13 @@ impl AppEvent {
         cancellable: bool,
         completion_revision: u64,
     ) -> Self {
+        let version = if matches!(&kind, AppEventKind::RepositoryMaintenanceChanged { .. }) {
+            REPOSITORY_MAINTENANCE_EVENT_VERSION
+        } else {
+            APP_EVENT_VERSION
+        };
         Self {
-            version: APP_EVENT_VERSION,
+            version,
             repository_key,
             operation_id,
             domain,
@@ -147,6 +156,7 @@ impl AppEvent {
         match &self.kind {
             AppEventKind::OperationStarted => "operationStarted",
             AppEventKind::OperationProgress => "operationProgress",
+            AppEventKind::RepositoryMaintenanceChanged { .. } => "repositoryMaintenanceChanged",
             AppEventKind::OperationFinished { .. } => "operationFinished",
             AppEventKind::RepositoryChanged => "repositoryChanged",
             AppEventKind::CleanupQueueChanged { .. } => "cleanupQueueChanged",

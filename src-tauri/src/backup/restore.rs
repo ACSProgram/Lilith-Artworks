@@ -521,19 +521,31 @@ pub(crate) fn scrub_history(
         ids
     };
     let mut progress = progress;
+    let mut inventories = Vec::with_capacity(artwork_ids.len());
     let mut total = 0_u64;
-    let mut failures = 0_u64;
-    let mut first_error: Option<String> = None;
     for artwork_id in artwork_ids {
         let handle = ArtworkHandle::new(root, &artwork_id)?;
         let inventory = history::artwork_verification_inventory(&handle)?;
-        total += inventory.len() as u64;
+        total = total.saturating_add(inventory.len() as u64);
+        inventories.push((handle, inventory));
+    }
+    let mut base = 0_u64;
+    let mut failures = 0_u64;
+    let mut first_error: Option<String> = None;
+    for (handle, inventory) in inventories {
         let mut writer = history::VerificationWriter::open(&handle)?;
+        // 取消会让遍历提前返回：只按实际报过进度的节点数推进 base，
+        // 避免下一部作品的数字跳到「其实没有校验过」的起点。
+        let mut processed = 0_u64;
+        let mut local_progress = |current, _| {
+            processed = processed.max(current);
+            progress(base + current, total);
+        };
         walk_verification_inventory(
             &handle,
             inventory,
             cancel,
-            &mut progress,
+            &mut local_progress,
             |history_id, outcome| {
                 record_scrub_outcome(
                     &mut writer,
@@ -546,6 +558,8 @@ pub(crate) fn scrub_history(
         )?;
         // 取消会让遍历提前返回，此时写入器随作用域丢弃，未提交批次被丢弃。
         writer.finish()?;
+        drop(local_progress);
+        base = base.saturating_add(processed);
     }
 
     match first_error {

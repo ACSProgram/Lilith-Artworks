@@ -14,6 +14,7 @@ function controller(overrides: Partial<StartupController> = {}): StartupControll
     error: null,
     backupReport: null,
     backupBusy: false,
+    backupCanCancel: false,
     ready: false,
     repositoryRevision: 0,
     hasPendingDecision: false,
@@ -26,6 +27,7 @@ function controller(overrides: Partial<StartupController> = {}): StartupControll
     runSelfCheck: vi.fn(async () => undefined),
     clearStaleMaintenance: vi.fn(async () => undefined),
     backupRepository: vi.fn(async () => undefined),
+    cancelBackup: vi.fn(async () => undefined),
     quit: vi.fn(async () => undefined),
     ...overrides,
   };
@@ -67,6 +69,26 @@ describe("StartupScreen", () => {
     render(<StartupScreen controller={state} />);
     fireEvent.click(screen.getByRole("button", { name: "选择仓库文件夹" }));
     expect(state.chooseRepository).toHaveBeenCalledOnce();
+  });
+
+  it("shows only backup cancellation while a startup backup is running", () => {
+    const state = controller({ phase: "backingUp", startup: oldRepository(6), backupBusy: true, backupCanCancel: true });
+    render(<StartupScreen controller={state} />);
+    expect(screen.getByRole("button", { name: "取消备份" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("button", { name: "升级" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "更换位置" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "不升级并退出" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "取消备份" }));
+    expect(state.cancelBackup).toHaveBeenCalledOnce();
+  });
+
+  it("keeps backup cancellation disabled until the operation id is known", () => {
+    const state = controller({ phase: "backingUp", startup: oldRepository(6), backupBusy: true });
+    render(<StartupScreen controller={state} />);
+    const cancel = screen.getByRole("button", { name: "取消备份" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    fireEvent.click(cancel);
+    expect(state.cancelBackup).not.toHaveBeenCalled();
   });
 
   it("explains an old repository and starts the explicit upgrade", () => {

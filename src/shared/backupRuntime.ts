@@ -13,6 +13,8 @@ export interface BackupRuntimeTask {
   artworkId: string | null;
   taskKind: BackupTaskKind;
   kind: string;
+  /** 当前任务持有仓库级维护屏障。普通全仓交互写为 false。 */
+  repositoryMaintenance: boolean;
   tier: "micro" | "interactive" | "long";
   operation: string | null;
   progressLabel: string | null;

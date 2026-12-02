@@ -36,6 +36,7 @@ import {
 import { usePinBoardController } from "./usePinBoardController";
 import { usePendingSettle } from "./usePendingSettle";
 import { retryPendingSettle } from "./pendingSettle";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 import { PinBoardSidebar } from "./PinBoardSidebar";
 import { PinBoardToolbar } from "./PinBoardToolbar";
 import { PinBoardCanvasStage } from "./PinBoardCanvasStage";
@@ -118,6 +119,7 @@ function afterLayoutSettles(): Promise<void> {
 }
 
 export function PinBoardModule({ artworkId, active, settings }: PinBoardModuleProps) {
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "素材板操作" });
   /**
    * 渲染器创建失败的常驻原因。素材板完全依赖 WebGPU，创建失败后画布不会再可用，
    * 因此这条说明独立于 4.5 秒自动清除的 `status` 单独保存。
@@ -410,12 +412,23 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
       } else if (key === "v" && clipboardCount > 0) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        pasteItems();
+        if (
+          renderer
+          && view
+          && unavailable === null
+          && !repositoryWriteGuard.disabled
+          && !interaction.locked
+          && !interaction.exporting
+          && !interaction.transferLocked
+          && !interaction.textEditing
+        ) {
+          pasteItems();
+        }
       }
     };
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);
-  }, [active, clipboardCount, copyImages, pasteItems]);
+  }, [active, clipboardCount, copyImages, interaction, pasteItems, renderer, repositoryWriteGuard.disabled, unavailable, view]);
 
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
@@ -468,6 +481,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
         className={`pin-board-workspace${fullscreen ? " fullscreen" : ""}`}
       >
         <PinBoardToolbar
+          artworkId={artworkId}
           sidebar={sidebar}
           title={title}
           view={view}

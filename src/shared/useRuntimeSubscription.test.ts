@@ -1,6 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APP_EVENT_VERSION, type AppEvent } from "./appEvents";
+import {
+  APP_EVENT_VERSION,
+  REPOSITORY_MAINTENANCE_EVENT_VERSION,
+  type AppEvent,
+} from "./appEvents";
 import {
   dispatchRuntimeEvent,
   resetRuntimeEventBridgeForTests,
@@ -37,6 +41,23 @@ describe("useRuntimeSubscription", () => {
 
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts the separately versioned repository maintenance event", () => {
+    const listener = vi.fn();
+    renderHook(() => useRuntimeSubscription(listener));
+    const maintenanceEvent: AppEvent = {
+      version: REPOSITORY_MAINTENANCE_EVENT_VERSION,
+      type: "repositoryMaintenanceChanged",
+      active: true,
+      cancellable: true,
+      completionRevision: 1,
+      timestampMs: 10,
+    };
+
+    act(() => dispatchRuntimeEvent(maintenanceEvent));
+
+    expect(listener).toHaveBeenCalledWith(maintenanceEvent);
   });
 
   it("drops events from another repository", () => {

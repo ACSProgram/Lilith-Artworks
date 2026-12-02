@@ -21,6 +21,13 @@ const BACKUP_FORMAT: &str = "lilith-artworks-repository-backup";
 const BACKUP_FORMAT_VERSION: u32 = 2;
 const MANIFEST_NAME: &str = "manifest.json";
 const REPOSITORY_DIRECTORY: &str = "repository";
+
+fn scale_progress(current: u64, total: u64, start: u64, end: u64) -> u64 {
+    if total == 0 {
+        return start;
+    }
+    start + ((current.min(total) as u128 * (end - start) as u128) / total as u128) as u64
+}
 /// 复制缓冲由并发档位的 `TaskBudget::backup_copy_buffer` 设置；默认 256 KiB（中档）。
 static COPY_BUFFER_SIZE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(256 * 1024);
@@ -248,6 +255,11 @@ pub(crate) fn create_repository_backup(
     verification: BackupVerificationMode,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<RepositoryBackupReport, String> {
+    log::info!(
+        "repository backup started: root={}, destination_parent={}",
+        display_path(root),
+        display_path(destination_parent)
+    );
     validate_destination(root, destination_parent)?;
     let staging_sweep = match storage::now_ms() {
         Ok(now_ms) => sweep_stale_staging_directories(destination_parent, now_ms),
@@ -257,10 +269,10 @@ pub(crate) fn create_repository_backup(
         }
     };
     ensure_not_cancelled(cancel)?;
-    progress("正在固定数据库一致性视图", 0, 0);
+    progress("正在固定数据库一致性视图", 0, 1000);
     checkpoint_repository(root)?;
 
-    progress("正在扫描仓库文件", 0, 0);
+    progress("正在扫描仓库文件", 0, 1000);
     let source_files = collect_repository_files(root)?;
     let source_bytes = source_files.iter().try_fold(0_u64, |total, path| {
         let bytes = path
@@ -271,7 +283,7 @@ pub(crate) fn create_repository_backup(
             .checked_add(bytes)
             .ok_or_else(|| "仓库文件总大小超出支持范围".to_owned())
     })?;
-    progress("仓库文件扫描完成", 1, 1);
+    progress("仓库文件扫描完成", 0, 1000);
 
     let backup_id = uuid::Uuid::new_v4().simple().to_string();
     let created_ms = storage::now_ms()?;
@@ -289,6 +301,7 @@ pub(crate) fn create_repository_backup(
         path: staging_path.clone(),
         published: false,
     };
+    let mut preserve_staging = false;
     let result: Result<RepositoryBackupReport, String> = (|| {
         let repository_copy = staging_path.join(REPOSITORY_DIRECTORY);
         fs::create_dir(&repository_copy)
@@ -296,7 +309,11 @@ pub(crate) fn create_repository_backup(
 
         let mut copied_bytes = 0_u64;
         let mut copied_digests = HashMap::with_capacity(source_files.len());
-        progress("正在复制仓库文件", 0, source_bytes);
+        progress(
+            &format!("正在复制仓库文件 · 0 / {source_bytes} 字节"),
+            0,
+            1000,
+        );
         for source in &source_files {
             ensure_not_cancelled(cancel)?;
             let relative = source
@@ -309,17 +326,34 @@ pub(crate) fn create_repository_backup(
             }
             let digests = copy_file_stable(source, &target, cancel, |bytes| {
                 copied_bytes = copied_bytes.saturating_add(bytes);
-                progress("正在复制仓库文件", copied_bytes, source_bytes);
+                let scaled = scale_progress(copied_bytes, source_bytes, 0, 350);
+                progress(
+                    &format!("正在复制仓库文件 · {copied_bytes} / {source_bytes} 字节"),
+                    scaled,
+                    1000,
+                );
             })?;
             copied_digests.insert(storage::relative_path(root, source)?, digests);
         }
 
         ensure_not_cancelled(cancel)?;
-        progress("正在校验备份", 0, 0);
+        progress("正在校验备份历史链", 350, 1000);
         let integrity = provider.verify_repository(
             &repository_copy,
             cancel,
-            &mut |label, current, total| progress(label, current, total),
+            &mut |label, current, total| {
+                let (unit, start, end) = if label.contains("发布文件") {
+                    ("个文件", 550, 650)
+                } else {
+                    ("个节点", 350, 550)
+                };
+                let scaled = scale_progress(current, total, start, end);
+                progress(
+                    &format!("{label} · {current} / {total} {unit}"),
+                    scaled,
+                    1000,
+                );
+            },
         )?;
         checkpoint_repository(&repository_copy)?;
         remove_database_sidecars(&repository_copy)?;
@@ -329,10 +363,12 @@ pub(crate) fn create_repository_backup(
         let mut total_bytes = 0_u64;
         for (index, path) in copied_files.iter().enumerate() {
             ensure_not_cancelled(cancel)?;
+            let current = index as u64;
+            let total = copied_files.len() as u64;
             progress(
-                "正在生成备份校验清单",
-                index as u64,
-                copied_files.len() as u64,
+                &format!("正在生成备份校验清单 · {current} / {total} 个文件"),
+                scale_progress(current, total, 650, 760),
+                1000,
             );
             let relative = storage::relative_path(&repository_copy, path)?;
             let bytes = path
@@ -357,11 +393,7 @@ pub(crate) fn create_repository_backup(
                 sample_sha256: digests.sample_sha256,
             });
         }
-        progress(
-            "正在生成备份校验清单",
-            copied_files.len() as u64,
-            copied_files.len() as u64,
-        );
+        progress("正在校验生成的备份清单", 760, 1000);
 
         let manifest = RepositoryBackupManifest {
             format: BACKUP_FORMAT.into(),
@@ -377,12 +409,21 @@ pub(crate) fn create_repository_backup(
             files: manifest_files,
         };
         write_manifest(&staging_path, &manifest)?;
-        verify_backup_bundle(&staging_path, cancel, verification)?;
+        verify_backup_bundle(&staging_path, cancel, verification, |current, total| {
+            progress(
+                &format!("正在复核备份文件 · {current} / {total} 个文件"),
+                scale_progress(current, total, 760, 990),
+                1000,
+            );
+        })?;
         ensure_not_cancelled(cancel)?;
 
-        progress("正在发布备份", 0, 1);
-        fs::rename(&staging_path, &final_path).map_err(|error| format!("无法发布备份：{error}"))?;
-        progress("备份发布完成", 1, 1);
+        progress("正在发布备份", 990, 1000);
+        if let Err(error) = publish_staging_directory(&staging_path, &final_path) {
+            preserve_staging = true;
+            return Err(error);
+        }
+        progress("备份发布完成", 1000, 1000);
 
         Ok(RepositoryBackupReport {
             backup_path: display_path(&final_path),
@@ -403,10 +444,17 @@ pub(crate) fn create_repository_backup(
             Ok(report)
         }
         Err(error) => {
-            progress("正在清理临时备份", 0, 1);
+            if preserve_staging {
+                staging.published = true;
+                return Err(format!(
+                    "{error}；备份暂存目录已保留：{}",
+                    display_path(&staging_path)
+                ));
+            }
+            progress("正在清理临时备份", 990, 1000);
             match staging.cleanup() {
                 Ok(()) => {
-                    progress("临时备份已清理", 1, 1);
+                    progress("临时备份已清理", 1000, 1000);
                     Err(format!("{error}；临时备份已清理"))
                 }
                 Err(cleanup_error) => Err(format!("{error}；{cleanup_error}")),
@@ -538,6 +586,49 @@ fn collect_repository_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+fn publish_staging_directory(staging: &Path, final_path: &Path) -> Result<(), String> {
+    publish_staging_directory_with(
+        staging,
+        final_path,
+        std::time::Duration::from_millis(250),
+        |source, destination| fs::rename(source, destination),
+    )
+}
+
+fn publish_staging_directory_with(
+    staging: &Path,
+    final_path: &Path,
+    retry_delay: std::time::Duration,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    const MAX_ATTEMPTS: u8 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match rename(staging, final_path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                log::warn!(
+                    "repository backup publish failed: staging={}, final={}, attempt={}, error={}",
+                    display_path(staging),
+                    display_path(final_path),
+                    attempt,
+                    error
+                );
+                let retryable = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32));
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    return Err(format!(
+                        "无法发布备份（staging={}, final={}）：{error}",
+                        display_path(staging),
+                        display_path(final_path)
+                    ));
+                }
+                std::thread::sleep(retry_delay);
+            }
+        }
+    }
+    unreachable!("publish attempts always return or succeed")
+}
+
 fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut entries = fs::read_dir(directory)
         .map_err(|error| format!("无法读取仓库目录：{error}"))?
@@ -555,8 +646,12 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
             ));
         }
         if metadata.is_dir() {
-            if path.file_name().and_then(|name| name.to_str()) == Some(".upgrade")
-                && path.parent() == Some(root)
+            let directory_name = path.file_name().and_then(|name| name.to_str());
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if (directory_name == Some(".upgrade") && path.parent() == Some(root))
+                || relative
+                    .components()
+                    .any(|component| component.as_os_str() == "temp")
             {
                 // 升级暂存与自检窗口不是仓库数据：备份不携带它，避免把旧根库或
                 // 未提交的作品库复制进灾备副本。
@@ -569,7 +664,15 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
                 .map_err(|_| "无法计算仓库目录项相对路径")?;
             // 锁库、锁日志与 owner 元数据是进程级运行时文件，不属于仓库数据；
             // 灾备副本不应携带它们（心跳也会让副本在复制期间不稳定）。
-            if !is_database_sidecar(relative) && !repository_lock::is_runtime_artifact(relative) {
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if !is_database_sidecar(relative)
+                && !repository_lock::is_runtime_artifact(relative)
+                && !file_name.starts_with(".tmp")
+                && !file_name.starts_with("authenticity-preview-")
+            {
                 files.push(path);
             }
         } else {
@@ -714,6 +817,7 @@ fn verify_backup_bundle(
     bundle: &Path,
     cancel: &CancelToken,
     mode: BackupVerificationMode,
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let manifest: RepositoryBackupManifest = serde_json::from_slice(
         &fs::read(bundle.join(MANIFEST_NAME))
@@ -741,7 +845,9 @@ fn verify_backup_bundle(
         return Err("备份文件集合与校验清单不匹配".into());
     }
     let mut total_bytes = 0_u64;
-    for entry in &manifest.files {
+    let total_files = manifest.files.len() as u64;
+    progress(0, total_files);
+    for (index, entry) in manifest.files.iter().enumerate() {
         ensure_not_cancelled(cancel)?;
         let path = storage::resolve_path(&repository, &entry.path)?;
         let bytes = path
@@ -762,6 +868,7 @@ fn verify_backup_bundle(
         total_bytes = total_bytes
             .checked_add(bytes)
             .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+        progress(index as u64 + 1, total_files);
     }
     if total_bytes != manifest.total_bytes {
         return Err("备份文件总大小与校验清单不匹配".into());
@@ -780,6 +887,7 @@ fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::{
+        fs,
         io::Write,
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -788,6 +896,85 @@ mod tests {
         app::contracts::RepositoryScrubProvider, backup::restore, backup::worker::run_backup,
         history, library,
     };
+
+    #[test]
+    fn repository_backup_inventory_excludes_temp_and_transient_files() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("artworks/a/temp")).unwrap();
+        fs::create_dir_all(temp.path().join("temp")).unwrap();
+        fs::write(temp.path().join("artworks/a/temp/work.clip"), b"temp").unwrap();
+        fs::write(temp.path().join("temp/staging"), b"temp").unwrap();
+        fs::write(temp.path().join("artworks/a/.tmp-publish"), b"temp").unwrap();
+        fs::write(
+            temp.path().join("artworks/a/authenticity-preview-a.jpg"),
+            b"temp",
+        )
+        .unwrap();
+        fs::write(temp.path().join("artworks/a/artwork.db"), b"kept").unwrap();
+
+        let files = collect_repository_files(temp.path()).unwrap();
+        let relative = files
+            .iter()
+            .map(|path| path.strip_prefix(temp.path()).unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(relative, [PathBuf::from("artworks/a/artwork.db")]);
+    }
+
+    #[test]
+    fn backup_phase_progress_is_scaled_and_bounded() {
+        assert_eq!(scale_progress(5, 10, 400, 900), 650);
+        assert_eq!(scale_progress(12, 10, 900, 990), 990);
+        assert_eq!(scale_progress(1, 0, 400, 900), 400);
+    }
+
+    #[test]
+    fn backup_publish_retries_transient_permission_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging = temp.path().join("staging");
+        let final_path = temp.path().join("published");
+        fs::create_dir(&staging).unwrap();
+        let mut attempts = 0;
+        publish_staging_directory_with(
+            &staging,
+            &final_path,
+            std::time::Duration::ZERO,
+            |source, destination| {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                } else {
+                    fs::rename(source, destination)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(final_path.is_dir());
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn exhausted_publish_retries_leave_staging_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging = temp.path().join("staging");
+        let final_path = temp.path().join("published");
+        fs::create_dir(&staging).unwrap();
+        let mut attempts = 0;
+        let error = publish_staging_directory_with(
+            &staging,
+            &final_path,
+            std::time::Duration::ZERO,
+            |_, _| {
+                attempts += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 5);
+        assert!(staging.is_dir());
+        assert!(error.contains("staging="));
+        assert!(error.contains("final="));
+    }
 
     use super::*;
 
@@ -850,6 +1037,7 @@ mod tests {
             Path::new(&report.backup_path),
             &CancelToken::standalone(),
             BackupVerificationMode::Full,
+            |_, _| {},
         )
         .unwrap();
 
@@ -869,6 +1057,63 @@ mod tests {
             .len(),
             2
         );
+    }
+
+    #[test]
+    fn v6_backup_scrubs_each_artwork_once_and_reports_monotonic_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let destination = directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        library::initialize(&root).unwrap();
+
+        for name in ["First", "Second"] {
+            let source = directory.path().join(format!("{name}.bin"));
+            File::create(&source)
+                .unwrap()
+                .write_all(&vec![name.as_bytes()[0]; 96 * 1024])
+                .unwrap();
+            let artwork =
+                library::create_artwork(&root, None, name, "Main", &source, false).unwrap();
+            run_backup(
+                &root,
+                &artwork.artwork_id,
+                &artwork.branch_id,
+                "Initial",
+                "manual",
+                &CancelToken::standalone(),
+                crate::backup::chunk_file::ChunkWriteOptions::V1,
+            )
+            .unwrap();
+        }
+
+        let progress = std::sync::Mutex::new(Vec::new());
+        let report = create_repository_backup(
+            &root,
+            &destination,
+            &CancelToken::standalone(),
+            &RepositoryScrubProvider,
+            BackupVerificationMode::Sample,
+            |label, current, total| {
+                progress
+                    .lock()
+                    .unwrap()
+                    .push((label.to_owned(), current, total))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(report.history_nodes, 2);
+        let progress = progress.lock().unwrap();
+        assert!(progress.iter().all(|(_, _, total)| *total == 1000));
+        assert!(progress.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        assert!(progress
+            .iter()
+            .any(|(label, _, _)| label.contains("个节点")));
+        assert!(progress
+            .iter()
+            .any(|(label, _, _)| label.contains("个文件")));
+        assert_eq!(progress.last().map(|(_, current, _)| *current), Some(1000));
     }
 
     #[test]
@@ -910,6 +1155,7 @@ mod tests {
             Path::new(&report.backup_path),
             &CancelToken::standalone(),
             BackupVerificationMode::Sample,
+            |_, _| {},
         )
         .unwrap();
     }
@@ -955,6 +1201,7 @@ mod tests {
             &bundle,
             &CancelToken::standalone(),
             BackupVerificationMode::Full,
+            |_, _| {},
         )
         .unwrap_err();
 
@@ -1034,6 +1281,7 @@ mod tests {
             &bundle,
             &CancelToken::standalone(),
             BackupVerificationMode::Sample,
+            |_, _| {},
         )
         .unwrap();
     }
@@ -1091,12 +1339,14 @@ mod tests {
             &bundle,
             &CancelToken::standalone(),
             BackupVerificationMode::Sample,
+            |_, _| {},
         )
         .unwrap();
         let error = verify_backup_bundle(
             &bundle,
             &CancelToken::standalone(),
             BackupVerificationMode::Full,
+            |_, _| {},
         )
         .unwrap_err();
         assert!(error.contains("校验失败"), "{error}");
@@ -1108,6 +1358,7 @@ mod tests {
             &bundle,
             &CancelToken::standalone(),
             BackupVerificationMode::Sample,
+            |_, _| {},
         )
         .unwrap_err();
         assert!(error.contains("校验失败"), "{error}");
@@ -1222,6 +1473,7 @@ mod tests {
             Path::new(&report.backup_path),
             &CancelToken::standalone(),
             BackupVerificationMode::Sample,
+            |_, _| {},
         )
         .unwrap();
         crate::library::validate_v7_repository(&restored).unwrap();

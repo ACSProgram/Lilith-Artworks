@@ -31,6 +31,7 @@ import { LibraryTreeView } from "./LibraryTreeView";
 import { NodeOverview, WorkspaceEmpty } from "./LibraryViews";
 import type { LibraryNode, LibrarySearchResult, MoveLibraryNodesRequest } from "./types";
 import { useLibraryController } from "./useLibraryController";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 interface LibraryModuleProps {
   repositoryReady: boolean;
@@ -88,14 +89,16 @@ interface PendingConfirm extends ConfirmView {
 }
 
 export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, onForegroundArtworkChange, renderArtworkWorkspace }: LibraryModuleProps) {
+  const repositoryWriteGuard = useWriteGuard({ action: "作品树写入" });
   const controller = useLibraryController({ repositoryReady, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices });
   const {
-    tree, loading, operationBusy, expandedIds, setExpandedIds, selectedIds, setSelectedIds,
+    tree, loading, operationBusy: libraryOperationBusy, expandedIds, setExpandedIds, selectedIds, setSelectedIds,
     anchorId, setAnchorId, activeId, setActiveId, query, setQuery, searchResults,
     setSearchResults, searching, trashEntries, cleanupFailures, retryCleanup, loadTrash,
     createGroup, createArtwork, renameNode, trashNodes, moveNodes, restoreTrash,
     permanentlyDeleteTrash, emptyTrash, acknowledgeBackupDisableNotices,
   } = controller;
+  const operationBusy = libraryOperationBusy || repositoryWriteGuard.disabled;
   const [newMenu, setNewMenu] = useState<MenuPosition | null>(null);
   const [context, setContext] = useState<ContextState | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);

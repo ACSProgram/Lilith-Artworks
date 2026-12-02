@@ -34,3 +34,7 @@ export function useRuntimeProgress(): RuntimeProgressContextValue {
   }
   return context;
 }
+
+export function useOptionalRuntimeProgress(): RuntimeProgressContextValue | null {
+  return useContext(RuntimeProgressContext);
+}

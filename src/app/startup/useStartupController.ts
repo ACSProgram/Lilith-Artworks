@@ -11,7 +11,7 @@ import { errorMessage } from "../../shared/errors";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import { preparePinBoardRuntimeChange } from "../../modules/pin-board/lifecycle";
 
-export type StartupPhase = "loading" | "state" | "upgrading" | "checking" | "ready";
+export type StartupPhase = "loading" | "state" | "upgrading" | "backingUp" | "checking" | "ready";
 
 export interface StartupProgress {
   label: string;
@@ -27,6 +27,7 @@ export interface StartupController {
   error: string | null;
   backupReport: RepositoryBackupReport | null;
   backupBusy: boolean;
+  backupCanCancel: boolean;
   ready: boolean;
   /** 探测到「可以进入主界面」的新仓库时递增，供 AppShell 重新读取仓库状态。 */
   repositoryRevision: number;
@@ -43,6 +44,7 @@ export interface StartupController {
   runSelfCheck: () => Promise<void>;
   clearStaleMaintenance: () => Promise<void>;
   backupRepository: (destinationParent: string) => Promise<void>;
+  cancelBackup: () => Promise<void>;
   quit: () => Promise<void>;
 }
 
@@ -61,6 +63,7 @@ export function useStartupController(): StartupController {
   const [error, setError] = useState<string | null>(null);
   const [backupReport, setBackupReport] = useState<RepositoryBackupReport | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [backupOperationId, setBackupOperationId] = useState<string | null>(null);
   const [repositoryRevision, setRepositoryRevision] = useState(0);
   const mounted = useRef(true);
 
@@ -99,6 +102,15 @@ export function useStartupController(): StartupController {
 
   // 升级进度来自统一事件通道；开始界面不轮询主界面的运行状态 Provider。
   useRuntimeSubscription((event) => {
+    if (phase === "backingUp" && event.domain === "maintenance") {
+      if (event.type === "operationStarted" && event.operationId) {
+        setBackupOperationId(event.operationId);
+      }
+      if (event.type === "operationProgress") {
+        setProgress({ label: event.phase ?? "正在备份仓库", current: event.current ?? 0, total: event.total ?? 0 });
+      }
+      if (event.type === "operationFinished") setProgress(null);
+    }
     if (event.domain !== "repository") return;
     if (event.type === "operationProgress") {
       setProgress({
@@ -109,7 +121,25 @@ export function useStartupController(): StartupController {
     } else if (event.type === "operationFinished") {
       setProgress(null);
     }
-  }, { enabled: phase === "upgrading" });
+  }, { enabled: phase === "upgrading" || phase === "backingUp" });
+
+  useEffect(() => {
+    if (phase !== "backingUp") return undefined;
+    let disposed = false;
+    const poll = async () => {
+      try {
+        const runtime = await appApi.getBackupRuntimeStatus();
+        const task = runtime.tasks?.find((item) => item.kind === "repositoryBackup" && item.repositoryMaintenance);
+        if (!disposed && task) {
+          setBackupOperationId((current) => current ?? task.operationId);
+          setProgress({ label: task.progressLabel ?? "正在准备备份", current: task.progressCurrent, total: task.progressTotal });
+        }
+      } catch { /* Operation result remains authoritative. */ }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 500);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [phase]);
 
   const chooseRepository = useCallback(async () => {
     const selected = await open({ directory: true, multiple: false, title: "选择作品仓库文件夹" });
@@ -274,7 +304,11 @@ export function useStartupController(): StartupController {
   const backupRepository = useCallback(async (destinationParent: string) => {
     const path = startup?.path ?? "";
     if (!path) return;
+    setPhase("backingUp");
+    setBackupOperationId(null);
     setBackupBusy(true);
+    setProgress({ label: "正在准备备份", current: 0, total: 0 });
+    setBackupReport(null);
     setError(null);
     try {
       const report = await appApi.createStartupBackup(path, destinationParent);
@@ -282,9 +316,23 @@ export function useStartupController(): StartupController {
     } catch (cause) {
       if (mounted.current) setError(errorMessage(cause));
     } finally {
-      if (mounted.current) setBackupBusy(false);
+      if (mounted.current) {
+        setBackupBusy(false);
+        setBackupOperationId(null);
+        setProgress(null);
+        setPhase("state");
+      }
     }
   }, [startup?.path]);
+
+  const cancelBackup = useCallback(async () => {
+    if (!backupOperationId) return;
+    try {
+      await appApi.cancelBackupOperation(backupOperationId);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }, [backupOperationId]);
 
   const quit = useCallback(async () => {
     try {
@@ -325,6 +373,7 @@ export function useStartupController(): StartupController {
     error,
     backupReport,
     backupBusy,
+    backupCanCancel: backupBusy && backupOperationId !== null,
     ready,
     repositoryRevision,
     hasPendingDecision,
@@ -337,6 +386,7 @@ export function useStartupController(): StartupController {
     runSelfCheck,
     clearStaleMaintenance,
     backupRepository,
+    cancelBackup,
     quit,
   };
 }

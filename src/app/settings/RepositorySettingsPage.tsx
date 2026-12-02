@@ -3,6 +3,7 @@ import { SettingsOperationProgress } from "../SettingsOperationProgress";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import type { AppSettings, RepositoryStatus } from "../types";
 import type { SettingsUpdate } from "./shared";
+import { useWriteGuard } from "../../shared/repositoryWriteState";
 
 interface RepositorySettingsPageProps {
   draft: AppSettings;
@@ -27,6 +28,7 @@ export function RepositorySettingsPage({
   visibleSettingsRuntime,
   cancelPending,
 }: RepositorySettingsPageProps) {
+  const writeGuard = useWriteGuard({ action: "仓库扫描" });
   return <>
     <div className="settings-section">
       <div className="settings-section-title"><FolderOpen aria-hidden="true" size={17} /><h3>仓库与数据安全</h3></div>
@@ -42,7 +44,7 @@ export function RepositorySettingsPage({
         <div className="settings-preference-row">
           <span className="settings-row-icon"><ShieldCheck aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy"><strong>仓库完整性</strong><small>检查历史链、受控文件摘要、画板 DDS 与 C2PA 声明</small></span>
-          <button className="secondary-button" type="button" onClick={() => void scrubRepository()} disabled={settingsBusy || !repository.ready}>
+          <button className="secondary-button" type="button" onClick={() => void scrubRepository()} disabled={settingsBusy || !repository.ready || writeGuard.disabled} title={writeGuard.title}>
             <ShieldCheck aria-hidden="true" size={15} />开始检查
           </button>
         </div>

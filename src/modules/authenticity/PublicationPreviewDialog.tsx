@@ -13,13 +13,15 @@ interface PublicationPreviewDialogProps {
   preview: PublicationPreview;
   busy: boolean;
   cancelling: boolean;
+  publishBlocked?: boolean;
+  publishBlockedReason?: string;
   onRequestTile: (source: OutputPreviewTileSource, request: TileRequest) => Promise<PreviewImage>;
   onBack: () => void;
   onCancel: () => void;
   onPublish: () => void;
 }
 
-export function PublicationPreviewDialog({ preview, busy, cancelling, onRequestTile, onBack, onCancel, onPublish }: PublicationPreviewDialogProps) {
+export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlocked = false, publishBlockedReason, onRequestTile, onBack, onCancel, onPublish }: PublicationPreviewDialogProps) {
   const view = usePreviewViewport(preview);
   const { tile, desiredTileKey } = usePreviewTiles({
     preview,
@@ -82,7 +84,7 @@ export function PublicationPreviewDialog({ preview, busy, cancelling, onRequestT
           <span style={{ left: `${view.navigationRect.left}%`, top: `${view.navigationRect.top}%`, width: `${view.navigationRect.width}%`, height: `${view.navigationRect.height}%` }} />
         </div>}
       </div>
-      <footer><span>{busy ? (cancelling ? "正在安全取消；已开始的原子发布收尾不会中断。" : "正在写入 C2PA；时间戳服务最长等待 30 秒。") : view.showOriginal ? "当前显示原始成品，用于快速对比；放大后叠加源分辨率局部。" : "缩略图使用正式发布的背景合成、TrustMark 与 JPEG 编码参数；放大后叠加源分辨率局部。"}</span><div><button className="secondary-button" type="button" disabled={busy} onClick={onBack}>返回调整</button><button className={busy ? "secondary-button" : "primary-button"} type="button" disabled={cancelling} onClick={busy ? onCancel : onPublish}>{busy ? (cancelling ? <LoaderCircle className="spin" size={16} /> : <X size={16} />) : <ImageDown size={16} />}{busy ? (cancelling ? "正在取消" : "取消签名") : "签名并发布"}</button></div></footer>
+      <footer><span>{busy ? (cancelling ? "正在安全取消；已开始的原子发布收尾不会中断。" : "正在写入 C2PA；时间戳服务最长等待 30 秒。") : view.showOriginal ? "当前显示原始成品，用于快速对比；放大后叠加源分辨率局部。" : "缩略图使用正式发布的背景合成、TrustMark 与 JPEG 编码参数；放大后叠加源分辨率局部。"}</span><div><button className="secondary-button" type="button" disabled={busy} onClick={onBack}>返回调整</button><button className={busy ? "secondary-button" : "primary-button"} type="button" disabled={cancelling || (!busy && publishBlocked)} title={!busy && publishBlocked ? publishBlockedReason : undefined} onClick={busy ? onCancel : onPublish}>{busy ? (cancelling ? <LoaderCircle className="spin" size={16} /> : <X size={16} />) : <ImageDown size={16} />}{busy ? (cancelling ? "正在取消" : "取消签名") : "签名并发布"}</button></div></footer>
     </section>
   </div>;
 }
