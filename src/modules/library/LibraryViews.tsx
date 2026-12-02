@@ -1,4 +1,4 @@
-import { FileImage, FolderPlus, GitBranch } from "lucide-react";
+import { FileImage, FolderInput, FolderPlus, GitBranch } from "lucide-react";
 import type { ReactNode } from "react";
 import type { LibraryNode } from "./types";
 
@@ -42,7 +42,27 @@ export function NodeOverview({ node, selectedCount }: { node: LibraryNode; selec
           <dl className="overview-facts">
             <div><dt>分支数量</dt><dd>{node.artwork?.branchCount ?? 0}</dd></div>
             <div><dt>主分支</dt><dd>{node.artwork?.primaryBranch?.title ?? "未创建"}</dd></div>
+            <div><dt>位置</dt><dd>{node.artwork?.location === "external" ? "外置" : "库内"}</dd></div>
           </dl>
+          {node.artwork?.location === "external" && (
+            <section className="source-file-band">
+              <FolderInput aria-hidden="true" size={18} />
+              <div>
+                <span>作品文件夹</span>
+                <strong>{node.artwork.storageRoot ?? "-"}</strong>
+              </div>
+            </section>
+          )}
+          {node.artwork?.location === "external" && (
+            <p className="editor-hint">
+              作品文件夹内的作品库、snapshots、deltas、temp、artifacts 与 boards 由应用管理，请不要放入其它文件。
+            </p>
+          )}
+          {node.artwork?.availability === "offline" && (
+            <p className="migration-failed-notice">
+              作品文件夹当前不可用（可能盘未连接或已移动）；作品数据仍在原位，重新连接后再打开。
+            </p>
+          )}
           <section className="source-file-band">
             <GitBranch aria-hidden="true" size={18} />
             <div><span>工作文件</span><strong>{node.artwork?.primaryBranch?.sourcePath ?? "-"}</strong></div>

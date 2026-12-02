@@ -65,7 +65,7 @@
 
 工作区挂载：历史/发布/识别三个窗格以 `artworkId` 为 key 整块重置，**素材板窗格不带 key**，因此跨作品保留渲染器与设备；仓库切换/关闭时工作区整体卸载，画板状态随之丢弃，卸载路径执行 renderer 的保存/结算。
 
-持久化只属于 Rust：SQLite（仓库 schema v5 起为多态条目表，v6 起含笔迹）保存画板、公共条目、按 kind 的载荷子表与 step 历史；位图实体存为 BC7 DDS `artworks/<artwork-id>/boards/<board-id>/<item-id>.dds`，文字与笔迹载荷只存数据库。不迁移 Lilith Client 的旧 `index.json` 画板库。
+持久化只属于 Rust：SQLite（仓库 schema v5 起为多态条目表，v6 起含笔迹）保存画板、公共条目、按 kind 的载荷子表与 step 历史；位图实体存为 BC7 DDS `artworks/<artwork-id>/boards/<board-id>/<item-id>.dds`（逻辑路径不变；画板目录按作品根解析，外置作品的 DDS 落在它自己的作品文件夹里，正常路径的边界检查也以作品根为准），文字与笔迹载荷只存数据库。不迁移 Lilith Client 的旧 `index.json` 画板库。
 
 ## 并发与锁
 

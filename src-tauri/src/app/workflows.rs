@@ -85,14 +85,38 @@ pub(crate) async fn create_library_artwork(
 }
 
 #[tauri::command]
+pub(crate) async fn import_library_artwork(
+    parent_id: Option<String>,
+    directory: String,
+    coordinator: State<'_, OperationCoordinator>,
+    window: WebviewWindow,
+) -> Result<library::LibraryTree, String> {
+    let directory = Path::new(directory.trim()).to_path_buf();
+    // 目录由用户在系统对话框中选择；再按 fs scope 确认一次，避免命令被直接调用时
+    // 读取任意路径。
+    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "导入的作品文件夹")
+        .map_err(|error| error.to_string())?;
+    let coordinator = coordinator.inner().clone();
+    let directory = directory.to_string_lossy().into_owned();
+    coordinator
+        .spawn(OperationDomain::Library, move |context| {
+            usecases::library::import_artwork(context, parent_id, directory)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
 pub(crate) async fn permanently_delete_library_trash(
     ids: Vec<String>,
+    clean_data_artwork_ids: Option<Vec<String>>,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<crate::cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
+    let clean_data_artwork_ids = clean_data_artwork_ids.unwrap_or_default();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
-            usecases::library::permanently_delete_trash(context, ids)
+            usecases::library::permanently_delete_trash(context, ids, clean_data_artwork_ids)
         })
         .await
         .map_err(String::from)
@@ -100,12 +124,27 @@ pub(crate) async fn permanently_delete_library_trash(
 
 #[tauri::command]
 pub(crate) async fn empty_library_trash(
+    clean_data_artwork_ids: Option<Vec<String>>,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<crate::cleanup::CleanupReport, String> {
     let coordinator = coordinator.inner().clone();
+    let clean_data_artwork_ids = clean_data_artwork_ids.unwrap_or_default();
+    coordinator
+        .spawn(OperationDomain::Library, move |context| {
+            usecases::library::empty_trash(context, clean_data_artwork_ids)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn list_library_trash_external_artworks(
+    coordinator: State<'_, OperationCoordinator>,
+) -> Result<Vec<library::TrashExternalArtwork>, String> {
+    let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, |context| {
-            usecases::library::empty_trash(context)
+            usecases::library::list_trash_external_artworks(context)
         })
         .await
         .map_err(String::from)

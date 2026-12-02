@@ -25,6 +25,7 @@ const appApi = vi.hoisted(() => ({
   setForegroundArtwork: vi.fn(async () => undefined),
   getRepositoryStorageOverview: vi.fn(),
   scanRepositoryStorageDisk: vi.fn(),
+  scanExternalArtworkStorage: vi.fn(),
   openSettingsDirectory: vi.fn(),
   openLogDirectory: vi.fn(),
   openLegalDirectory: vi.fn(),
@@ -138,6 +139,58 @@ describe("App space page", () => {
     expect(await screen.findByText("画板图片（DDS）")).toBeTruthy();
     expect(await screen.findByText(/SQLite \/ WAL：1.00 KiB/)).toBeTruthy();
     expect(screen.getAllByText("2.50 KiB").length).toBeGreaterThan(0);
+  });
+
+  it("lists external artworks apart from the repository disk scope and scans their usage on demand", async () => {
+    readyRepository();
+    const overview = storageOverviewFixture();
+    const internal = overview.artworks[0];
+    const external = {
+      ...internal,
+      artworkId: "external-artwork",
+      title: "External artwork",
+      groupPath: [],
+      location: "external" as const,
+      storageRoot: "E:\\Art\\External",
+      reachable: false,
+      recordedBytes: 1024,
+    };
+    appApi.getRepositoryStorageOverview.mockResolvedValue({
+      ...overview,
+      artworks: [internal, external],
+      // 两栏各自自洽：库内合计不变，库外单独一项。
+      externalRecordedBytes: external.recordedBytes,
+      externalCategories: [{ kind: "snapshot", bytes: 1024, fileCount: 1 }],
+    });
+    appApi.scanExternalArtworkStorage.mockResolvedValue([
+      {
+        artworkId: "external-artwork",
+        title: "External artwork",
+        storageRoot: "E:\\Art\\External",
+        reachable: true,
+        managedBytes: 4096,
+        managedFiles: 2,
+        otherEntries: 1,
+      },
+    ]);
+
+    await openSpacePage();
+
+    expect(await screen.findByText("外置作品")).toBeTruthy();
+    expect(await screen.findByText("E:\\Art\\External")).toBeTruthy();
+    expect(screen.getByText(/1 个作品 · 记录占用 1.00 KiB/)).toBeTruthy();
+    // 库外一栏的分类与合计来自同一份后端聚合。
+    expect(screen.getByText(/历史快照：1\.00 KiB/)).toBeTruthy();
+    // 外置作品只在库外一栏出现，不重复进库内明细；库内合计也不含它。
+    expect(screen.getAllByText(/External artwork/)).toHaveLength(1);
+    expect(screen.getByText("库内记录")).toBeTruthy();
+    expect(screen.getByText("不可达")).toBeTruthy();
+    expect(appApi.scanExternalArtworkStorage).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /统计外置占用/ }));
+
+    await waitFor(() => expect(appApi.scanExternalArtworkStorage).toHaveBeenCalledOnce());
+    expect(await screen.findByText(/受管 4.00 KiB · 另有 1 个非作品条目/)).toBeTruthy();
   });
 
   it("disables the disk scan and names the running task while another long task runs", async () => {

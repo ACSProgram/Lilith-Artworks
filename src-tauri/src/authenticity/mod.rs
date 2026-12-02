@@ -46,5 +46,5 @@ pub(crate) use rendition::preview_session_id;
 pub(crate) use repository::{
     get_publication, record_branch, record_source_path, remove_record, search_records,
 };
-pub(crate) use scrub::scrub_controlled_files;
+pub(crate) use scrub::{scrub_controlled_files, scrub_controlled_files_in_repository};
 pub(crate) use state::AuthenticityState;

@@ -112,8 +112,13 @@ pub(crate) fn export_images(
             continue;
         };
         // 记录被改坏、文件缺失都只跳过这一条：导出是逐条的，不该被一条坏记录打断。
-        let canonical =
-            canonical_item_dds(root, &context.directory, *item_id, &file_path, "DDS 图片");
+        let canonical = canonical_item_dds(
+            &context.artwork_root,
+            &context.directory,
+            *item_id,
+            &file_path,
+            "DDS 图片",
+        );
         let source = match canonical {
             Ok(path) if path.is_file() => path,
             _ => {
@@ -154,7 +159,13 @@ pub(crate) fn read_image_png(
         return Err("该条目没有位图，请在画板内渲染后复制".into());
     }
     let file_path = file_path.ok_or("位图条目缺少文件记录")?;
-    let source = canonical_item_dds(root, &context.directory, item_id, &file_path, "DDS 图片")?;
+    let source = canonical_item_dds(
+        &context.artwork_root,
+        &context.directory,
+        item_id,
+        &file_path,
+        "DDS 图片",
+    )?;
     let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "DDS 图片")?;
     let (width, height) = dds::dds_dimensions(&bytes)?;
     if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
@@ -188,7 +199,13 @@ pub(crate) fn read_texture(
         return Err("该条目没有 DDS，由前端按需绘制".into());
     }
     let file_path = file_path.ok_or("位图条目缺少文件记录")?;
-    let canonical = canonical_item_dds(root, &context.directory, item_id, &file_path, "DDS 图片")?;
+    let canonical = canonical_item_dds(
+        &context.artwork_root,
+        &context.directory,
+        item_id,
+        &file_path,
+        "DDS 图片",
+    )?;
     let max_dimension = max_dimension.clamp(dds::MIN_TEXTURE_DIMENSION, dds::MAX_TEXTURE_DIMENSION);
     let key = dds::TextureCacheKey::new(root, artwork_id, board_id, item_id, max_dimension);
     if let Some(cached) = dds::texture_cache_get(&key) {

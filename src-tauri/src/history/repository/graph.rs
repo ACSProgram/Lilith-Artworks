@@ -458,7 +458,8 @@ pub(crate) fn plan_checkpoint_release(
     // 文件不在就按「需要重建」处理。
     let delta_path = delta_path.trim().to_owned();
     let present = !delta_path.is_empty()
-        && storage::resolve_path(handle.repository_root(), &delta_path)
+        && handle
+            .resolve(&delta_path)
             .map(|path| path.is_file())
             .unwrap_or(false);
     Ok(Some(CheckpointReleasePlan {

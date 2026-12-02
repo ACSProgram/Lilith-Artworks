@@ -30,7 +30,7 @@ pub(crate) fn node_format(
         else {
             return Ok(None);
         };
-        let path = storage::resolve_path(session.root(), &relative).map_err(CommandError::from)?;
+        let path = handle.resolve(&relative).map_err(CommandError::from)?;
         Ok(backup::chunk_file::stored_format_label(&path)
             .ok()
             .map(str::to_string))

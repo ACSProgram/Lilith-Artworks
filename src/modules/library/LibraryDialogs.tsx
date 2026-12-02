@@ -1,10 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { FileImage, FolderPlus, LoaderCircle, RotateCcw, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import type { ConfirmView } from "../../shared/ConfirmDialog";
 import type { CleanupFailure } from "../../shared/fileCleanup";
-import type { LibraryNode, LibraryTrashEntry } from "./types";
+import { formatBytes } from "../../shared/format";
+import type { LibraryNode, LibraryTrashEntry, TrashExternalArtwork } from "./types";
 
 export type EditorMode = "group" | "artwork" | "rename";
 
@@ -77,25 +78,72 @@ export function NodeEditor({ state, busy, onClose, onSubmit }: {
   );
 }
 
-export function TrashDialog({ entries, busy, cleanupFailures, onClose, onRestore, onDelete, onEmpty, onRetryCleanup }: {
+export function TrashDialog({ entries, externalArtworks, busy, cleanupFailures, onClose, onRestore, onDelete, onEmpty, onRetryCleanup }: {
   entries: LibraryTrashEntry[];
+  externalArtworks: TrashExternalArtwork[];
   busy: boolean;
   cleanupFailures: CleanupFailure[];
   onClose: () => void;
   onRestore: (entry: LibraryTrashEntry) => Promise<void>;
-  onDelete: (entry: LibraryTrashEntry) => Promise<void>;
-  onEmpty: () => Promise<void>;
+  onDelete: (entry: LibraryTrashEntry, cleanDataArtworkIds: string[]) => Promise<void>;
+  onEmpty: (cleanDataArtworkIds: string[]) => Promise<void>;
   onRetryCleanup: () => Promise<void>;
 }) {
   const [pending, setPending] = useState<TrashConfirmTarget | null>(null);
-  const confirmView = pending ? trashConfirmView(pending) : null;
-  const runPending = async () => {
-    const target = pending;
-    setPending(null);
-    if (!target) return;
-    if (target.kind === "empty") await onEmpty();
-    else await onDelete(target.entry);
+  const [cleanSelection, setCleanSelection] = useState<Set<string>>(new Set());
+  const [slideReady, setSlideReady] = useState(false);
+  // 确认后弹窗要等父组件的 busy 回传才会禁用按钮；这段时间里的第二次点击
+  // 不能再提交一遍删除。
+  const runningRef = useRef(false);
+
+  const begin = (target: TrashConfirmTarget) => {
+    runningRef.current = false;
+    setPending(target);
+    setCleanSelection(new Set());
+    setSlideReady(false);
   };
+  const cancel = () => {
+    setPending(null);
+    setSlideReady(false);
+  };
+  const toggleClean = (artworkId: string) => {
+    setCleanSelection((current) => {
+      const next = new Set(current);
+      if (next.has(artworkId)) next.delete(artworkId);
+      else next.add(artworkId);
+      return next;
+    });
+  };
+  const cleanIds = [...cleanSelection];
+
+  const runPending = async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    const target = pending;
+    const ids = cleanIds;
+    cancel();
+    if (!target) return;
+    if (target.kind === "empty") await onEmpty(ids);
+    else await onDelete(target.entry, ids);
+  };
+
+  /**
+   * 第一层确认：列出项目与可勾选的外置作品。勾了任何一项才进第二层滑动确认——
+   * 只有这种情况会真的删掉作品库与历史载荷；没勾时文件夹原样保留，一次点击即可。
+   */
+  const advance = () => {
+    if (cleanSelection.size === 0) void runPending();
+    else setSlideReady(true);
+  };
+
+  const checkedBytes = externalArtworks
+    .filter((artwork) => cleanSelection.has(artwork.artworkId))
+    .reduce((sum, artwork) => sum + (artwork.managedBytes ?? 0), 0);
+  const confirmView = pending
+    ? slideReady
+      ? trashCleanupConfirmView(pending, cleanSelection.size, checkedBytes)
+      : trashConfirmView(pending, externalArtworksFor(pending, externalArtworks), cleanSelection, toggleClean, busy)
+    : null;
   return (<>
     <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}>
       <section className="trash-dialog" role="dialog" aria-modal="true" aria-labelledby="trash-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -113,50 +161,120 @@ export function TrashDialog({ entries, busy, cleanupFailures, onClose, onRestore
                 <span>{new Date(entry.deletedMs).toLocaleString()} · {entry.artworkCount} 个 Artwork{entry.originalParentTitle ? ` · 原位置：${entry.originalParentTitle}` : " · 原位置：根目录"}</span>
               </div>
               <button className="icon-button" type="button" title="恢复" disabled={busy} onClick={() => void onRestore(entry)}><RotateCcw aria-hidden="true" size={16} /></button>
-              <button className="icon-button danger-icon" type="button" title="永久删除" disabled={busy} onClick={() => setPending({ kind: "entry", entry })}><Trash2 aria-hidden="true" size={16} /></button>
+              <button className="icon-button danger-icon" type="button" title="永久删除" disabled={busy} onClick={() => begin({ kind: "entry", entry })}><Trash2 aria-hidden="true" size={16} /></button>
             </article>
           ))}
         </div>
         {cleanupFailures.length > 0 && <div className="cleanup-failure-banner" role="status"><span><strong>{cleanupFailures.length} 个文件尚未清理</strong><small>{cleanupFailures[0].path}</small></span><button className="secondary-button" type="button" disabled={busy} onClick={() => void onRetryCleanup()}><RotateCcw aria-hidden="true" size={15} />重试清理</button></div>}
         <footer>
-          <span>永久删除不会进入其他回收站。</span>
-          <button className="danger-button" type="button" disabled={busy || !entries.length} onClick={() => setPending({ kind: "empty", count: entries.length })}><Trash2 aria-hidden="true" size={16} />清空回收站</button>
+          <span>永久删除不会进入其他回收站；外置作品的文件夹默认保留。</span>
+          <button className="danger-button" type="button" disabled={busy || !entries.length} onClick={() => begin({ kind: "empty" })}><Trash2 aria-hidden="true" size={16} />清空回收站</button>
         </footer>
       </section>
     </div>
     {confirmView && (
-      <ConfirmDialog view={confirmView} busy={busy} onCancel={() => setPending(null)} onConfirm={() => void runPending()} />
+      <ConfirmDialog view={confirmView} busy={busy} onCancel={cancel} onConfirm={() => void (slideReady ? runPending() : advance())} />
     )}
   </>);
 }
 
 type TrashConfirmTarget =
-  | { kind: "empty"; count: number }
+  | { kind: "empty" }
   | { kind: "entry"; entry: LibraryTrashEntry };
 
-function trashConfirmView(target: TrashConfirmTarget): ConfirmView {
-  if (target.kind === "empty") {
-    return {
-      icon: <Trash2 size={20} />,
-      eyebrow: "不可撤销",
-      title: "清空回收站",
-      subject: `回收站中的 ${target.count} 个项目`,
-      description: "这些分组、Artwork、分支历史与 Chunk 文件将被永久删除，无法恢复。",
-      detail: "如果还需要其中的作品，请先取消并按需恢复项目。",
-      action: `拖动到底永久删除 ${target.count} 个项目`,
-      danger: true,
-      emphasis: true,
-      slideToConfirm: true,
-    };
-  }
+/** 当前确认框里可勾选的外置作品：整次清空看全部，单个条目只看它自己包含的。 */
+function externalArtworksFor(
+  target: TrashConfirmTarget,
+  artworks: TrashExternalArtwork[],
+): TrashExternalArtwork[] {
+  if (target.kind === "empty") return artworks;
+  return artworks.filter((artwork) => artwork.trashRootId === target.entry.id);
+}
+
+function subjectFor(target: TrashConfirmTarget): string {
+  if (target.kind === "empty") return "回收站中的全部项目";
+  return `“${target.entry.title}”及其中 ${target.entry.artworkCount} 个 Artwork`;
+}
+
+function trashConfirmView(
+  target: TrashConfirmTarget,
+  artworks: TrashExternalArtwork[],
+  selection: Set<string>,
+  onToggle: (artworkId: string) => void,
+  busy: boolean,
+): ConfirmView {
   return {
     icon: <Trash2 size={20} />,
     eyebrow: "不可撤销",
-    title: "永久删除",
-    subject: target.entry.title,
-    description: `将永久删除该项目及其中 ${target.entry.artworkCount} 个 Artwork 的全部历史与 Chunk 文件。`,
-    detail: "此操作不进入其他回收站，也无法通过恢复历史节点找回。",
-    action: "确认永久删除",
+    title: target.kind === "empty" ? "清空回收站" : "永久删除",
+    subject: subjectFor(target),
+    description: artworks.length
+      ? "库内作品会连同文件夹、历史与 Chunk 文件一起删除；外置作品默认只从作品库移除，"
+        + "文件夹与作品库原样保留，之后可以重新导入。"
+      : "库内作品会连同文件夹、历史与 Chunk 文件一起删除，无法恢复。",
+    detail: artworks.length
+      ? "勾选下面列出的作品才会清理它的受管数据（作品库、快照、成品、画板等）。"
+        + "你自己放在文件夹里的其它文件不会被删除；文件夹因此变空才会被移除。"
+      : "此操作不进入其他回收站，也无法通过恢复历史节点找回。",
+    action: target.kind === "empty" ? "确认清空回收站" : "确认永久删除",
     danger: true,
+    emphasis: true,
+    content: artifactsChecklist(artworks, selection, onToggle, busy),
   };
+}
+
+function trashCleanupConfirmView(
+  target: TrashConfirmTarget,
+  checkedCount: number,
+  checkedBytes: number,
+): ConfirmView {
+  const size = formatBytes(checkedBytes);
+  return {
+    icon: <Trash2 size={20} />,
+    eyebrow: "不可撤销",
+    title: target.kind === "empty" ? "清空并清理数据" : "永久删除并清理数据",
+    subject: `${checkedCount} 个外置作品的受管数据（约 ${size}）`,
+    description: target.kind === "empty"
+      ? `清空回收站，并清理这 ${checkedCount} 个作品的受管数据（约 ${size}）。`
+      : `永久删除${subjectFor(target)}，并清理这 ${checkedCount} 个作品的受管数据（约 ${size}）。`,
+    detail: "你自己的文件不会被删除；文件夹因此变空才会被移除。删除失败的条目会留在待清理队列里可重试。",
+    action: `拖动到底确认清理 ${checkedCount} 个作品`,
+    danger: true,
+    emphasis: true,
+    slideToConfirm: true,
+  };
+}
+
+function artifactsChecklist(
+  artworks: TrashExternalArtwork[],
+  selection: Set<string>,
+  onToggle: (artworkId: string) => void,
+  busy: boolean,
+): ReactNode {
+  if (artworks.length === 0) return null;
+  return (
+    <div className="trash-cleanup-list">
+      <p>外置作品（勾选后清理受管数据）</p>
+      {artworks.map((artwork) => (
+        <label
+          key={artwork.artworkId}
+          className={`trash-cleanup-row${artwork.reachable ? "" : " is-offline"}`}
+        >
+          <input
+            type="checkbox"
+            checked={selection.has(artwork.artworkId)}
+            disabled={busy || !artwork.reachable}
+            onChange={() => onToggle(artwork.artworkId)}
+          />
+          <span className="trash-cleanup-copy">
+            <strong>{artwork.title}</strong>
+            <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
+          </span>
+          <span className="trash-cleanup-size">
+            {artwork.reachable ? formatBytes(artwork.managedBytes ?? 0) : "盘未连接"}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
 }

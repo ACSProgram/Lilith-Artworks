@@ -158,9 +158,9 @@ pub(crate) fn set_snapshot(
     Ok(cleanup_ids)
 }
 
-/// 作品目录：路径口径由 `storage` 统一持有（作品库同目录）。
+/// 作品根：库内作品是 `artworks/<id>/`，外置作品是根库记录的绝对路径。
 pub(crate) fn artwork_directory(handle: &ArtworkHandle) -> PathBuf {
-    storage::artwork_directory(handle.repository_root(), handle.artwork_id())
+    handle.root().to_path_buf()
 }
 
 pub(crate) fn ensure_directories(handle: &ArtworkHandle) -> Result<(), String> {

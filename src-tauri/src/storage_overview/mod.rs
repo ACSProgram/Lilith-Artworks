@@ -156,6 +156,13 @@ pub(crate) struct StorageArtwork {
     pub(crate) title: String,
     pub(crate) group_path: Vec<String>,
     pub(crate) trashed: bool,
+    /// 位置是持久事实：库内作品在仓库目录里，外置作品在另一块盘上。空间页按它分栏。
+    pub(crate) location: ArtworkLocation,
+    /// 外置作品的根路径；库内作品为 `None`。
+    pub(crate) storage_root: Option<String>,
+    /// 外置作品的文件夹现在能不能读到。库内作品恒为真（不可用时另行列入
+    /// `unavailable_artworks`）。磁盘口径不遍历外置作品，可达性代替它。
+    pub(crate) reachable: bool,
     pub(crate) snapshot_bytes: u64,
     pub(crate) delta_bytes: u64,
     pub(crate) final_artifact_bytes: u64,
@@ -165,6 +172,13 @@ pub(crate) struct StorageArtwork {
     pub(crate) branch_count: u64,
     pub(crate) branches: Vec<StorageBranch>,
     pub(crate) boards: Vec<StorageBoard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ArtworkLocation {
+    Internal,
+    External,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,8 +193,12 @@ pub(crate) struct StorageUnassigned {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RepositoryStorageOverview {
     pub(crate) calculated_at_ms: i64,
-    pub(crate) database_recorded_bytes: u64,
+    /// 库内作品的记录口径合计。库外作品的记录在 `external_recorded_bytes`，
+    /// 两栏各自合计与分类自洽，页面不把两者加在一起显示。
+    pub(crate) internal_recorded_bytes: u64,
+    pub(crate) external_recorded_bytes: u64,
     pub(crate) categories: Vec<StorageCategory>,
+    pub(crate) external_categories: Vec<StorageCategory>,
     pub(crate) compression: StorageCompression,
     pub(crate) artworks: Vec<StorageArtwork>,
     pub(crate) unassigned: Vec<StorageUnassigned>,
@@ -234,6 +252,27 @@ pub(crate) struct RepositoryStorageDiskScan {
     pub(crate) artwork_bytes: Vec<StorageArtworkDiskBytes>,
     pub(crate) dds_by_board: Vec<StorageBoardDiskBytes>,
     pub(crate) missing_files: Vec<StorageMissingFile>,
+    /// 外置作品不纳入磁盘口径：它们的载荷不在仓库目录里，逐盘遍历等于一次全盘
+    /// 体检。真实占用用 [`scan_external_artworks`] 按需统计。
+    pub(crate) external_artworks: Vec<String>,
+    /// 作品库不可读而跳过的作品：既不算进合计，也不算成缺失文件。
+    pub(crate) unavailable_artworks: Vec<String>,
+}
+
+/// 外置作品的按需占用：受管条目的实际字节与文件数，加上“另有几个非作品条目”。
+///
+/// 只在用户点「统计外置作品占用」时计算，只统计当前连着的盘；离线作品只回报
+/// 不可达，不报错误。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalArtworkStorage {
+    pub(crate) artwork_id: String,
+    pub(crate) title: String,
+    pub(crate) storage_root: String,
+    pub(crate) reachable: bool,
+    pub(crate) managed_bytes: Option<u64>,
+    pub(crate) managed_files: Option<u64>,
+    pub(crate) other_entries: Option<u64>,
 }
 
 pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
@@ -325,6 +364,8 @@ struct ArtworkAgg {
     title: String,
     group_path: Vec<String>,
     trashed: bool,
+    location: ArtworkLocation,
+    storage_root: Option<String>,
     snapshot_bytes: u64,
     delta_bytes: u64,
     final_artifact_bytes: u64,
@@ -343,6 +384,8 @@ fn overview_from_connection(connection: &Connection) -> Result<RepositoryStorage
 #[derive(Default)]
 struct OverviewInputs {
     library_nodes: HashMap<String, LibraryNode>,
+    /// 作品的持久位置：`None` 表示库内。v6 单库没有这一列，整份为空。
+    artwork_roots: HashMap<String, Option<String>>,
     branches: Vec<BranchInfo>,
     history_nodes: Vec<HistoryInfo>,
     edges: Vec<EdgeInfo>,
@@ -362,6 +405,7 @@ fn load_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
         certifications: load_certifications(connection)?,
         boards: load_boards(connection)?,
         board_images: load_board_images(connection)?,
+        ..OverviewInputs::default()
     })
 }
 
@@ -376,16 +420,20 @@ fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String
         certifications: load_certifications(connection)?,
         boards: load_boards(connection)?,
         board_images: load_board_images(connection)?,
+        ..OverviewInputs::default()
     })
 }
 
-/// v7 记录口径：作品树与分组来自根库，领域数据逐作品从作品库读取并在内存合并。
+/// v7 记录口径：作品树、位置与分组来自根库，领域数据逐作品从作品库读取并在内存合并。
 /// 单个作品库损坏只跳过该作品，列入 `unavailable_artworks`，不让整页失败。
 fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
+    let root_connection = storage::open_repository(root)?;
     let mut inputs = OverviewInputs {
-        library_nodes: load_library_nodes(&storage::open_repository(root)?)?,
+        library_nodes: load_library_nodes(&root_connection)?,
+        artwork_roots: load_artwork_roots(&root_connection)?,
         ..OverviewInputs::default()
     };
+    drop(root_connection);
     let mut unavailable_artworks = Vec::new();
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
@@ -418,12 +466,80 @@ fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
     }
     let mut overview = overview_from_inputs(inputs)?;
     overview.unavailable_artworks = unavailable_artworks;
+    // 外置作品的可达性是运行期事实：只对它们做一次 stat，库内作品的位置由仓库目录
+    // 决定，不需要额外探测。
+    for artwork in &mut overview.artworks {
+        if artwork.location == ArtworkLocation::External {
+            artwork.reachable = storage::artwork_root_present(root, &artwork.artwork_id);
+        }
+    }
     Ok(overview)
+}
+
+fn load_artwork_roots(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {
+    note_query();
+    let mut statement = connection
+        .prepare("SELECT id, storage_root FROM artworks")
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(storage::database_error)?;
+    rows.collect::<Result<HashMap<_, _>, _>>()
+        .map_err(storage::database_error)
+}
+
+/// 外置作品的按需占用统计。逐作品遍历受管条目，跳过不可达的盘。
+pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkStorage>, String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(Vec::new());
+    }
+    let connection = storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT a.id, n.title, a.storage_root
+               FROM artworks a
+               JOIN library_nodes n ON n.id = a.id
+              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
+              ORDER BY n.title, a.id",
+        )
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    drop(statement);
+    drop(connection);
+
+    Ok(rows
+        .into_iter()
+        .map(|(artwork_id, title, storage_root)| {
+            let usage = storage::managed_usage(Path::new(&storage_root));
+            ExternalArtworkStorage {
+                artwork_id,
+                title,
+                storage_root,
+                reachable: usage.is_some(),
+                managed_bytes: usage.map(|usage| usage.bytes),
+                managed_files: usage.map(|usage| usage.files),
+                other_entries: usage.map(|usage| usage.other_entries),
+            }
+        })
+        .collect())
 }
 
 fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverview, String> {
     let OverviewInputs {
         library_nodes,
+        artwork_roots,
         branches,
         history_nodes,
         edges,
@@ -437,6 +553,7 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
     let mut artworks: HashMap<String, ArtworkAgg> = HashMap::new();
     for (id, node) in &library_nodes {
         if node.kind == "artwork" {
+            let storage_root = artwork_roots.get(id).cloned().flatten();
             artworks.insert(
                 id.clone(),
                 ArtworkAgg {
@@ -444,6 +561,12 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
                     title: node.title.clone(),
                     group_path: group_path(id, &library_nodes),
                     trashed: node.trashed,
+                    location: if storage_root.is_some() {
+                        ArtworkLocation::External
+                    } else {
+                        ArtworkLocation::Internal
+                    },
+                    storage_root,
                     snapshot_bytes: 0,
                     delta_bytes: 0,
                     final_artifact_bytes: 0,
@@ -485,6 +608,11 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
     let mut delta_logical_bytes = 0_u64;
     let mut delta_stored_bytes = 0_u64;
     let mut delta_count = 0_u64;
+    // 库外作品的分类累计：从总量里扣出来即库内合计，两栏因此各自自洽。
+    let mut external_snapshot_bytes = 0_u64;
+    let mut external_snapshot_count = 0_u64;
+    let mut external_delta_bytes = 0_u64;
+    let mut external_delta_count = 0_u64;
     let mut unassigned: HashMap<StorageKind, (u64, u64)> = HashMap::new();
 
     for node in &history_nodes {
@@ -503,6 +631,11 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
         artwork.node_count = artwork.node_count.saturating_add(1);
         if has_snapshot {
             artwork.snapshot_bytes = artwork.snapshot_bytes.saturating_add(node.chunk_file_size);
+            if artwork.location == ArtworkLocation::External {
+                external_snapshot_bytes =
+                    external_snapshot_bytes.saturating_add(node.chunk_file_size);
+                external_snapshot_count = external_snapshot_count.saturating_add(1);
+            }
         }
         let Some(branch) = artwork.branches.get_mut(&node.branch_id) else {
             continue;
@@ -540,6 +673,10 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
             continue;
         };
         artwork.delta_bytes = artwork.delta_bytes.saturating_add(edge.delta_size);
+        if artwork.location == ArtworkLocation::External {
+            external_delta_bytes = external_delta_bytes.saturating_add(edge.delta_size);
+            external_delta_count = external_delta_count.saturating_add(1);
+        }
         if let Some(branch) = artwork.branches.get_mut(&child.branch_id) {
             branch.delta_bytes = branch.delta_bytes.saturating_add(edge.delta_size);
         }
@@ -548,6 +685,8 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
     // 成品与认证记录：先按规范化路径去重（同一输出可能有多条记录），再按分支归属。
     let mut final_artifact_bytes = 0_u64;
     let mut final_artifact_count = 0_u64;
+    let mut external_final_artifact_bytes = 0_u64;
+    let mut external_final_artifact_count = 0_u64;
     let mut seen_artifact_paths = HashSet::new();
     for artifact in &artifacts {
         if !seen_artifact_paths.insert(normalize_path_key(&artifact.source_path)) {
@@ -570,6 +709,11 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
         artwork.final_artifact_bytes = artwork
             .final_artifact_bytes
             .saturating_add(artifact.byte_size);
+        if artwork.location == ArtworkLocation::External {
+            external_final_artifact_bytes =
+                external_final_artifact_bytes.saturating_add(artifact.byte_size);
+            external_final_artifact_count = external_final_artifact_count.saturating_add(1);
+        }
         let Some(branch) = artwork.branches.get_mut(&artifact.branch_id) else {
             continue;
         };
@@ -586,6 +730,8 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
 
     let mut certification_bytes = 0_u64;
     let mut certification_count = 0_u64;
+    let mut external_certification_bytes = 0_u64;
+    let mut external_certification_count = 0_u64;
     let mut seen_output_paths = HashSet::new();
     for record in &certifications {
         if !seen_output_paths.insert(normalize_path_key(&record.output_path)) {
@@ -607,6 +753,11 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
         artwork.certification_bytes = artwork
             .certification_bytes
             .saturating_add(record.output_bytes);
+        if artwork.location == ArtworkLocation::External {
+            external_certification_bytes =
+                external_certification_bytes.saturating_add(record.output_bytes);
+            external_certification_count = external_certification_count.saturating_add(1);
+        }
         let Some(branch) = artwork.branches.get_mut(&record.branch_id) else {
             continue;
         };
@@ -696,6 +847,10 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
             title: artwork.title,
             group_path: artwork.group_path,
             trashed: artwork.trashed,
+            location: artwork.location,
+            storage_root: artwork.storage_root,
+            // 库内作品的位置由仓库目录决定；外置作品的可达性在 split 聚合后补 stat。
+            reachable: true,
             snapshot_bytes: artwork.snapshot_bytes,
             delta_bytes: artwork.delta_bytes,
             final_artifact_bytes: artwork.final_artifact_bytes,
@@ -715,31 +870,58 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
             .then_with(|| left.artwork_id.cmp(&right.artwork_id))
     });
 
-    let categories = vec![
+    // 两栏各自自洽：库外累计是从总量里扣出来的，因此两类合计与作品明细相加一致。
+    let external_categories = vec![
         StorageCategory {
             kind: StorageKind::Snapshot,
-            bytes: snapshot_stored_bytes,
-            file_count: snapshot_count,
+            bytes: external_snapshot_bytes,
+            file_count: external_snapshot_count,
         },
         StorageCategory {
             kind: StorageKind::Delta,
-            bytes: delta_stored_bytes,
-            file_count: delta_count,
+            bytes: external_delta_bytes,
+            file_count: external_delta_count,
         },
         StorageCategory {
             kind: StorageKind::FinalArtifact,
-            bytes: final_artifact_bytes,
-            file_count: final_artifact_count,
+            bytes: external_final_artifact_bytes,
+            file_count: external_final_artifact_count,
         },
         StorageCategory {
             kind: StorageKind::Certification,
-            bytes: certification_bytes,
-            file_count: certification_count,
+            bytes: external_certification_bytes,
+            file_count: external_certification_count,
         },
     ];
-    let database_recorded_bytes = categories
-        .iter()
-        .fold(0_u64, |sum, category| sum.saturating_add(category.bytes));
+    let categories = vec![
+        StorageCategory {
+            kind: StorageKind::Snapshot,
+            bytes: snapshot_stored_bytes.saturating_sub(external_snapshot_bytes),
+            file_count: snapshot_count.saturating_sub(external_snapshot_count),
+        },
+        StorageCategory {
+            kind: StorageKind::Delta,
+            bytes: delta_stored_bytes.saturating_sub(external_delta_bytes),
+            file_count: delta_count.saturating_sub(external_delta_count),
+        },
+        StorageCategory {
+            kind: StorageKind::FinalArtifact,
+            bytes: final_artifact_bytes.saturating_sub(external_final_artifact_bytes),
+            file_count: final_artifact_count.saturating_sub(external_final_artifact_count),
+        },
+        StorageCategory {
+            kind: StorageKind::Certification,
+            bytes: certification_bytes.saturating_sub(external_certification_bytes),
+            file_count: certification_count.saturating_sub(external_certification_count),
+        },
+    ];
+    let sum_categories = |entries: &[StorageCategory]| {
+        entries
+            .iter()
+            .fold(0_u64, |sum, category| sum.saturating_add(category.bytes))
+    };
+    let internal_recorded_bytes = sum_categories(&categories);
+    let external_recorded_bytes = sum_categories(&external_categories);
 
     let mut unassigned = unassigned
         .into_iter()
@@ -749,8 +931,10 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
 
     Ok(RepositoryStorageOverview {
         calculated_at_ms: storage::now_ms()?,
-        database_recorded_bytes,
+        internal_recorded_bytes,
+        external_recorded_bytes,
         categories,
+        external_categories,
         compression: StorageCompression {
             snapshot: StorageRatio {
                 logical_bytes: snapshot_logical_bytes,

@@ -65,6 +65,16 @@ pub(crate) fn list_trash(context: &CommandContext) -> Result<Vec<LibraryTrashEnt
     })
 }
 
+/// 回收站里可勾选“清理数据”的外置作品。只做 `stat` 与受管目录的元数据统计，
+/// 不打开作品库。
+pub(crate) fn list_trash_external_artworks(
+    context: &CommandContext,
+) -> Result<Vec<library::TrashExternalArtwork>, CommandError> {
+    context.run_read("list_trash_external_artworks", |session| {
+        library::list_trash_external_artworks(session.root()).map_err(CommandError::from)
+    })
+}
+
 pub(crate) fn create_group(
     context: &CommandContext,
     parent_id: Option<String>,
@@ -94,6 +104,24 @@ pub(crate) fn create_artwork(
     })?;
     context.backup_state().wake_scheduler();
     Ok(tree)
+}
+
+/// 导入一个作品文件夹：空目录就地新建，已有作品库按认领处理。
+pub(crate) fn import_artwork(
+    context: &CommandContext,
+    parent_id: Option<String>,
+    directory: String,
+) -> Result<LibraryTree, CommandError> {
+    let quick_default = context.app_state().automatic_backup_quick_default();
+    context.run_write(|session| {
+        library::import_artwork_and_list(
+            session.root(),
+            parent_id.as_deref(),
+            Path::new(&directory),
+            quick_default,
+        )
+        .map_err(CommandError::from)
+    })
 }
 
 /// 无头入口需要新建标识而不是完整作品树；与 GUI 共用同一领域实现。
@@ -155,13 +183,19 @@ pub(crate) fn move_nodes(
     })
 }
 
+/// 永久删除回收站项目：元数据先删，文件侧按位置分流。
+///
+/// `clean_data_artwork_ids` 是用户在确认框里勾选的外置作品；库内作品不看这个集合，
+/// 它的文件夹在仓库里，始终随元数据一起清理。
 pub(crate) fn permanently_delete_trash(
     context: &CommandContext,
     ids: Vec<String>,
+    clean_data_artwork_ids: Vec<String>,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     let report = context.run_write(|session| {
         let cleanup_ids =
-            library::permanently_delete_trash(session.root(), &ids).map_err(CommandError::from)?;
+            library::permanently_delete_trash(session.root(), &ids, &clean_data_artwork_ids)
+                .map_err(CommandError::from)?;
         cleanup::run_cancellable(session.root(), &cleanup_ids, context.cancel())
             .map_err(CommandError::from)
     })?;
@@ -172,9 +206,11 @@ pub(crate) fn permanently_delete_trash(
 
 pub(crate) fn empty_trash(
     context: &CommandContext,
+    clean_data_artwork_ids: Vec<String>,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     let report = context.run_write(|session| {
-        let cleanup_ids = library::empty_trash(session.root()).map_err(CommandError::from)?;
+        let cleanup_ids = library::empty_trash(session.root(), &clean_data_artwork_ids)
+            .map_err(CommandError::from)?;
         cleanup::run_cancellable(session.root(), &cleanup_ids, context.cancel())
             .map_err(CommandError::from)
     })?;

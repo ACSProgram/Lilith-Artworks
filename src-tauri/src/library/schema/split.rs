@@ -124,6 +124,9 @@ pub(crate) fn validate_v7_root(root: &Path) -> Result<(), String> {
     if repository_version(&connection)? != V7_SCHEMA_VERSION {
         return Err(format!("拆库后的根库不是 v{V7_SCHEMA_VERSION}，检查失败"));
     }
+    // 作品根的语义校验：绝对路径、不在仓库内、不是盘根、互不等价也不互相嵌套。
+    // v7 冻结不加唯一索引，改坏的仓库由这里在打开时挡住。
+    storage::validate_storage_roots(&connection, root)?;
     Ok(())
 }
 
@@ -139,7 +142,9 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
     }
     drop(connection);
 
-    for artwork_id in crate::library::artwork_ids(root)? {
+    // 只校验仓库目录内的作品：外置作品的作品库在别的盘上，是否可用由那块盘决定。
+    // 整仓备份的副本里也不含它们，不能因为盘没插就让「仓库损坏 / 备份失败」。
+    for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
         let artwork = handle.open()?;
         validate_database(&artwork, &format!("作品 {artwork_id} 的作品库"))?;

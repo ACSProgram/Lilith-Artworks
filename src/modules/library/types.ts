@@ -6,12 +6,23 @@ export interface PrimaryBranch {
   sourcePath: string;
 }
 
+export type ArtworkLocation = "internal" | "external";
+
+/**
+ * 树加载不打开作品库，只做存在性检查（作品根与作品库），因此这里只有三档；
+ * 身份不符与库损坏在打开作品时判定，不在这份摘要里猜测。
+ */
+export type ArtworkAvailability = "ready" | "offline" | "notMigrated";
+
 export interface ArtworkSummary {
   description: string;
   branchCount: number;
   backupDisableNoticeCount: number;
   primaryBranch: PrimaryBranch | null;
   migrationFailedReason: string | null;
+  location: ArtworkLocation;
+  storageRoot: string | null;
+  availability: ArtworkAvailability;
 }
 
 export interface LibraryNode {
@@ -48,6 +59,24 @@ export interface LibraryTrashEntry {
   descendantCount: number;
   artworkCount: number;
   originalParentTitle: string | null;
+}
+
+/**
+ * 回收站里可勾选“清理数据”的外置作品。
+ *
+ * 库内作品的文件夹在仓库里，删元数据就一起删；外置作品的文件夹在用户的另一块盘
+ * 上，默认只移出库。`reachable` 为假时禁止勾选——删不掉，允许勾只会得到一次失败。
+ */
+export interface TrashExternalArtwork {
+  artworkId: string;
+  title: string;
+  /** 所属回收站根：决定这条出现在哪个条目的确认框里。 */
+  trashRootId: string;
+  storageRoot: string;
+  reachable: boolean;
+  managedBytes: number | null;
+  managedFiles: number | null;
+  otherEntries: number | null;
 }
 
 export interface CreateArtworkRequest {

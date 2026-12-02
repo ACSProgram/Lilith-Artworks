@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dragSlideToEnd } from "../../shared/slideToConfirmTesting";
 import { TrashDialog } from "./LibraryDialogs";
-import type { LibraryTrashEntry } from "./types";
+import type { LibraryTrashEntry, TrashExternalArtwork } from "./types";
 
 const entry: LibraryTrashEntry = {
   id: "entry-1",
@@ -14,6 +14,28 @@ const entry: LibraryTrashEntry = {
   originalParentTitle: null,
 };
 
+const external: TrashExternalArtwork = {
+  artworkId: "external-1",
+  title: "外置作品",
+  trashRootId: "entry-1",
+  storageRoot: "E:\\Art\\外置作品",
+  reachable: true,
+  managedBytes: 2_048,
+  managedFiles: 3,
+  otherEntries: 1,
+};
+
+const offline: TrashExternalArtwork = {
+  ...external,
+  artworkId: "external-2",
+  title: "离线作品",
+  storageRoot: "F:\\Art\\离线作品",
+  reachable: false,
+  managedBytes: null,
+  managedFiles: null,
+  otherEntries: null,
+};
+
 function renderDialog(overrides: Partial<Parameters<typeof TrashDialog>[0]> = {}) {
   const callbacks = {
     onClose: vi.fn(),
@@ -22,14 +44,23 @@ function renderDialog(overrides: Partial<Parameters<typeof TrashDialog>[0]> = {}
     onEmpty: vi.fn().mockResolvedValue(undefined),
     onRetryCleanup: vi.fn().mockResolvedValue(undefined),
   };
-  render(<TrashDialog entries={[entry]} busy={false} cleanupFailures={[]} {...callbacks} {...overrides} />);
+  render(
+    <TrashDialog
+      entries={[entry]}
+      externalArtworks={[]}
+      busy={false}
+      cleanupFailures={[]}
+      {...callbacks}
+      {...overrides}
+    />,
+  );
   return callbacks;
 }
 
 describe("TrashDialog", () => {
   afterEach(cleanup);
 
-  it("empties the trash only after the confirmation slider is dragged to the end", async () => {
+  it("empties the trash with one click when no external data is checked", () => {
     const { onEmpty } = renderDialog();
 
     fireEvent.click(screen.getByRole("button", { name: "清空回收站" }));
@@ -38,31 +69,74 @@ describe("TrashDialog", () => {
     expect(screen.getByRole("alertdialog")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "清空回收站" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    expect(onEmpty).not.toHaveBeenCalled();
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-
-    // 清空回收站不可撤销：确认按钮换成滑动控件，点不开，必须拖到底。
-    fireEvent.click(screen.getByRole("button", { name: "清空回收站" }));
-    const slider = screen.getByRole("slider", { name: "拖动到底永久删除 1 个项目" });
-    fireEvent.click(slider);
-    expect(onEmpty).not.toHaveBeenCalled();
-
-    dragSlideToEnd("拖动到底永久删除 1 个项目");
+    // 勾选数为 0 时不进第二次确认：不为“什么都不删”再滑一次。
+    fireEvent.click(screen.getByRole("button", { name: "确认清空回收站" }));
     expect(onEmpty).toHaveBeenCalledTimes(1);
+    expect(onEmpty).toHaveBeenCalledWith([]);
   });
 
-  it("requires a second confirmation before permanently deleting one entry", async () => {
+  it("requires the slider only when an external artwork is checked for cleanup", () => {
+    const { onEmpty } = renderDialog({ externalArtworks: [external] });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空回收站" }));
+    const checkbox = screen.getByRole("checkbox", { name: /外置作品/ }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: "确认清空回收站" }));
+
+    // 第二层是滑动确认：点不开，必须拖到底；文案要写清清理范围与用户文件不受影响。
+    expect(
+      screen.getByText(/清空回收站，并清理这 1 个作品的受管数据（约 2\.00 KiB）/),
+    ).toBeTruthy();
+    expect(screen.getByText(/你自己的文件不会被删除/)).toBeTruthy();
+    const slider = screen.getByRole("slider", { name: "拖动到底确认清理 1 个作品" });
+    fireEvent.click(slider);
+    expect(onEmpty).not.toHaveBeenCalled();
+    dragSlideToEnd("拖动到底确认清理 1 个作品");
+    expect(onEmpty).toHaveBeenCalledWith([external.artworkId]);
+  });
+
+  it("disables an offline external artwork in the cleanup checklist", () => {
+    renderDialog({ externalArtworks: [offline] });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空回收站" }));
+
+    const checkbox = screen.getByRole("checkbox", { name: /离线作品/ }) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    expect(screen.getByText("盘未连接")).toBeTruthy();
+  });
+
+  it("requires a second confirmation before permanently deleting one entry", () => {
     const { onDelete } = renderDialog();
 
     fireEvent.click(screen.getByTitle("永久删除"));
 
     expect(onDelete).not.toHaveBeenCalled();
-    expect(screen.getByText("此操作不进入其他回收站，也无法通过恢复历史节点找回。")).toBeTruthy();
+    expect(
+      screen.getByText(/库内作品会连同文件夹、历史与 Chunk 文件一起删除/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("此操作不进入其他回收站，也无法通过恢复历史节点找回。"),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "确认永久删除" }));
 
-    expect(onDelete).toHaveBeenCalledWith(entry);
+    expect(onDelete).toHaveBeenCalledWith(entry, []);
+  });
+
+  it("keeps the entry's own external artworks apart from other entries", () => {
+    const otherEntry: LibraryTrashEntry = { ...entry, id: "entry-2", title: "另一个项目" };
+    renderDialog({
+      entries: [entry, otherEntry],
+      externalArtworks: [external, { ...external, artworkId: "external-3", trashRootId: "entry-2", title: "别处作品" }],
+    });
+
+    const deleteButtons = screen.getAllByTitle("永久删除");
+    fireEvent.click(deleteButtons[0]);
+
+    expect(screen.getByRole("checkbox", { name: /外置作品/ })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /别处作品/ })).toBeNull();
   });
 
   it("does not open a confirmation while another operation is running", () => {

@@ -206,5 +206,11 @@ fn source_dds_path(
         .optional()
         .map_err(storage::database_error)?;
     let file_path = file_path.ok_or("源图片不是位图条目")?;
-    canonical_item_dds(root, &context.directory, item_id, &file_path, "源 DDS 图片")
+    canonical_item_dds(
+        &context.artwork_root,
+        &context.directory,
+        item_id,
+        &file_path,
+        "源 DDS 图片",
+    )
 }

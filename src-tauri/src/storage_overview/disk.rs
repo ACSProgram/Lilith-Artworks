@@ -26,14 +26,19 @@ pub(crate) fn scan_disk(
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<RepositoryStorageDiskScan, String> {
+    let mut external_artworks = Vec::new();
+    let mut unavailable_artworks = Vec::new();
     let plan = if storage::is_split_repository(root)? {
-        split_disk_plan(root)?
+        split_disk_plan(root, &mut external_artworks, &mut unavailable_artworks)?
     } else {
         let connection = storage::open_repository(root)?;
         disk_plan(&connection)?
     };
     // 目录遍历是长任务：先关掉数据库连接，扫描期间不再占用 SQLite 句柄。
-    scan_files(root, &plan, &cancelled, &progress)
+    let mut scan = scan_files(root, &plan, &cancelled, &progress)?;
+    scan.external_artworks = external_artworks;
+    scan.unavailable_artworks = unavailable_artworks;
+    Ok(scan)
 }
 
 struct BoardReference {
@@ -85,17 +90,34 @@ fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
 
 /// v7 磁盘计划：逐作品读取作品库声明的受管理文件；单个作品库不可用时跳过它，
 /// 不把它的文件误报成孤儿（由记录口径的 `unavailableArtworks` 说明）。
-fn split_disk_plan(root: &Path) -> Result<DiskPlan, String> {
+///
+/// 外置作品整块跳过：它们的载荷不在仓库目录里，磁盘口径遍历不到，记进来只会让
+/// 全部受管文件变成“记录了但磁盘上没找到”。真实占用走
+/// [`super::scan_external_artworks`] 的按需统计。
+fn split_disk_plan(
+    root: &Path,
+    external_artworks: &mut Vec<String>,
+    unavailable_artworks: &mut Vec<String>,
+) -> Result<DiskPlan, String> {
     let mut plan = DiskPlan::default();
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
-            Err(_) => continue,
+            Err(_) => {
+                // 根库里出现无法解析的 id（空串）与作品库不可读同类：跳过并计入。
+                unavailable_artworks.push(artwork_id);
+                continue;
+            }
         };
+        if handle.is_external() {
+            external_artworks.push(artwork_id);
+            continue;
+        }
         let connection = match handle.open_data() {
             Ok(connection) => connection,
             Err(error) => {
                 log::warn!("作品 {artwork_id} 的作品库不可用，跳过磁盘计划：{error}");
+                unavailable_artworks.push(artwork_id);
                 continue;
             }
         };
@@ -335,6 +357,8 @@ fn scan_files(
         artwork_bytes,
         dds_by_board,
         missing_files,
+        external_artworks: Vec::new(),
+        unavailable_artworks: Vec::new(),
     })
 }
 

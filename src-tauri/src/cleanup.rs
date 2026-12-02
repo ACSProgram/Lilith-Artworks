@@ -17,13 +17,14 @@ use crate::{
 const REPOSITORY_FILE: &str = "repository_file";
 const REPOSITORY_DIRECTORY: &str = "repository_directory";
 const EXTERNAL_FILE: &str = "external_file";
-/// 库外目录（外置作品整个作品目录的删除）。
+/// 库外目录（外置作品整个作品目录的清理）。
 ///
 /// 取值已在 v7 根队列的 CHECK 里预留：`repository_directory` 会被按仓库根解析到
 /// 错误位置，`external_file` 又是「用户导出物」的语义，两者都表达不了库外目录。
-/// 清理执行随外置作品（批 10）接线；在此之前没有写入方，自动重放只认仓库内的
-/// 两种类型，`remove_entry` 对这个取值明确拒绝，不会按仓库相对路径去解析它。
-const EXTERNAL_DIRECTORY: &str = "external_directory";
+/// 语义是「按受管范围清理这个作品目录，空则移除目录」——不是「删掉整个目录」。
+/// 执行只删受管条目，作品根下用户自己的文件原样保留。它是库外取值，因此**不参与
+/// 自动重放**，只有用户勾选后凭显式 id 才执行。
+pub(crate) const EXTERNAL_DIRECTORY: &str = "external_directory";
 
 /// 每批清理的条目数。256–1000 是计划允许的区间；512 在「每批一次事务」与
 /// 「单个文件删除失败的可重试粒度」之间取中，也远低于 SQLite 的绑定参数上限
@@ -144,6 +145,23 @@ pub(crate) fn enqueue_external_file(
         Some(expected_sha256),
         reason,
     )
+}
+
+/// 登记一次「清理这个外置作品的受管数据」的授权。
+///
+/// 入参是作品根的绝对路径。条目只表达意图，不代表整个目录会被删掉：执行时只删
+/// 受管条目，目录本身按“空了才移除”处理。它属于库外取值，因此**不参与自动重放**，
+/// 必须由用户勾选后凭显式 id 执行。
+pub(crate) fn enqueue_external_directory(
+    transaction: &Transaction<'_>,
+    path: &str,
+    reason: &str,
+) -> Result<String, String> {
+    let trimmed = path.trim();
+    if !Path::new(trimmed).is_absolute() {
+        return Err("库外作品目录必须是绝对路径".into());
+    }
+    enqueue(transaction, EXTERNAL_DIRECTORY, trimmed, None, reason)
 }
 
 /// 在事务内为一批「已释放引用的仓库文件」登记提交后删除意图。
@@ -348,6 +366,8 @@ fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
         .map_err(storage::database_error)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(storage::database_error)?;
+    // 作品行随永久删除一起消失，排队条目在列表时无法再回查作品标题；界面对
+    // `external_directory` 条目改用文件夹名作显示名，不在这里做注定查不到的查询。
     for entry in &mut entries {
         entry.artwork_title = owners_by_output.get(&entry.path).cloned();
     }
@@ -426,10 +446,10 @@ fn load_artwork_titles(connection: &Connection) -> Result<HashMap<String, String
 /// 执行待清理队列。
 ///
 /// `requested_ids` 为空表示「重放仓库内条目」：仓库文件与仓库目录会被处理，
-/// **外部文件条目一律跳过**。外部条目保存的是仓库之外的绝对路径，删除它等于一条
-/// 任意路径删除；因此它只在用户于设置页逐条确认后，以**显式 id** 才会执行。
-/// 启动时的自动重放与设置页的「全部重试」都走空 id 这条路径，所以被投毒的仓库
-/// 无法借启动流程删除任意文件。
+/// **外部文件与库外目录条目一律跳过**。这两类保存的是仓库之外的绝对路径，执行它
+/// 等于一条任意路径删除；因此它们只在用户于设置页或回收站里显式确认后，以
+/// **显式 id** 才会执行。启动时的自动重放与设置页的「全部重试」都走空 id 这条路
+/// 径，所以被投毒的仓库无法借启动流程删除任意文件。
 ///
 /// 引用复查使用连接内 `TEMP` 引用表与 anti-join：引用清单由领域 provider 提供，
 /// 本模块不再认识画板路径布局；结果按 [`CLEANUP_BATCH_SIZE`] 分批提交，每批可取消
@@ -474,6 +494,7 @@ fn run_internal(
     let cancelled = run_scope(
         &mut connection,
         root,
+        None,
         entries,
         cancel,
         false,
@@ -517,9 +538,13 @@ fn run_split(
     let mut root_connection = storage::open_repository(root)?;
     let root_entries = load_pending_entries(&root_connection, &requested, explicit)?;
     if !root_entries.is_empty() {
+        // 根队列的目录条目是用户的显式授权：`repository_directory` 按仓库根删掉
+        // 库内作品的整个目录，`external_directory` 按绝对作品根只删受管条目。
+        // 两者都不参与自动重放，能走到这里都带着显式 id。
         cancelled = run_scope(
             &mut root_connection,
             root,
+            None,
             root_entries,
             cancel,
             true,
@@ -552,6 +577,7 @@ fn run_split(
             cancelled = run_scope(
                 &mut connection,
                 root,
+                Some(&artwork_id),
                 entries,
                 cancel,
                 false,
@@ -585,6 +611,7 @@ fn run_split(
 fn run_scope(
     connection: &mut Connection,
     root: &Path,
+    artwork_scope: Option<&str>,
     entries: Vec<PendingCleanup>,
     cancel: &CancelToken,
     skip_references: bool,
@@ -621,7 +648,7 @@ fn run_scope(
             };
             let result = match reference {
                 Some(owner) => Err(format!("文件仍被 {owner} 引用，已保留")),
-                None => remove_entry(root, entry),
+                None => remove_entry(root, artwork_scope, entry),
             };
             outcomes.push((entry.id.clone(), entry.path.clone(), result));
         }
@@ -942,33 +969,25 @@ pub(crate) fn sweep_artwork_temp(root: &Path) -> TempSweepReport {
 fn sweep_artwork_temp_at(root: &Path, now_ms: i64) -> TempSweepReport {
     let mut sweep = TempSweepReport::default();
     let cutoff_ms = now_ms.saturating_sub(SCAN_GRACE_MS);
-    let artworks = root.join("artworks");
-    let entries = match fs::read_dir(&artworks) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return sweep,
+    let artworks = match storage::artwork_root_entries(root) {
+        Ok(artworks) => artworks,
         Err(error) => {
-            log::warn!(
-                "无法读取作品目录 {}，跳过作品临时目录清扫：{error}",
-                display_path(&artworks)
-            );
+            log::warn!("无法解析作品根，跳过作品临时目录清扫：{error}");
             return sweep;
         }
     };
-    for entry in entries.flatten() {
-        // `file_type` 不跟随符号链接：指向作品目录的链接不会被当作作品遍历。
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
+    for (artwork_id, artwork_root) in artworks {
+        // 离线作品（盘未连接）跳过本次清扫，不报失败。
+        if !artwork_root.is_dir() {
             continue;
         }
-        let temp_directory = entry.path().join("temp");
+        let temp_directory = artwork_root.join("temp");
         let children = match fs::read_dir(&temp_directory) {
             Ok(children) => children,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 log::warn!(
-                    "无法读取作品临时目录 {}，跳过清扫：{error}",
+                    "无法读取作品 {artwork_id} 的临时目录 {}，跳过清扫：{error}",
                     display_path(&temp_directory)
                 );
                 continue;
@@ -1105,7 +1124,10 @@ pub(crate) fn scan_unreferenced(
             progress(index as u64 + 1, total);
             continue;
         }
-        let relative = storage::relative_path(root, &file.path)?;
+        let relative = match file.logical_path {
+            Some(logical) => logical,
+            None => storage::relative_path(root, &file.path)?,
+        };
         if !referenced.contains_key(&relative) {
             candidates.push(ScanCandidate {
                 path: relative.clone(),
@@ -1185,7 +1207,7 @@ fn cleanup_unreferenced_split(
         .into_iter()
         .collect::<HashSet<_>>();
     for path in paths {
-        let absolute = safe_repository_path(root, path)?;
+        let absolute = resolve_cleanup_file(root, path)?;
         if !absolute.is_file() {
             continue;
         }
@@ -1205,7 +1227,7 @@ fn cleanup_unreferenced_split(
         let mut connection = storage::open_repository(root)?;
         let transaction = connection.transaction().map_err(storage::database_error)?;
         for path in &root_paths {
-            let absolute = safe_repository_path(root, path)?;
+            let absolute = resolve_cleanup_file(root, path)?;
             let expected = sha256_file(&absolute)?;
             cleanup_ids.push(enqueue_repository_file_with_hash(
                 &transaction,
@@ -1224,7 +1246,7 @@ fn cleanup_unreferenced_split(
             .forget_deleted(&transaction, &paths)
             .map_err(|error| format!("无法清除作品 {artwork_id} 已删除文件的记录：{error}"))?;
         for path in &paths {
-            let absolute = safe_repository_path(root, path)?;
+            let absolute = resolve_cleanup_file(root, path)?;
             let expected = sha256_file(&absolute)?;
             cleanup_ids.push(enqueue_repository_file_with_hash(
                 &transaction,
@@ -1288,6 +1310,7 @@ fn collect_split_scan_inputs(
     let mut redundant = HashMap::new();
     let mut files = Vec::new();
     let inventories = reference_inventories();
+    let mut skipped = 0_usize;
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
@@ -1296,7 +1319,10 @@ fn collect_split_scan_inputs(
         let connection = match handle.open_data() {
             Ok(connection) => connection,
             Err(error) => {
+                // 离线（盘未连接）与损坏都按“跳过”处理：一次扫描不该因为拔了一块盘
+                // 整次失败，也不该把这些作品的文件报成孤儿。
                 log::warn!("作品 {artwork_id} 的作品库不可用，跳过垃圾扫描：{error}");
+                skipped += 1;
                 continue;
             }
         };
@@ -1310,7 +1336,19 @@ fn collect_split_scan_inputs(
                 .collect_redundant(&connection)
                 .map_err(|error| format!("无法读取作品 {artwork_id} 的遗留文件清单：{error}"))?,
         );
-        inventories.scan_candidates(&storage::artwork_directory(root, &artwork_id), &mut files)?;
+        // 候选统一报逻辑路径：引用反查、清理队列与界面都按逻辑路径工作，物理位置
+        // 只在真正读写那一刻映射。库内作品得到的结果与过去逐字节一致。
+        let start = files.len();
+        inventories.scan_candidates(handle.root(), &mut files)?;
+        for file in &mut files[start..] {
+            file.logical_path = Some(
+                storage::logical_path_in_artwork(handle.root(), &artwork_id, &file.path)
+                    .map_err(|error| format!("无法解析作品 {artwork_id} 的扫描候选：{error}"))?,
+            );
+        }
+    }
+    if skipped > 0 {
+        log::info!("垃圾扫描跳过了 {skipped} 个不可用的作品库，未报告它们的文件");
     }
     Ok((referenced, redundant, files))
 }
@@ -1322,25 +1360,44 @@ fn system_time_ms(time: std::time::SystemTime) -> Result<i64, String> {
     i64::try_from(duration.as_millis()).map_err(|_| "文件修改时间超出范围".into())
 }
 
-fn remove_entry(root: &Path, entry: &PendingCleanup) -> Result<(), String> {
+fn remove_entry(
+    root: &Path,
+    artwork_scope: Option<&str>,
+    entry: &PendingCleanup,
+) -> Result<(), String> {
     match entry.path_kind.as_str() {
-        REPOSITORY_FILE => {
-            remove_repository_file(root, &entry.path, entry.expected_sha256.as_deref())
+        REPOSITORY_FILE => remove_repository_file(
+            root,
+            artwork_scope,
+            &entry.path,
+            entry.expected_sha256.as_deref(),
+        ),
+        REPOSITORY_DIRECTORY => {
+            if artwork_scope.is_some() {
+                // 作品库队列不应出现目录条目；受管范围的清理只按文件登记。
+                return Err("作品内清理条目的路径类型无效".into());
+            }
+            remove_repository_directory(root, &entry.path)
         }
-        REPOSITORY_DIRECTORY => remove_repository_directory(root, &entry.path),
         EXTERNAL_FILE => remove_external_file(&entry.path, entry.expected_sha256.as_deref()),
-        // 库外目录的删除语义（只移出库 / 真删）随外置作品一起定义，见常量说明。
-        EXTERNAL_DIRECTORY => Err("库外目录的清理要到外置作品支持后才可用".into()),
+        EXTERNAL_DIRECTORY => remove_external_artwork_directory(root, &entry.path),
         _ => Err("待清理条目的路径类型无效".into()),
     }
 }
 
 fn remove_repository_file(
     root: &Path,
+    artwork_scope: Option<&str>,
     relative: &str,
     expected_sha256: Option<&str>,
 ) -> Result<(), String> {
-    let path = safe_repository_path(root, relative)?;
+    let path = match artwork_scope {
+        Some(artwork_id) => {
+            let artwork_root = storage::artwork_directory(root, artwork_id)?;
+            storage::resolve_managed_artwork_path(&artwork_root, artwork_id, relative)?
+        }
+        None => safe_repository_path(root, relative)?,
+    };
     if path.exists() {
         if !path.is_file() {
             return Err("仓库清理路径不再是普通文件".into());
@@ -1385,6 +1442,115 @@ fn safe_repository_path(root: &Path, relative: &str) -> Result<PathBuf, String> 
         }
     }
     Ok(path)
+}
+
+/// 按逻辑路径解析待清理文件：作品内条目映射到该作品的物理根，其余仍按仓库根。
+///
+/// 作品可能外置，`artworks/<id>/...` 不能在仓库目录下直接拼；受管范围检查只在
+/// 这里统一做一次，不按目录加例外。
+fn resolve_cleanup_file(root: &Path, logical: &str) -> Result<PathBuf, String> {
+    if let Some(artwork_id) = storage::artwork_id_in_relative_path(logical) {
+        if let Ok(artwork_root) = storage::artwork_directory(root, artwork_id) {
+            return storage::resolve_managed_artwork_path(&artwork_root, artwork_id, logical);
+        }
+    }
+    safe_repository_path(root, logical)
+}
+
+/// 清理一个外置作品的受管数据（`external_directory` 条目的唯一执行入口）。
+///
+/// 只删 §受管条目（作品库含 sidecar，加五个受管目录）：用户放在同一个文件夹里的
+/// 其它文件不读、不报、不删。删完之后目录若“空”（忽略系统文件）才移除目录本身，
+/// 且用非递归删除——判定之后又冒出来的文件会让删除失败，目录与用户文件都保留。
+/// 任何一条受管条目删不掉都返回错误，条目留在队列可重试。
+fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), String> {
+    let directory = Path::new(value);
+    if !directory.is_absolute() {
+        return Err("库外作品目录必须是绝对路径".into());
+    }
+    if storage::is_inside_repository(root, value) {
+        return Err("库外作品目录不能位于作品仓库内部".into());
+    }
+    if !directory.exists() {
+        return Ok(());
+    }
+    if !directory.is_dir() {
+        return Err("库外作品目录不再是文件夹".into());
+    }
+    // 记录被改成指向另一个仓库时按“整目录清理”执行会连带删掉别人的作品。
+    if directory.join(storage::DATABASE_NAME).is_file() {
+        return Err("库外作品目录指向一个作品仓库，已拒绝清理".into());
+    }
+
+    let mut removed = 0_usize;
+    let mut failures = Vec::new();
+    for name in storage::ARTWORK_MANAGED_ENTRIES {
+        if name == storage::ARTWORK_DATABASE_NAME {
+            continue;
+        }
+        removed += remove_managed_entry(&directory.join(name), &mut failures);
+    }
+    // 作品库最后删：中途失败时下一次重放仍能认出这是哪个作品的数据。
+    let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+    for path in storage::database_files(&database) {
+        removed += remove_managed_entry(&path, &mut failures);
+    }
+    if let Some(error) = failures.first() {
+        return Err(format!(
+            "{error}（已删除 {removed} 项，共 {} 项失败）",
+            failures.len()
+        ));
+    }
+    remove_directory_if_empty(directory)
+}
+
+/// 删除一条受管条目：目录递归删除、文件与链接只删链接本身。不存在的视为已清理。
+fn remove_managed_entry(path: &Path, failures: &mut Vec<String>) -> usize {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    let result = if metadata.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match result {
+        Ok(()) => 1,
+        Err(error) => {
+            failures.push(format!("无法删除 {}：{error}", display_path(path)));
+            0
+        }
+    }
+}
+
+/// 受管条目删完之后的收尾：目录“空”（忽略系统文件）才移除目录本身。
+///
+/// 判空忽略的系统文件要先删掉，否则非递归删除必然失败；除此之外任何条目都让目录
+/// 保留，不算清理失败——那正是用户自己的文件。
+fn remove_directory_if_empty(directory: &Path) -> Result<(), String> {
+    if !storage::directory_is_empty_ignoring_system_files(directory)? {
+        return Ok(());
+    }
+    for name in storage::IGNORED_SYSTEM_FILES {
+        let path = directory.join(name);
+        if path.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    match fs::remove_dir(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            // 判空与删除之间又出现了条目：保留目录，下一次清理会重新判定。
+            if !storage::directory_is_empty_ignoring_system_files(directory).unwrap_or(false) {
+                return Ok(());
+            }
+            Err(format!(
+                "无法移除已清空的作品文件夹 {}：{error}",
+                display_path(directory)
+            ))
+        }
+    }
 }
 
 fn remove_external_file(path: &str, expected_sha256: Option<&str>) -> Result<(), String> {
@@ -2522,18 +2688,22 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    /// `external_directory` 只在 v7 根队列里放开，清理执行尚未接线：自动重放必须
-    /// 跳过它，显式 id 也要明确拒绝，而不是按仓库相对路径去删一个库外目录。
+    /// `external_directory` 是库外授权：自动重放必须跳过它，只有显式 id 才执行，
+    /// 执行时只删受管条目、目录空了才移除。
     #[test]
-    fn reserved_external_directory_entries_are_never_replayed_automatically() {
+    fn external_directory_entries_are_never_replayed_automatically() {
         let fixture = crate::library::test_support::SplitFixture::new();
-        let id = "reserved-external-directory";
+        let directory = fixture._directory.path().join("external artwork");
+        std::fs::create_dir_all(directory.join("snapshots")).unwrap();
+        std::fs::write(directory.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        std::fs::write(directory.join("notes.txt"), b"user file").unwrap();
+        let id = "external-directory";
         fixture
             .root_connection()
             .execute(
                 "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
-                 VALUES (?1, 'external_directory', 'E:/external/artwork', 'test', 0)",
-                [id],
+                 VALUES (?1, 'external_directory', ?2, 'test', 0)",
+                rusqlite::params![id, display_path(&directory)],
             )
             .unwrap();
 
@@ -2541,18 +2711,49 @@ mod tests {
         assert!(report.failures.is_empty(), "{report:?}");
         assert_eq!(report.pending_count, 1);
         assert_eq!(list_pending(&fixture.root).unwrap().len(), 1);
+        assert!(
+            directory.join("snapshots").is_dir(),
+            "自动重放不能碰库外目录"
+        );
 
         let report = run(&fixture.root, &[id.to_owned()]).unwrap();
-        assert_eq!(report.pending_count, 1);
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.pending_count, 0);
+        assert!(directory.join("notes.txt").is_file());
+        assert!(!directory.join("snapshots").exists());
+        assert!(directory.is_dir(), "还有用户文件时目录必须保留");
+    }
+
+    /// 库外目录条目指向一个仓库时拒绝：否则一次误登记就会删掉别人的整个仓库。
+    #[test]
+    fn external_directory_refuses_a_path_that_is_a_repository() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let repository = fixture._directory.path().join("another repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(repository.join(storage::DATABASE_NAME), b"").unwrap();
+        let id = "external-directory-repository";
+        fixture
+            .root_connection()
+            .execute(
+                "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+                 VALUES (?1, 'external_directory', ?2, 'test', 0)",
+                rusqlite::params![id, display_path(&repository)],
+            )
+            .unwrap();
+
+        let report = run(&fixture.root, &[id.to_owned()]).unwrap();
+
         assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert!(report.failures[0].error.contains("外置作品"), "{report:?}");
+        assert!(report.failures[0].error.contains("作品仓库"), "{report:?}");
+        assert!(repository.join(storage::DATABASE_NAME).is_file());
     }
 
     #[test]
     fn split_scan_and_cleanup_use_the_owning_artwork_references() {
         let fixture = crate::library::test_support::SplitFixture::new();
-        let snapshots =
-            crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id).join("snapshots");
+        let snapshots = crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id)
+            .unwrap()
+            .join("snapshots");
         std::fs::create_dir_all(&snapshots).unwrap();
         let referenced = snapshots.join(format!("{}.lbc", storage::new_id()));
         let orphan = snapshots.join(format!("{}.lbc", storage::new_id()));
@@ -2591,5 +2792,149 @@ mod tests {
         assert!(report.failures.is_empty());
         assert!(!orphan.exists());
         assert!(referenced.exists(), "仍被历史节点引用的快照不能被清理");
+    }
+
+    fn age_tree_file(path: &Path) {
+        let old = filetime::FileTime::from_system_time(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60),
+        );
+        filetime::set_file_mtime(path, old).unwrap();
+    }
+
+    /// 外置作品的清理条目按物理作品根解析，且只允许落在受管条目内。
+    #[test]
+    fn external_artwork_cleanup_uses_the_physical_root_and_managed_scope() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("external artwork");
+        std::fs::create_dir_all(&external).unwrap();
+        crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let external_id = crate::storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        let handle = storage::ArtworkHandle::new(&fixture.root, &external_id).unwrap();
+        assert_eq!(
+            handle.root(),
+            PathBuf::from(display_path(&external.canonicalize().unwrap()))
+        );
+
+        std::fs::create_dir_all(external.join("snapshots")).unwrap();
+        let orphan = external.join("snapshots").join("orphan.lbc");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let logical = format!("artworks/{external_id}/snapshots/orphan.lbc");
+        let sha = sha256_file(&orphan).unwrap();
+        {
+            let mut connection = handle.open_data().unwrap();
+            let transaction = connection.transaction().unwrap();
+            enqueue_repository_file_with_hash(&transaction, &logical, &sha, "test").unwrap();
+            transaction.commit().unwrap();
+        }
+
+        let report = run(&fixture.root, &[]).unwrap();
+        assert_eq!(report.cleaned_count, 1, "{report:?}");
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(!orphan.exists());
+
+        // 受管条目之外的文件即使被写进队列也不会被删除。
+        let user_file = external.join("notes.txt");
+        std::fs::write(&user_file, b"user").unwrap();
+        let outside = format!("artworks/{external_id}/notes.txt");
+        let sha = sha256_file(&user_file).unwrap();
+        {
+            let mut connection = handle.open_data().unwrap();
+            let transaction = connection.transaction().unwrap();
+            enqueue_repository_file_with_hash(&transaction, &outside, &sha, "test").unwrap();
+            transaction.commit().unwrap();
+        }
+        let report = run(&fixture.root, &[]).unwrap();
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(report.failures[0].error.contains("受管条目"), "{report:?}");
+        assert!(user_file.is_file());
+    }
+
+    /// 外置作品的垃圾扫描报逻辑路径，扫描候选与确认清理都能落到物理位置。
+    #[test]
+    fn external_artwork_scan_reports_logical_paths() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("scanned artwork");
+        std::fs::create_dir_all(&external).unwrap();
+        crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let external_id = crate::storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+
+        let artwork_root = storage::artwork_directory(&fixture.root, &external_id).unwrap();
+        std::fs::create_dir_all(artwork_root.join("snapshots")).unwrap();
+        let orphan = artwork_root
+            .join("snapshots")
+            .join(format!("{}.lbc", storage::new_id()));
+        std::fs::write(&orphan, b"orphan").unwrap();
+        age_tree_file(&orphan);
+        let logical =
+            storage::logical_path_in_artwork(&artwork_root, &external_id, &orphan).unwrap();
+
+        let candidates = scan_unreferenced(&fixture.root, || false, |_, _| {}).unwrap();
+        assert!(
+            candidates.iter().any(|candidate| candidate.path == logical),
+            "{candidates:?}"
+        );
+
+        let report = cleanup_unreferenced(&fixture.root, &[logical]).unwrap();
+        assert_eq!(report.cleaned_count, 1, "{report:?}");
+        assert!(!orphan.exists());
+    }
+
+    /// 作品 temp 清扫按作品根枚举，外置作品与库内作品同样处理；离线作品跳过。
+    #[test]
+    fn external_artwork_temp_sweep_uses_the_physical_root() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("temp artwork");
+        std::fs::create_dir_all(&external).unwrap();
+        crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+
+        let temp = external.join("temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let stale = temp.join(".tmpstale");
+        let fresh = temp.join(".tmpfresh");
+        std::fs::write(&stale, b"stale").unwrap();
+        std::fs::write(&fresh, b"fresh").unwrap();
+        age_tree_file(&stale);
+
+        let sweep = sweep_artwork_temp_at(&fixture.root, storage::now_ms().unwrap());
+        assert_eq!(sweep.reclaimed, 1, "{sweep:?}");
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+
+        // 盘未连接时作品根不存在：跳过而不报失败。
+        let external_id = crate::storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        let missing = fixture._directory.path().join("missing artwork");
+        crate::storage::invalidate_artwork_roots(&fixture.root);
+        storage::open_repository(&fixture.root)
+            .unwrap()
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                [crate::platform::path::display_path(&missing), external_id],
+            )
+            .unwrap();
+        crate::storage::invalidate_artwork_roots(&fixture.root);
+        let sweep = sweep_artwork_temp_at(&fixture.root, storage::now_ms().unwrap());
+        assert_eq!(sweep.reclaimed, 0, "{sweep:?}");
+        assert_eq!(sweep.failed, 0, "{sweep:?}");
     }
 }

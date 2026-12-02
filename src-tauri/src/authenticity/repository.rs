@@ -504,11 +504,11 @@ pub(crate) fn certification_storage_path(
         .optional()
         .map_err(storage::database_error)?
         .ok_or("找不到发布记录所属分支")?;
+    if artwork_id != handle.artwork_id() {
+        return Err("找不到发布记录所属分支".into());
+    }
     Ok(super::publication_repository::certification_copy_path(
-        handle.repository_root(),
-        &artwork_id,
-        branch_id,
-        record_id,
+        handle, branch_id, record_id,
     ))
 }
 
@@ -526,7 +526,7 @@ pub(crate) fn record_source_path(
         .optional()
         .map_err(storage::database_error)?;
     let (stored_path, output_sha256) = stored.ok_or("找不到发布记录")?;
-    let path = storage::resolve_path(handle.repository_root(), &stored_path)?;
+    let path = handle.resolve(&stored_path)?;
     storage::verify_file_sha256(&path, &output_sha256, "认证仓库副本")?;
     Ok(path)
 }

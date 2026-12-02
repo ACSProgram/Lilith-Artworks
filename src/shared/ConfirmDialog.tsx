@@ -22,6 +22,11 @@ export interface ConfirmView {
    * 三者各自独立只是为了普通危险操作仍能只用其中一两个。
    */
   slideToConfirm?: boolean;
+  /**
+   * 正文下方的附加内容，用于确认前必须逐项核对的选择（例如回收站里勾选要清理
+   * 数据的外置作品）。只是内容槽，不改变确认按钮与滑动控件的语义。
+   */
+  content?: ReactNode;
 }
 
 /**
@@ -69,6 +74,7 @@ export function ConfirmDialog({ view, busy, onCancelOperation, onCancel, onConfi
         <strong>{view.subject}</strong>
         <p>{view.description}</p>
         {view.detail && <div className="confirm-detail">{view.detail}</div>}
+        {view.content}
       </div>
       <footer className={view.slideToConfirm ? "with-slide" : undefined}>
         {cancellable

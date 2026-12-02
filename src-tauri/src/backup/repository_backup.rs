@@ -522,8 +522,10 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), St
 fn checkpoint_repository(root: &Path) -> Result<(), String> {
     checkpoint_database(&storage::database_path(root))?;
     if storage::is_split_repository(root)? {
-        for artwork_id in crate::library::artwork_ids(root)? {
-            checkpoint_database(&storage::artwork_database_path(root, &artwork_id)).map_err(
+        // 只处理仓库目录内的作品：外置作品的作品库在用户的盘上，既不进本次备份，
+        // 也不该被备份流程 checkpoint（对副本调用时更会写到源库）。
+        for artwork_id in crate::library::repository_artwork_ids(root)? {
+            checkpoint_database(&storage::artwork_database_path(root, &artwork_id)?).map_err(
                 |error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"),
             )?;
         }
@@ -550,7 +552,8 @@ fn pending_projection_artworks(root: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let mut pending = Vec::new();
-    for artwork_id in crate::library::artwork_ids(root)? {
+    // 外置作品不在备份范围内，打开它的作品库会把「盘没插」变成备份失败。
+    for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
         let connection = handle
             .open()
@@ -747,8 +750,9 @@ fn copy_file_stable(
 fn remove_database_sidecars(root: &Path) -> Result<(), String> {
     let mut databases = vec![storage::database_path(root)];
     if storage::is_split_repository(root)? {
-        for artwork_id in crate::library::artwork_ids(root)? {
-            databases.push(storage::artwork_database_path(root, &artwork_id));
+        // 副本里只有仓库目录内的作品库；按外置作品的绝对路径清理会删到用户的源库。
+        for artwork_id in crate::library::repository_artwork_ids(root)? {
+            databases.push(storage::artwork_database_path(root, &artwork_id)?);
         }
     }
     for database in databases {
@@ -979,6 +983,37 @@ mod tests {
             BackupVerificationMode::Sample,
             |_, _, _| {},
         )
+    }
+
+    /// 外置作品的盘不在时，整仓备份仍然要能完成：备份只包含仓库目录，副本校验
+    /// 也只校验副本里存在的作品，不能把“盘没插”当成备份失败。
+    #[test]
+    fn backup_skips_an_artwork_whose_external_disk_is_offline() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let offline_root = fixture
+            ._directory
+            .path()
+            .join("offline-disk")
+            .join("artwork");
+        fixture
+            .root_connection()
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    crate::platform::path::display_path(&offline_root),
+                    fixture.artwork_id
+                ],
+            )
+            .unwrap();
+        // 库内目录不存在：作品库确实只在（未连接的）外置盘上。
+        fs::remove_dir_all(fixture.root.join("artworks").join(&fixture.artwork_id)).unwrap();
+        crate::storage::invalidate_artwork_roots(&fixture.root);
+
+        let destination = fixture._directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
+        assert!(report.file_count > 0);
+        assert!(!offline_root.exists(), "备份不应创建外置作品目录");
     }
 
     #[test]

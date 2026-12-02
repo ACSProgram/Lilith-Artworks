@@ -9,7 +9,11 @@ import {
   type PendingCleanupEntry,
   type UnreferencedScanCandidate,
 } from "../shared/fileCleanup";
-import type { RepositoryStorageDiskScan, RepositoryStorageOverview } from "./types";
+import type {
+  ExternalArtworkStorage,
+  RepositoryStorageDiskScan,
+  RepositoryStorageOverview,
+} from "./types";
 import type { SettingsController } from "./useSettingsController";
 import type { Notify, SettingsOperation } from "./useSettingsOperationRunner";
 
@@ -26,6 +30,9 @@ export interface RepositorySpaceMaintenance {
   pendingCleanupSummary: string;
   storageOverview: RepositoryStorageOverview | null;
   storageDiskScan: RepositoryStorageDiskScan | null;
+  /** 外置作品的按需占用；`null` 表示还没统计过。 */
+  externalStorage: ExternalArtworkStorage[] | null;
+  externalStorageBusy: boolean;
   storageOverviewBusy: boolean;
   storageOverviewError: string | null;
   refreshPendingCleanup: () => Promise<void>;
@@ -34,6 +41,7 @@ export interface RepositorySpaceMaintenance {
   purgeScanCandidates: () => Promise<void>;
   refreshStorageOverview: () => Promise<void>;
   scanStorageDisk: () => Promise<void>;
+  scanExternalStorage: () => Promise<void>;
 }
 
 /**
@@ -51,6 +59,8 @@ export function useRepositorySpaceMaintenance(
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [storageOverview, setStorageOverview] = useState<RepositoryStorageOverview | null>(null);
   const [storageDiskScan, setStorageDiskScan] = useState<RepositoryStorageDiskScan | null>(null);
+  const [externalStorage, setExternalStorage] = useState<ExternalArtworkStorage[] | null>(null);
+  const [externalStorageBusy, setExternalStorageBusy] = useState(false);
   const [storageOverviewBusy, setStorageOverviewBusy] = useState(false);
   const [storageOverviewError, setStorageOverviewError] = useState<string | null>(null);
   const {
@@ -58,16 +68,26 @@ export function useRepositorySpaceMaintenance(
     invalidate: invalidateStorageReads,
     isCurrent: isStorageReadCurrent,
   } = useRequestEpoch();
+  // 外置占用是独立的一次按需统计，用自己的代次：否则它会作废同时在途的
+  // 概览刷新，让概览的忙碌态永远等不到收尾。
+  const {
+    begin: beginExternalRead,
+    invalidate: invalidateExternalReads,
+    isCurrent: isExternalReadCurrent,
+  } = useRequestEpoch();
 
   // 仓库更换后旧仓库的聚合值与磁盘扫描都不再成立；在途读取一并作废，
   // 避免旧仓库的结果在新仓库就绪后回填。等待新仓库 ready 再读取。
   useEffect(() => {
     invalidateStorageReads();
+    invalidateExternalReads();
     setStorageOverview(null);
     setStorageDiskScan(null);
+    setExternalStorage(null);
+    setExternalStorageBusy(false);
     setStorageOverviewBusy(false);
     setStorageOverviewError(null);
-  }, [invalidateStorageReads, settings.repository.rootPath]);
+  }, [invalidateExternalReads, invalidateStorageReads, settings.repository.rootPath]);
 
   // 打开设置或切到空间页时读取一次待清理队列；只读，失败时保持上一次结果。
   useEffect(() => {
@@ -135,6 +155,34 @@ export function useRepositorySpaceMaintenance(
     },
   ), [notify, refreshStorageOverview, runSettingsOperation]);
 
+  /**
+   * 外置作品的真实占用：只遍历受管条目，离线作品只回报不可达。逐盘遍历代价高，
+   * 因此不做成磁盘扫描的一部分，只在用户点按钮时按需执行。
+   */
+  const scanExternalStorage = useCallback(() => runSettingsOperation(
+    "external-storage-scan",
+    async () => {
+      const epoch = beginExternalRead();
+      setExternalStorageBusy(true);
+      try {
+        const usage = await appApi.scanExternalArtworkStorage();
+        // 切换仓库后旧仓库的统计结果不再成立：作废的代次直接丢弃。
+        if (!isExternalReadCurrent(epoch)) return;
+        setExternalStorage(usage);
+        const reachable = usage.filter((entry) => entry.reachable);
+        const bytes = reachable.reduce((sum, entry) => sum + (entry.managedBytes ?? 0), 0);
+        notify(
+          usage.length === 0
+            ? "没有外置作品需要统计。"
+            : `外置作品占用：${reachable.length} 个可达，共 ${formatBytes(bytes)}；`
+              + `${usage.length - reachable.length} 个当前不可达。`,
+        );
+      } finally {
+        if (isExternalReadCurrent(epoch)) setExternalStorageBusy(false);
+      }
+    },
+  ), [beginExternalRead, isExternalReadCurrent, notify, runSettingsOperation]);
+
   const retryCleanup = useCallback(async (ids: string[]) => {
     setCleanupBusy(true);
     notify(null);
@@ -196,13 +244,13 @@ export function useRepositorySpaceMaintenance(
     .filter((entry) => !isExternalCleanupEntry(entry)).length;
   const pendingCleanupSummary = useMemo(() => {
     if (!settings.repository.ready) return "仓库不可用";
-    if (pendingCleanup.length === 0) return "没有待清理的文件";
+    if (pendingCleanup.length === 0) return "没有待清理的条目";
     const failed = pendingCleanup.filter((entry) => entry.lastError).length;
     const external = pendingCleanup.length - repositoryCleanupCount;
     const externalNote = external > 0
-      ? `，另有 ${external} 个仓库外文件需逐条确认后删除`
+      ? `，另有 ${external} 个库外条目需逐条确认后清理`
       : "";
-    return `${pendingCleanup.length} 个文件待清理${
+    return `${pendingCleanup.length} 个条目待清理${
       failed > 0 ? `，其中 ${failed} 个上次删除失败` : ""
     }${externalNote}`;
   }, [pendingCleanup, repositoryCleanupCount, settings.repository.ready]);
@@ -220,6 +268,8 @@ export function useRepositorySpaceMaintenance(
     pendingCleanupSummary,
     storageOverview,
     storageDiskScan,
+    externalStorage,
+    externalStorageBusy,
     storageOverviewBusy,
     storageOverviewError,
     refreshPendingCleanup,
@@ -228,5 +278,6 @@ export function useRepositorySpaceMaintenance(
     purgeScanCandidates,
     refreshStorageOverview,
     scanStorageDisk,
+    scanExternalStorage,
   };
 }

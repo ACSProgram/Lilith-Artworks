@@ -132,7 +132,7 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 
 设置由应用层聚合仓库与历史公开能力，弹窗按左侧导航分页：通用（外观、应用行为、关于与法律）、仓储（只读展示当前仓库位置与「更换仓库…」入口、仓库完整性扫描、并发档位与存储格式）、空间（只读仓储空间仪表盘与文件清理队列/垃圾文件扫描）、备份（自动备份调度与默认检查方式、空闲完整性检查开关与待校验计数、创建备份与最近一次备份结果）、素材板（缓存等级、阵列间距、自动保存与退出保存开关、锁定与全屏快捷键）、调试（详细日志、日志文件夹）。仓储页的「并发档位」是仓库级长任务资源开关（低 1 / 中 2 / 高 4 个并发），与素材板「纹理缓存等级」是两个独立维度；它只调整 `TaskBudget` 的资源用量，不改数据格式与校验口径。每页为单列纵向布局（不再沿用 Client 的两列紧凑排版），片段间距统一。弹窗使用固定头部与底部操作区，中间内容独立滚动，保存与取消不会随内容滚出视口。`SettingsDialog.tsx` 只保留外壳、导航与跨页确认弹窗，六页分别位于 `src/app/settings/`，只接收当前草稿、快照与维护接口，不各自读取 controller。后端对应拆分为 `src-tauri/src/app/settings/`：`model` 管设置文件与校验、`service` 管原子写入与 revision/CAS、`state` 管运行态与仓库租约、`window` 管窗口几何、`commands` 管命令与仓库准备。
 
-仓储空间仪表盘由两个只读命令提供：`get_repository_storage_overview` 从 SQLite 聚合数据库记录口径（snapshot 文件、`history_edges` 增量、最终成品与认证输出），走共享读租约、不取运行锁；`scan_repository_storage_disk` 按需遍历仓库目录，给出磁盘实际口径，取前台运行锁与仓库操作锁并支持统一取消。两套口径分别显示、不静默合并；磁盘口径只统计仓库目录，外部认证导出路径不计入。详细口径见 `docs/modules/history-and-backup.md` 的「仓储空间状态」。
+仓储空间仪表盘由三个只读命令提供：`get_repository_storage_overview` 从 SQLite 聚合数据库记录口径（snapshot 文件、`history_edges` 增量、最终成品与认证输出），走共享读租约、不取运行锁；`scan_repository_storage_disk` 按需遍历仓库目录，给出磁盘实际口径，取前台运行锁与仓库操作锁并支持统一取消；`scan_external_artwork_storage` 按需统计外置作品的受管占用（逐作品遍历六个受管条目，离线盘只回报不可达），同样取前台运行锁。记录口径按位置分库内/库外两栏（各自合计与分类自洽，页面不相加），磁盘口径只统计仓库目录，外置作品与外部认证导出路径都不计入——外置作品在页面上单独一栏，显示记录口径、可达性与按需统计的受管占用。详细口径见 `docs/modules/history-and-backup.md` 的「仓储空间状态」与 `docs/modules/library.md` 的「外置作品与作品根」。
 
 设置文件带 `version` 字段，读取时低于当前版本会走追加式迁移并写回；当前 v2 把仍是旧默认值的素材板锁定键位 `CommandOrControl+Shift+K` 升级为 `CommandOrControl+R`，用户自定义过的其他键位保持不变。设置快照附带当前参与自动调度的不同工作文件数，仓库未配置或不可读取时为空，且不阻断设置读取。
 
@@ -331,18 +331,25 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 > `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 - **开库按作用域显式区分**：根级仓储（作品树、根投影、根队列）只经 `storage::open_repository(root)`
-  打开根库；作品级入口是 `storage::ArtworkHandle`（仓库根 + 作品 ID），它解析
-  `artworks/<id>/artwork.sqlite3`、统一连接参数，并在打开作品库时校验 `artwork_meta` 身份。
-  领域模块不自行拼作品库路径，取连接一律经 `open_repository` 或句柄；`storage` 之外的裸
-  `Connection::open` 只出现在初始化、锁库与只读旁路文件（`.clip`）上。
+  打开根库；作品级入口是 `storage::ArtworkHandle`（仓库根 + 作品 ID + 物理作品根），它按根库
+  `artworks.storage_root` 解析作品根（`NULL` 为库内 `artworks/<id>/`，非空为外置绝对路径），
+  统一连接参数，并在打开作品库时校验 `artwork_meta` 身份与版本。领域模块不自行拼作品库路径，
+  取连接一律经 `open_repository` 或句柄；`storage` 之外的裸 `Connection::open` 只出现在初始化、
+  锁库与只读旁路文件（`.clip`）上。作品根解析带仓库会话缓存（`id → storage_root`），写入或
+  切换后失效；缓存只保存位置，不保存可用性。
+- **逻辑路径零迁移**：作品内文件在数据库里仍记 `artworks/<id>/...`，只把解析基准从仓库根换成
+  作品根。读、写、清理边界三处经句柄映射；清理额外要求落点在该作品的六个受管条目内。v6 单库
+  仍按仓库根解析。作品状态是「位置（持久）+ 可用性（运行期派生）」两维，树加载只做 `stat`，
+  身份不符与损坏在打开作品时判定。详见 `docs/modules/library.md` 的「外置作品与作品根」。
 - **v7 双库 DDL 与表归属**：`library/schema/v7.rs` 分组定义根库（作品树、`branch_index`、
   `certification_index`、根清理队列、整仓备份结果）与作品库（历史、认证、素材板、
   `artwork_meta`、`pending_projection`、作品内清理队列）的建表 SQL。`TABLE_OWNERSHIP` 登记
   每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup`
   在两库各有一份，按「数据库 + 表名」判定归属。`pin_board_texts` 的 `bold` / `italic` /
-  `underline` 三列属于 v7 初始形状。根库 `artworks.storage_root` 为外置作品预留
-  （`NULL` 表示库内 `artworks/<id>/`），当前无读写；设计与实施计划见计划 §15，
-  功能排在批 10–12（规划对应 `0.4.0-alpha.3`，版本号按实际切分确定）。
+  `underline` 三列属于 v7 初始形状。根库 `artworks.storage_root` 为外置作品的位置
+  （`NULL` 表示库内 `artworks/<id>/`）：批 10 起由导入写入、由作品级路径读取，批 11 起
+  删除与空间统计按位置分流；备份与作品级锁由批 12 收尾（规划对应 `0.4.0-alpha.3`，
+  版本号按实际切分确定）。
   `branch_index` 额外保存调度候选需要的
   `source_path_key`、创建时间、快速检查计数、上次耗时与工作文件大小，以及
   `final_artifact_locked`；作品库的 `branches`、`final_artifacts` 与

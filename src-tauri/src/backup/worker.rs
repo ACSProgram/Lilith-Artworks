@@ -389,7 +389,7 @@ pub(crate) fn run_backup(
     let snapshot_final = artwork_directory
         .join("snapshots")
         .join(format!("{history_id}.lbc"));
-    let snapshot_relative = storage::relative_path(root, &snapshot_final)?;
+    let snapshot_relative = handle.logical_path(&snapshot_final)?;
     let mut delta_temp = None;
     let mut delta_final = None;
     let mut delta_relative = None;
@@ -412,7 +412,7 @@ pub(crate) fn run_backup(
             .snapshot_path
             .as_deref()
             .ok_or("当前 head 缺少完整 snapshot")?;
-        let previous_path = storage::resolve_path(root, previous_snapshot)?;
+        let previous_path = handle.resolve(previous_snapshot)?;
         let mut previous_file = File::open(&previous_path)
             .map_err(|error| format!("无法打开当前 snapshot：{error}"))?;
         let previous_chunk = ChunkFile::open(&mut previous_file)
@@ -446,7 +446,7 @@ pub(crate) fn run_backup(
                 .map_err(|error| format!("无法读取 delta 大小：{error}"))?
                 .len(),
         );
-        delta_relative = Some(storage::relative_path(root, &final_path)?);
+        delta_relative = Some(handle.logical_path(&final_path)?);
         delta_final = Some(final_path);
         delta_temp = Some(temp);
     }

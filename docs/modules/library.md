@@ -16,7 +16,8 @@
 - 仓库升级执行器（暂存构建、提交、回退、自检与中断恢复）：`src-tauri/src/library/upgrade/`；维护租约在 `src-tauri/src/repository_lock.rs`
 - 开始界面与启动路由（探测、新建/采用、升级决策、进度、自检、退出）：`src/app/startup/`、`src-tauri/src/app/startup.rs`、`src-tauri/src/app/usecases/startup.rs`
 - 根库投影 outbox 的应用与重放：`src-tauri/src/projection.rs`
-- 仓库定位、Library 查询与事务：`src-tauri/src/library/repository/`（`discovery.rs` 定位/初始化/备用库迁移、`tree.rs` 树 CRUD 与搜索、`trash.rs` 回收站与永久删除）
+- 仓库定位、Library 查询与事务：`src-tauri/src/library/repository/`（`discovery.rs` 定位/初始化/备用库迁移、`tree.rs` 树 CRUD 与搜索、`trash.rs` 回收站与永久删除、`external.rs` 回收站里的外置作品清理勾选列表、`import.rs` 导入作品文件夹）
+- 作品根解析、受管条目与作品库版本守卫：`src-tauri/src/storage.rs`（`artwork_directory`、`ArtworkHandle::root` / `resolve` / `logical_path`、`resolve_managed_artwork_path`、`managed_usage`、`IGNORED_SYSTEM_FILES`）
 
 ## 交互
 
@@ -26,7 +27,8 @@
 - 新建 Artwork 必须填写标题和初始分支标题；工作文件可选。选择工作文件时 Rust 负责绝对路径、普通文件、仓库外路径和同 Artwork 分支路径唯一性检查；留空时分支 `source_path` 记为空字符串，之后可在历史页清除或重新选择路径，自动备份与主动提交对该分支不可用（见 history-and-backup 文档），但素材板等功能不受影响。
 - 搜索匹配节点标题与 Artwork 主分支工作文件路径；选择结果会展开完整祖先路径并定位节点。
 - 侧栏底部统计固定在树滚动区之外，同时显示分组数和 Artwork 数；回收站入口显示当前项目数量，树滚动和侧栏高度变化不会带走入口。
-- 右键菜单与「新建」菜单都使用共享 `ContextMenu`：提供新建、重命名和移到回收站，并统一 Escape、外部点击、滚动与窗口缩放关闭。服务端再次校验叶节点、循环移动和多选父子去重，不依赖前端保证数据完整性。
+- 右键菜单与「新建」菜单都使用共享 `ContextMenu`：提供新建、导入作品文件夹、重命名和移到回收站，并统一 Escape、外部点击、滚动与窗口缩放关闭。服务端再次校验叶节点、循环移动和多选父子去重，不依赖前端保证数据完整性。
+- 「导入作品文件夹…」只出现在根级与分组节点上，导入目标是右键的分组本身（在“全部作品”上则导入到根级）。文件夹由系统对话框选择，命令再按 fs scope 授权一次；成功后展开目标分组并刷新作品树，失败原因直接显示在统一错误通道。
 - Library 不直接导入应用、History 或 Authenticity 模块。应用层注入 Artwork 工作区渲染器、文件清理重试和自动备份关闭通知的目标查询，并把认证记录或待处理分支转换为应用层导航目标；Library 只负责展开祖先、切换当前 Artwork 和保存定位目标。
 - `useLibraryController.ts` 是 `library/api.ts` 的唯一消费者。仓库切换会递增请求代次并清空旧树、选择、搜索和回收站状态；旧仓库的读取、搜索和 mutation 结果不能覆盖新仓库。成功的仓库写操作经统一 `AppEvent` 的 `repositoryChanged` 即时刷新作品树；30 秒刷新保留为后台调度写库（没有事件）与丢事件的兜底。`LibraryModule.tsx` 只编排选择、上下文菜单、编辑器、回收站窗口和 Artwork 工作区渲染。
 - `src/app/App.settingsPage.test.tsx` 覆盖从设置页「更换仓库…」切到复用相同 Artwork/branch UUID 的克隆仓库 B：开始切换即卸载 A，B 不继承 Artwork/分支选择，A 的延迟搜索结果不能回流。
@@ -47,7 +49,7 @@
 - 发现旧名称的备用 `.sqlite3` 时，先执行 `wal_checkpoint(TRUNCATE)` 合并已提交 WAL、关闭连接并清理旧 sidecar，再改名为标准数据库名；如果仍有进程占用导致 checkpoint busy，则保留原文件并返回错误，不做不完整迁移。
 - 数据库发现与「目录是否非空」判定忽略仓库根目录下的运行时文件：跨进程 owner lock 的锁库 `.lilith-write-lock.sqlite3*` 与 owner 元数据 `.lilith-write-owner.json` 不是作品数据库，也不能让首次初始化被误判为非空目录。
 - `schema/` 目录是仓库格式常量、当前建库 SQL、完整校验、轻量校验和 schema 迁移的唯一所有者（`mod.rs` 常量与建表、`v7.rs` 双库建表与表归属、`validate.rs` 校验、`migrate.rs` 迁移）；Library 业务仓储不再内嵌 schema SQL。GUI 新建仓库与 headless `init-repository` 新建仓库都直接建 v7（`initialize_v7`）；`initialize` 仍以 v6 落库，供迁移夹具与已有数据库的升级入口使用，那条路径打开旧版本仓库时按 `v1 → v2 → v3 → v4 → v5 → v6` 迁移链向前升级，GUI 与主界面命令都不经过它。若仓库版本高于当前支持版本（例如旧程序打开新仓库），打开被直接拒绝且不写入任何结构，避免旧代码按旧表形状破坏数据；不提供降级。
-- **v7 双库 DDL**：`schema/v7.rs` 分组保存根库（`repository_meta`、`library_nodes`、`artworks`、`branch_index`、`certification_index`、根清理队列、`repository_backup_runs`）与作品库（`artwork_meta`、`branches`、`history_nodes`、`history_edges`、`final_artifacts`、认证配置与记录、素材板全部表、作品内清理队列、`pending_projection`）的建表 SQL。`TABLE_OWNERSHIP` 登记每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup` 在两库各有一份，按「数据库 + 表名」判定归属。作品库删除了原先指向根库 `artworks(id)` 的外键，身份改由 `artwork_meta` 校验；`pin_board_texts` 的 `bold` / `italic` / `underline` 三列属于 v7 初始形状。根库 `artworks.migration_failed_reason` 为拆库升级的失败标记（空表示已迁移）。根库 `artworks.storage_root` 是外置作品的绝对根（`NULL` 表示库内 `artworks/<id>/`），**v7 先行预留、当前无读写**：基础版本落地即冻结 v7 表结构，外置作品届时需要补列只能走 v7 → v8 迁移。`branch_index` 还保存调度候选需要的 `source_path_key`、`created_ms`、快速检查计数、上次耗时与工作文件大小，以及 `final_artifact_locked`；这些列只服务跨作品热路径，不复制完整分支状态。作品库的 `branches`、`final_artifacts` 与 `certification_records` 触发器在业务写事务内把待投影行写入 `pending_projection`（同一键只留最新一条）。根库清理队列的 `path_kind` 除 `repository_file` / `repository_directory` / `external_file` 外还放开了 `external_directory`（外置作品的整个作品目录）：前两个按仓库根解析、`external_file` 是「用户导出物」语义，都表达不了库外目录，**取值已预留、清理执行尚未接线**，作品库队列仍只接受两种仓库内取值。DDL 在基础版本落地时冻结，功能版本不补列。拆库迁移由升级执行器调用；GUI 由开始界面显式升级并在提交后按 v7 打开仓库，新建仓库也直接建 v7。
+- **v7 双库 DDL**：`schema/v7.rs` 分组保存根库（`repository_meta`、`library_nodes`、`artworks`、`branch_index`、`certification_index`、根清理队列、`repository_backup_runs`）与作品库（`artwork_meta`、`branches`、`history_nodes`、`history_edges`、`final_artifacts`、认证配置与记录、素材板全部表、作品内清理队列、`pending_projection`）的建表 SQL。`TABLE_OWNERSHIP` 登记每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup` 在两库各有一份，按「数据库 + 表名」判定归属。作品库删除了原先指向根库 `artworks(id)` 的外键，身份改由 `artwork_meta` 校验；`pin_board_texts` 的 `bold` / `italic` / `underline` 三列属于 v7 初始形状。根库 `artworks.migration_failed_reason` 为拆库升级的失败标记（空表示已迁移）。根库 `artworks.storage_root` 是外置作品的绝对根（`NULL` 表示库内 `artworks/<id>/`）：批 10 起由导入写入、由所有作品级路径读取，v7 表结构不变，不需要 v8 迁移。`branch_index` 还保存调度候选需要的 `source_path_key`、`created_ms`、快速检查计数、上次耗时与工作文件大小，以及 `final_artifact_locked`；这些列只服务跨作品热路径，不复制完整分支状态。作品库的 `branches`、`final_artifacts` 与 `certification_records` 触发器在业务写事务内把待投影行写入 `pending_projection`（同一键只留最新一条）。根库清理队列的 `path_kind` 除 `repository_file` / `repository_directory` / `external_file` 外还放开了 `external_directory`（外置作品的作品根，库外绝对路径）：前两个按仓库根解析、`external_file` 是「用户导出物」语义，都表达不了库外目录。批 11 起它有了写入方（勾选“清理数据”）与执行入口（只删受管条目、空则移除目录），自动重放仍只处理两种仓库内取值；作品库队列仍只接受两种仓库内取值。DDL 在基础版本落地时冻结，功能版本不补列。拆库迁移由升级执行器调用；GUI 由开始界面显式升级并在提交后按 v7 打开仓库，新建仓库也直接建 v7。
 - **拆库迁移（由升级执行器调用）**：`schema/probe.rs` 是只读探测通道，用普通 `READ_WRITE`（不带 `CREATE`、不用 `immutable=1`）读取源版本与作品清单，允许 SQLite 生成 `-wal` / `-shm` 或做恢复整理，但不迁移、不改内容。`schema/source.rs` 把 v1–v5 旧库用 SQLite 在线备份 API 复制成工作副本，并在副本上跑冻结的 `v1 → v6` 链；v6 直接使用原根库。`schema/split.rs` 从 v6 源库在暂存目录构建 v7 根库与每作品库（`<staging>/lilith-artworks.sqlite3`、`<staging>/artworks/<id>.sqlite3`）：复制作品树、历史、认证、素材板、整仓备份记录与清理队列，直接由源数据初建 `branch_index` / `certification_index`，`pending_projection` 留空；单作品失败时删除半成品库、在根库作品行写入失败原因并继续，根库或投影失败才中止整次迁移。载荷不动，也不写提交授权——暂存收缩、原子替换与回退属于升级执行器。
 - **升级执行器**：`library/upgrade/` 把探测、源库准备、拆库与校验编排成一次可恢复的升级，供 headless 的 `upgrade-repository` 与开始界面共用。
   - **维护租约**：`repository_lock` 在 owner 锁库中维护一条 `maintenance` 记录（pid、角色、批次 ID、心跳）。心跳每 5 秒刷新，超过 30 秒无心跳视为中断，必须显式接管。租约有效期间，`AppState` 的仓库就绪检查、headless 预检与 owner lock 都拒绝打开或写入；它拒绝的是「打开」，不只是「写」。
@@ -61,7 +63,8 @@
 - **开库按作用域显式区分**：根级仓储只经 `storage::open_repository(root)` 打开根库；作品级入口由 `storage::ArtworkHandle`（仓库根 + 作品 ID）解析出 `artworks/<id>/artwork.sqlite3`，句柄统一连接参数并在打开时校验 `artwork_meta`，身份不一致或缺少记录按损坏处理。全部开库调用点都已是显式根作用域；历史、认证与素材板的作品级仓储统一收 `&ArtworkHandle`（`backup` 以 root + 作品 ID 自行解析句柄），作品级命令显式携带作品 ID。`ArtworkHandle::open_data` 先读根库 schema 版本：v7 打开作品库并校验身份，v6 及更早仍打开根库。版本号是唯一判据——不根据 `artwork.sqlite3` 是否存在猜测，升级残留不会让旧仓库误走多库路径。作品标题与回收站状态这类根库事实由 `library::artwork_facts(root, artwork_id)` 统一提供，作品域模块（素材板、认证、重置历史）不再在作品库连接上 JOIN `artworks` / `library_nodes`；根库时间戳写入由 `library::touch_artwork_updated_ms` 统一承担。
 - 打开既有仓库时，`validate_repository_semantics` 除受控相对路径外还校验 `branches.source_path` / `source_path_key`：该字段按设计保存仓库之外的绝对路径，因此走独立的**结构校验**（绝对路径、无设备命名空间、不在仓库目录内），**不检查文件是否存在**（工作文件会被移动或删除，打开仓库必须仍然成功），也不拒绝网络位置（NAS 是合法用法）。挡住的是「打开他人构造或分享的仓库后，路径被写成 `\\.\`、`\\?\` 之类的设备对象或仓库内部文件」——这类值只可能来自手工写入，写入侧早已拒绝。空字符串表示分支尚未选择工作文件，属于合法状态。判定逻辑集中在 `storage::validate_branch_source_path` / `platform::path::path_namespace`，都是纯词法判断，不做 canonicalize。
 - 受控相对路径校验跳过空字符串：`history_edges.delta_path` 在检查点父节点名下按设计登记 `''`（表示该边没有反向增量，取消检查点时重建），兼容列 `history_nodes.delta_path` 同样把 `''` 当作未设置。这类值不是路径，不参与相对路径校验，也不要求文件存在；否则清理过一次检查点增量的仓库会因为自己的合法记账而拒绝打开。`snapshot_path` 没有这种记账语义（读取侧把非 NULL 一律当作可用快照），仍要求非空且合法。
-- **0.4 现状**：仓库已改为每作品一库（`artworks/<id>/artwork.sqlite3`），打开旧仓库改为开始界面上的显式升级与回退。v7 双库、作品级命令与句柄、拆库迁移、升级执行器、跨作品多库化、开始界面/启动路由，以及批 7–9 的锁/调度、识别投影与素材板文字样式都已落地；GUI 主界面按 v7 打开，新建仓库直接建 v7。验收用例缺口见 `docs/planning/todo.md`。协议、暂存与失败决策见
+- **作品根语义校验**：打开 v7 仓库时 `storage::validate_storage_roots` 检查每个非空 `storage_root`：必须是绝对路径、无设备命名空间、不是盘根、不在仓库目录内；两个作品不得等价或互相嵌套；同一作品不得同时有 `storage_root` 与 `migration_failed_reason`。不加唯一索引——v7 DDL 已冻结，导入与后续“转库内”都在全仓写闸门内串行，应用层查重足够。
+- **0.4 现状**：仓库已改为每作品一库（`artworks/<id>/artwork.sqlite3`），打开旧仓库改为开始界面上的显式升级与回退。v7 双库、作品级命令与句柄、拆库迁移、升级执行器、跨作品多库化、开始界面/启动路由、批 7–9 的锁/调度、识别投影与素材板文字样式，以及批 10 的作品根与右键导入、批 11 的移出库/清理数据、回收站勾选、`external_directory` 清理与空间两栏都已落地；GUI 主界面按 v7 打开，新建仓库直接建 v7。批 12（备份选择列表与清单 v3、作品级锁、批量重定位、外置作品管理页）尚未开工。验收用例缺口见 `docs/planning/todo.md`。协议、暂存与失败决策见
   `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
 
 ## v7 跨作品功能
@@ -83,15 +86,22 @@
   或进程中断只留下待处理行，下次打开作品、启动全量重放（`replay_all`，升级自检与
   `open_existing` 的 v7 分支都会调用）或后台修复继续收敛。分支删除同时清掉该分支的认证投影，避免记录侧删除因父行已消失而漏行。
 - **永久删除**：v7 的根库事务只删除 `library_nodes` / `artworks`、两个投影表中该作品的行，
-  并把 `artworks/<id>` 整个目录登记到根清理队列；作品库与作品内队列随目录一起删除。错误
-  作品库、迁移失败作品的目录都是受管数据，不进入未引用扫描。
+  文件侧按位置分流——库内作品把 `artworks/<id>` 整个目录登记到根清理队列（作品库与作品内
+  队列随目录一起删除），外置作品默认**什么都不登记**，文件夹与作品库原样保留（重新导入就是
+  一次认领），只有用户勾选“清理数据”才登记 `external_directory`。错误作品库、迁移失败作品
+  的目录都是受管数据，不进入未引用扫描。
 - **清理与垃圾扫描**：根队列与各作品库队列分别在自己的连接与事务里处理；作品内条目用该
-  作品库的引用清单复查，根队列的作品目录条目是删除授权，不再被该作品库的记录引用阻止。
-  垃圾扫描逐作品打开作品库收集引用，只扫描该作品目录；作品库损坏或迁移失败时整块跳过。
-- **空间统计**：记录口径从根库读作品树，再逐作品合并历史、认证、素材板数据；作品库不可用
-  时跳过该作品并列入 `unavailableArtworks`，设置页在合计数字下方提示被跳过的作品数，磁盘口径
-  同样跳过它的受管理文件判定。根库与作品库的 `*.sqlite3*` 统一计入 SQLite，`.upgrade/`
-  单独列为「升级残留」。
+  作品库的引用清单复查，根队列的目录条目是删除授权，不再被该作品库的记录引用阻止。
+  垃圾扫描逐作品打开作品库收集引用，只扫描该作品目录（外置作品扫它的物理根，候选统一报
+  逻辑路径）；作品库损坏、迁移失败或离线时整块跳过并计数，不让一块盘没插就让整次扫描失败。
+- **空间统计**：记录口径从根库读作品树与位置，再逐作品合并历史、认证、素材板数据；作品库
+  不可用时跳过该作品并列入 `unavailableArtworks`，设置页在合计数字下方提示被跳过的作品数。
+  磁盘口径只遍历仓库目录：库内作品照旧比对，外置作品整块不参与（`externalArtworks` 列出
+  被排除的作品），它们的真实占用由按需入口 `scan_external_artwork_storage` 统计——只遍历
+  受管条目，离线作品只回报不可达。记录口径按位置拆成两栏（`internalRecordedBytes` /
+  `externalRecordedBytes`，各自合计与分类自洽、页面不相加），库外一栏不参与磁盘口径，因此
+  “记录与磁盘差额即异常”的告警只对库内栏成立，页面上写清这一点。根库与作品库的
+  `*.sqlite3*` 统一计入 SQLite，`.upgrade/` 单独列为「升级残留」。
 - **整仓备份与恢复**：备份前 checkpoint 根库与全部作品库，复制整个仓库但排除 `.upgrade/`，
   清单标记仍有待投影行的作品；恢复副本按 `validate_v7_repository` 校验根库与每个作品库。
   历史链 scrub、受控发布文件 scrub 与画板 DDS scrub 都按作品库逐个执行；单个作品库不可用时
@@ -100,6 +110,80 @@
   `branch_index`；最近历史写入时间与待校验节点逐个作品库统计并在内存合并。自动备份执行时
   按作品取闸门与作品操作锁，不同作品可并行到并发档位；空闲校验仍以全仓批次运行（屏障独占
   语义），按作品轮转留待后续收紧。
+
+## 外置作品与作品根
+
+拆库之后每个作品是独立数据库，因此单个作品的库与载荷可以放在仓库之外：根库仍保存作品树、
+投影与队列，作品自己的数据放在另一块盘上。批 10 改的是“文件从哪算”和“能不能打开”，批 11
+接上删除与扫描语义（移出库/清理数据、回收站勾选、空间两栏），备份与作品级锁由批 12 收尾。
+
+- **作品根**：库内作品是 `<仓库>/artworks/<id>/`；外置作品是根库 `artworks.storage_root`
+  记录的绝对路径。`NULL` 表示库内，是唯一判据，不根据目录是否存在去猜。
+- **受管条目**（唯一一处定义，`storage::ARTWORK_MANAGED_ENTRIES`）：`artwork.sqlite3`
+  （含 `-wal` / `-shm`）、`snapshots/`、`deltas/`、`temp/`、`artifacts/`、`boards/`。
+  作品根下的其它一切不是作品数据：不读、不报、不删、不进备份。五个目录与作品库共用
+  “列目录 + 引用反查”的同一套判定，不按目录加例外。导入页与作品概览写明这六项由应用管理，
+  这是唯一的提醒，不再用对话框反复确认。
+- **路径基准**：存进数据库的路径字符串一个字节都不改，作品内文件仍记 `artworks/<id>/...`，
+  只把解析基准从仓库根换成作品根。`storage::ArtworkHandle` 携带物理作品根，提供
+  `root()`、`resolve(logical)` 与 `logical_path(physical)`；读文件、写文件与清理边界三处都
+  经它解析。作品根按仓库会话缓存 `id → storage_root`，导入、移出或重新定位后失效；缓存只
+  保存位置，不保存可用性。
+- **v6 单库**：路径基准仍是仓库根（`artworks/...` 没有作品 ID 前缀），句柄按 `legacy_paths`
+  分支处理，旧仓库行为不变。
+- **清理边界**：作品库队列里的条目必须是 `artworks/<id>/` 前缀，且首段落在受管条目内，
+  否则拒绝删除（`storage::resolve_managed_artwork_path`）。根队列有两种目录条目：库内作品的
+  `artworks/<id>`（`repository_directory`）按仓库根递归删除整个目录；外置作品的
+  `external_directory` 存作品根的绝对路径，只删六项受管条目，目录“空”才用非递归删除移除。
+  两者都是用户的显式授权、都不参与自动重放，只有显式 id 才执行。
+- **判空口径**：`storage::directory_is_empty_ignoring_system_files` 忽略
+  `desktop.ini` / `Thumbs.db` / `.DS_Store`（`storage::IGNORED_SYSTEM_FILES`，导入侧的
+  “空目录”判定读同一份清单），除此之外任何条目（含空子目录）都算非空，目录保留。
+
+### 导入作品文件夹
+
+入口是作品列表的右键菜单，属于 Library 模块内的操作。选中目录按内容分四种：
+
+| 输入 | 判定 | 行为 |
+| --- | --- | --- |
+| 空目录 | 没有任何条目（忽略 `desktop.ini` / `Thumbs.db` / `.DS_Store`） | 在该目录新建作品库与首条分支，根库作品行记 `storage_root` = 该目录 |
+| 作品目录 | 顶层有可读的 `artwork.sqlite3`，`artwork_meta` 可解析 | 认领：校验格式、`artwork_id`、版本、分支归属与外键，通过后在同一个根库事务里写作品行与 `branch_index` |
+| 旧版本作品目录 | 没有 `artwork.sqlite3`，但有 `snapshots/` / `deltas/` / `artifacts/` / `boards/` / `temp/` | **拒绝**，说明它来自旧版本仓库、应先用旧版本打开那个仓库完成升级 |
+| 其它 | 非空但读不到作品库 | **导入失败**，报出具体原因，不写入任何东西 |
+
+认领或就地新建之前，先丢弃指向同一文件夹的 `external_directory` 清理条目（按路径等价键
+比较，丢弃时记日志）：清理失败留下的条目还指着这个文件夹，用户把同一份数据重新导入后，
+下一次「重试清理」就会删掉刚认领回来的作品库与历史载荷。这与“改 `storage_root` 之前先处理
+该作品的待清理条目”是同一条规则——这里没有可重放的对象，直接丢弃。
+
+- 选中目录是整仓（顶层有 `lilith-artworks.sqlite3`）时拒绝，提示改用仓库位置切换。
+- 作品 UUID 已存在于当前仓库、目录已被另一个作品记录指向（等价键比较）、与已有外置作品
+  互相嵌套、版本高于或低于根库、分支属于其它作品、外键不成立时都拒绝；拒绝不在目标目录
+  留下新文件。空目录新建同样查等价与嵌套：否则仓库下次打开会被作品根语义校验判为非法。
+- 网络位置（UNC）在导入侧拒绝：同一卷的原子替换与文件锁语义在共享目录上不成立。打开既有
+  仓库时不因此拒绝，避免仓库被整体搬到 NAS 后打不开。
+- 作品标题取文件夹名（去掉首尾空白，遵守 160 字符限制）；文件夹名不能作为标题时要求先改名。
+- 空目录导入与「新建 Artwork」结果上是同一件事，差别只有位置；两个入口的文案按结果分流。
+
+### 作品状态与版本守卫
+
+状态是两个维度，不合成一个持久化枚举：
+
+| 维度 | 来源 | 取值 |
+| --- | --- | --- |
+| 位置 | 持久：`artworks.storage_root` | 在库（`NULL`）/ 外置（绝对路径） |
+| 可用性 | 运行期派生 | 就绪 / 离线 / 未迁移；身份不符与损坏在打开作品时判定 |
+
+- 作品树摘要返回 `location`、`storageRoot` 与 `availability`。树加载**不打开作品库**：位置
+  来自根库；可用性只做存在性检查（作品根目录与 `artwork.sqlite3` 最多两次 `stat`），不缓存
+  ——盘插拔是运行期事实，把上一次的结论留在缓存里会立刻变成谎言。作品上百时，只有打开
+  作品库才会让 30 秒轮询变成持续磁盘活动。
+- 徽标为「外置」「外置 · 离线」「未迁移」；“插错盘”与“损坏”要打开作品库才知道，因此不在树
+  上猜——没有结论时不说坏。打开作品时身份不符的文案会提示检查磁盘或文件夹是否插错。
+- **作品库版本守卫**：`ArtworkHandle::open` 在身份校验之后比较 `artwork_meta.schema_version`
+  与根库版本；高于根库报“由更新版本创建”，低于报“尚未升级”，不再按旧列读新库。
+- `list_tree` 的存在性检查只服务展示；完整可用性在打开作品时判定，批量管理页（批 12）是唯一
+  “逐个真开”的入口。
 
 ## 开始界面与启动路由
 
@@ -141,13 +225,16 @@
 
 - 恢复优先返回原父分组和原排序位置。
 - 原父分组已不存在或仍在回收站时，项目恢复到树根。
-- 永久删除和清空只能从回收站执行，且都通过共享 `ConfirmDialog` 二次确认（Tauri WebView 中的原生 `window.confirm` 不可靠，禁止再用于不可逆操作）；其中一次性影响整个回收站的「清空回收站」的最终动作由滑动确认控件承担，单条永久删除沿用点击确认。应用工作流在共享运行锁和仓库 lease 内调用 Library 仓储，只把 Artwork 受控目录写入待清理队列，再提交元数据删除并运行清理；首次外部认证导出始终属于用户文件，不会由 Artwork 永久删除或清空回收站删除。仓库文件失败会返回清单并保留为可重试项。
+- 永久删除和清空只能从回收站执行，且都通过共享 `ConfirmDialog` 确认（Tauri WebView 中的原生 `window.confirm` 不可靠，禁止再用于不可逆操作）。应用工作流在共享运行锁和仓库 lease 内调用 Library 仓储，只把作品受管范围写入待清理队列，再提交元数据删除并运行清理；首次外部认证导出始终属于用户文件，不会由 Artwork 永久删除或清空回收站删除。仓库文件失败会返回清单并保留为可重试项。
+- **删除分成两个动作**（外置作品）：**移出库**只删根库的目录行、作品行与两个投影行，文件夹与作品库全部保留，之后可以原样重新导入且作品 ID 不变；**清理数据**才登记 `external_directory` 并删受管条目。库内作品的文件夹在仓库里，删元数据就该连目录一起删，因此不提供“只移出库”。这两件事在界面上表现为「默认移出库 + 勾选清理数据」，没有独立的「删文件夹」选项。
+- **两次确认与勾选列表**：第一次确认列出回收站项目，含外置作品时多出一块勾选列表（标题、路径、受管占用、可达性），**默认不勾选**，离线的行显示「盘未连接」且禁止勾选。勾选数为 0 时这一次点击就完成（不为“什么都不删”再滑一次）；勾了任何一项才进第二次滑动确认，文案写明“清空/删除 + 清理 N 个作品的受管数据（约 X）”，并注明“你自己的文件不会被删除；文件夹因此变空才会被移除”。单一回收站项目走同一结构，只列它自己包含的外置作品（`trashRootId`）。
+- 清理数据只删受管条目，判定“空”忽略系统文件，目录用非递归删除移除；删不掉的条目留在待清理队列里，可在设置页再次确认重试。队列里的库外目录条目在设置页同样按「外置作品数据」展示，确认框写明范围与用户文件不受影响。
 - 永久删除元数据时先显式删除 `final_artifacts`（级联认证记录），再删除历史节点和 Library 根，避免发布节点上的 `ON DELETE RESTRICT` 阻断已发布 Artwork 的清理；分支引用在删除历史前置空。
 - **跨领域事务登记（v6 单库）**：永久删除一个 Artwork 在一个事务内改写 `library_nodes`（回收站根）、`branches`（清空 head/分叉起点）、`final_artifacts`（级联 `certification_records`）、`history_nodes`（级联 `history_edges`）与 `pending_file_cleanup`（登记 `artworks/<id>` 目录）。这些表必须同事务：`history_nodes.created_on_branch_id` 是 `ON DELETE RESTRICT`，且「树节点已删但历史/成品还在」会让作品既无法恢复也无法清理。固定顺序（清理入队 → 清空分支引用 → 删成品/认证 → 删历史 → 删树节点）由 `library/repository/trash.rs` 的 `permanently_delete_trash_root` 维护；`permanent_deletion_rolls_back_when_a_cross_domain_delete_fails` 在删除成品时注入失败，断言回收站根、分支 head、成品、认证记录与清理队列全部保持原状。
-- **v7 永久删除**：跨库没有原子事务，改成「根库目录为准 + 作品目录整体进清理队列」。根库事务删除目录行、删除该作品的两个投影行并登记 `artworks/<id>`；历史、认证与素材板数据随作品库目录一起在清理执行时消失。清理完成前作品库文件仍在原位，但任何入口都以根库目录判断作品是否存在。
+- **v7 永久删除**：跨库没有原子事务，改成「根库目录为准 + 文件侧按位置分流」。根库事务删除目录行、删除该作品的两个投影行，库内作品登记 `artworks/<id>`（执行时整个目录消失），外置作品只有被勾选时才登记 `external_directory`（执行时只删受管条目）。历史、认证与素材板数据都在作品库里，随文件侧动作一起消失或保留。清理完成前作品库文件仍在原位，但任何入口都以根库目录判断作品是否存在。
 - Artwork 内部的历史节点裁剪不使用项目回收站，仍按历史图规则直接永久删除。
 
-分支表保存连续自动备份失败次数、下一次重试时间和待确认的自动备份关闭通知；认证记录的仓库副本路径为非空约束；`pending_file_cleanup` 队列规定：仓库文件/目录只保存相对路径并在执行前校验仓库边界；仅发布创建失败等应用仍拥有外部临时结果的流程登记外部文件，取消发布不删除用户的首次导出文件。成功项出队，失败项记录错误；应用启动时的自动重放与页面「全部重试」都只处理仓库内条目，外部文件条目必须在设置页逐条确认后凭显式 id 执行（空 id 不等于「处理全部」），细节见 `docs/modules/history-and-backup.md`。
+分支表保存连续自动备份失败次数、下一次重试时间和待确认的自动备份关闭通知；认证记录的仓库副本路径为非空约束；`pending_file_cleanup` 队列规定：仓库文件/目录只保存相对路径并在执行前校验仓库边界；仅发布创建失败等应用仍拥有外部临时结果的流程登记外部文件，取消发布不删除用户的首次导出文件。成功项出队，失败项记录错误；应用启动时的自动重放与页面「全部重试」都只处理仓库内条目，库外条目（外部文件与外置作品数据）必须在设置页逐条确认后凭显式 id 执行（空 id 不等于「处理全部」），细节见 `docs/modules/history-and-backup.md`。
 
 清理命令仍由应用层拥有；Library 通过注入回调重试失败项。作品树的 Artwork 摘要包含自动备份关闭通知计数；应用层提供确认命令和 `get_backup_disable_notice_target` 导航查询，后者通过 History 公开仓储能力稳定选择一个仍在作品树中的待处理分支。告警中的“查看分支设置”只打开对应 Artwork 的历史页并选择该分支，不确认通知；“知道了”继续独立确认当前全部 Artwork 通知。前端在成功写操作的 `repositoryChanged` 事件上即时刷新摘要，并以 30 秒轮询兜底后台自动备份等不经过 coordinator 事件的写库，从而显示调度产生的新通知。跨 Library、Authenticity 和应用层复用的清理结果 DTO 位于 `src/shared/fileCleanup.ts`，不再反向导入 `src/app/types.ts`。
 
@@ -159,10 +246,12 @@ list_library_tree
 search_library
 create_library_group
 create_library_artwork
+import_library_artwork
 rename_library_node
 move_library_nodes
 trash_library_nodes
 list_library_trash
+list_library_trash_external_artworks
 restore_library_trash
 permanently_delete_library_trash
 empty_library_trash
@@ -180,6 +269,14 @@ run_startup_self_check
 clear_stale_startup_maintenance
 create_startup_backup
 quit_application
+```
+
+仓储空间：
+
+```text
+get_repository_storage_overview
+scan_repository_storage_disk
+scan_external_artwork_storage
 ```
 
 升级的取消复用 `cancel_backup_operation`（两者共用同一个任务令牌）；headless 的显式升级入口是

@@ -1,5 +1,6 @@
 import {
   FileImage,
+  FolderInput,
   FolderPlus,
   LoaderCircle,
   ChevronsUp,
@@ -20,6 +21,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { CleanupReport } from "../../shared/fileCleanup";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import type { ConfirmView } from "../../shared/ConfirmDialog";
@@ -100,8 +102,8 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
   const {
     tree, loading, operationBusy: libraryOperationBusy, expandedIds, setExpandedIds, selectedIds, setSelectedIds,
     anchorId, setAnchorId, activeId, setActiveId, query, setQuery, searchResults,
-    setSearchResults, searching, trashEntries, cleanupFailures, retryCleanup, loadTrash,
-    createGroup, createArtwork, renameNode, trashNodes, moveNodes, restoreTrash,
+    setSearchResults, searching, trashEntries, trashExternalArtworks, cleanupFailures, retryCleanup, loadTrash,
+    createGroup, createArtwork, importArtwork, renameNode, trashNodes, moveNodes, restoreTrash,
     permanentlyDeleteTrash, emptyTrash, acknowledgeBackupDisableNotices,
   } = controller;
   const operationBusy = libraryOperationBusy || repositoryWriteGuard.disabled;
@@ -171,6 +173,19 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       x: event.clientX,
       y: event.clientY,
     });
+  };
+
+  const chooseImportFolder = async (parentId: string | null) => {
+    setContext(null);
+    setNewMenu(null);
+    const selected = await open({ directory: true, multiple: false, title: "导入作品文件夹" });
+    if (typeof selected !== "string") return;
+    try {
+      await importArtwork(parentId, selected);
+      if (parentId) setExpandedIds((current) => new Set([...current, parentId]));
+    } catch {
+      // 错误已由 runMutation 接到统一提示通道。
+    }
   };
 
   const beginTrashMove = (node: LibraryNode) => {
@@ -274,6 +289,12 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
           label: "新建 Artwork",
           icon: <FileImage aria-hidden="true" size={16} />,
           onClick: () => setEditor({ mode: "artwork", parentId: creationParent(node), node: null }),
+        },
+        {
+          key: "import-artwork",
+          label: "导入作品文件夹…",
+          icon: <FolderInput aria-hidden="true" size={16} />,
+          onClick: () => void chooseImportFolder(creationParent(node)),
         },
       );
     }
@@ -524,6 +545,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       {trashOpen && (
         <TrashDialog
           entries={trashEntries}
+          externalArtworks={trashExternalArtworks}
           busy={operationBusy}
           cleanupFailures={cleanupFailures}
           onClose={() => setTrashOpen(false)}
@@ -531,12 +553,12 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
             await restoreTrash(entry.id);
             setExpandedIds((current) => new Set(current));
           }}
-          onDelete={async (entry) => {
-            await permanentlyDeleteTrash([entry.id]);
+          onDelete={async (entry, cleanDataArtworkIds) => {
+            await permanentlyDeleteTrash([entry.id], cleanDataArtworkIds);
           }}
-          onEmpty={async () => {
+          onEmpty={async (cleanDataArtworkIds) => {
             if (!trashEntries.length) return;
-            await emptyTrash();
+            await emptyTrash(cleanDataArtworkIds);
           }}
           onRetryCleanup={retryCleanup}
         />

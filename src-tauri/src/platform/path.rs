@@ -13,7 +13,19 @@ use std::path::Path;
 /// 不访问文件系统。
 pub(crate) fn display_path(path: &Path) -> String {
     let value = path.to_string_lossy();
-    value.strip_prefix(r"\\?\").unwrap_or(&value).to_owned()
+    let Some(rest) = value.strip_prefix(r"\\?\") else {
+        return value.into_owned();
+    };
+    // `\\?\UNC\server\share` 是网络路径的 verbatim 形式。只剥前缀会得到
+    // `UNC\server\share`：既不是绝对路径，也不再被 [`path_namespace`] 识别为网络，
+    // 导入校验因此报出与事实不符的「必须使用绝对路径」。还原成 `\\server\share`。
+    if rest
+        .get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case("UNC\\"))
+    {
+        return format!(r"\\{}", &rest[4..]);
+    }
+    rest.to_owned()
 }
 
 /// 路径的命名空间分类。只做**词法**判断，不访问文件系统：读取侧校验要能在文件
@@ -123,6 +135,22 @@ mod tests {
         assert_eq!(
             path_namespace(r"\Device\HarddiskVolume1\x"),
             PathNamespace::Device
+        );
+    }
+
+    #[test]
+    fn display_strips_only_the_device_prefix() {
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\work\a.psd")),
+            r"C:\work\a.psd"
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\nas\share\a.psd")),
+            r"\\nas\share\a.psd"
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\nas\share\a.psd")),
+            r"\\nas\share\a.psd"
         );
     }
 

@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(error, TRANSFER_CANCELLED);
 
         // 整笔回滚：条目与 DDS 都不该留下（画板目录压根没被创建）。
-        let expected_directory = board_directory(&root, &artwork_id, board.board_id);
+        let expected_directory = board_directory(&root, &artwork_id, board.board_id).unwrap();
         assert!(
             !expected_directory.exists()
                 || fs::read_dir(&expected_directory).unwrap().next().is_none(),
@@ -1407,6 +1407,7 @@ mod tests {
             assert_eq!(kind, index as i64, "条目类型顺序应与复制记录一致");
         }
         let pasted_bitmap_path = board_directory(&root, &artwork_id, target.board_id)
+            .unwrap()
             .join(format!("{}.dds", new_ids[0]));
         assert!(pasted_bitmap_path.is_file());
         assert_eq!(

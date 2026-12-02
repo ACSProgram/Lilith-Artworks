@@ -195,22 +195,42 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
 
       {externalCleanupTarget && (
         <ConfirmDialog
-          view={{
-            icon: <Trash2 size={20} />,
-            eyebrow: "仓库外文件 · 不可撤销",
-            title: "确认删除这个仓库外文件",
-            subject: externalCleanupTarget.path,
-            description: "该文件位于仓库之外，删除后无法从仓库恢复；仅在它确实是应用写出的认证导出残留时才应删除。",
-            detail: [
-              `所属作品：${externalCleanupTarget.artworkTitle ?? "未知"}`,
-              `期望 SHA-256：${externalCleanupTarget.expectedSha256 ?? "未记录"}`,
-              "删除前会再比对文件摘要；内容已变化的文件会被保留。",
-            ].join("\n"),
-            action: "删除这个文件",
-            danger: true,
-            emphasis: true,
-            slideToConfirm: true,
-          }}
+          view={externalCleanupTarget.pathKind === "external_directory"
+            ? {
+              icon: <Trash2 size={20} />,
+              eyebrow: "外置作品 · 不可撤销",
+              title: "清理这个作品的受管数据",
+              subject: externalCleanupTarget.path,
+              description: "将删除作品文件夹里的作品库、快照、增量、成品、画板与暂存数据。"
+                + "文件夹里的其它文件不会被删除；只有文件夹因此变空时才会被移除。",
+              detail: [
+                // 作品行已随永久删除消失，标题查不到时用文件夹名标识这份数据。
+                `所属作品：${externalCleanupTarget.artworkTitle
+                  ?? externalCleanupTarget.path.split(/[\\/]/).filter(Boolean).pop()
+                  ?? "未知"}`,
+                "删不掉的条目会留在队列里，可以再次确认重试。",
+              ].join("\n"),
+              action: "清理受管数据",
+              danger: true,
+              emphasis: true,
+              slideToConfirm: true,
+            }
+            : {
+              icon: <Trash2 size={20} />,
+              eyebrow: "仓库外文件 · 不可撤销",
+              title: "确认删除这个仓库外文件",
+              subject: externalCleanupTarget.path,
+              description: "该文件位于仓库之外，删除后无法从仓库恢复；仅在它确实是应用写出的认证导出残留时才应删除。",
+              detail: [
+                `所属作品：${externalCleanupTarget.artworkTitle ?? "未知"}`,
+                `期望 SHA-256：${externalCleanupTarget.expectedSha256 ?? "未记录"}`,
+                "删除前会再比对文件摘要；内容已变化的文件会被保留。",
+              ].join("\n"),
+              action: "删除这个文件",
+              danger: true,
+              emphasis: true,
+              slideToConfirm: true,
+            }}
           busy={maintenance.cleanupBusy}
           onCancel={() => setExternalCleanupTarget(null)}
           onConfirm={() => {

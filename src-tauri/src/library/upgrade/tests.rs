@@ -101,6 +101,7 @@ fn seed(version: i64, artwork_count: usize, with_failure: bool) -> Fixture {
             )
             .unwrap();
         let payload = storage::artwork_directory(&root, &artwork_id)
+            .unwrap()
             .join("snapshots")
             .join(format!("{history_id}.lbc"));
         fs::create_dir_all(payload.parent().unwrap()).unwrap();
@@ -135,6 +136,7 @@ fn seed(version: i64, artwork_count: usize, with_failure: bool) -> Fixture {
     }
 
     let payload = storage::artwork_directory(&root, &artworks[0])
+        .unwrap()
         .join("snapshots")
         .read_dir()
         .unwrap()
@@ -205,7 +207,11 @@ fn upgrades_every_supported_source_version() {
             )
             .unwrap();
         assert_eq!(Some(batch), report.batch_id);
-        assert!(storage::artwork_database_path(&fixture.root, &fixture.artworks[0]).is_file());
+        assert!(
+            storage::artwork_database_path(&fixture.root, &fixture.artworks[0])
+                .unwrap()
+                .is_file()
+        );
         let artwork = fixture.artwork_connection(&fixture.artworks[0]);
         assert_eq!(
             artwork
@@ -292,7 +298,9 @@ fn continue_requires_the_explicit_delete_switch_and_marks_the_failure() {
         )
         .unwrap();
     assert!(marker.is_some());
-    assert!(!storage::artwork_database_path(&fixture.root, failed).exists());
+    assert!(!storage::artwork_database_path(&fixture.root, failed)
+        .unwrap()
+        .exists());
     // 失败作品的载荷仍在；旧根库仍在自检窗口内。
     assert!(fixture.payload.is_file());
     assert!(fixture.staging().old_root_path().is_file());
@@ -332,7 +340,7 @@ fn rollback_removes_a_moved_artwork_database_even_without_a_moved_record() {
     state::save_state(&directory, &current).unwrap();
 
     // 模拟「作品库已移动、状态还来不及记录」的中断窗口。
-    let destination = storage::artwork_database_path(&fixture.root, &fixture.artworks[0]);
+    let destination = storage::artwork_database_path(&fixture.root, &fixture.artworks[0]).unwrap();
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
     let connection = storage::create_database(&destination).unwrap();
     crate::library::schema::create_v7_artwork(&connection, &fixture.artworks[0]).unwrap();

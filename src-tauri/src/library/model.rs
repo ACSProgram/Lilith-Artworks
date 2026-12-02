@@ -51,6 +51,28 @@ pub(crate) struct ArtworkSummary {
     pub(crate) primary_branch: Option<PrimaryBranch>,
     /// 拆库升级时该作品迁移失败的原因。非空表示作品库不存在，但载荷仍是受管数据。
     pub(crate) migration_failed_reason: Option<String>,
+    /// 位置：在库（`NULL`）或外置（根库记录的绝对路径）。
+    pub(crate) location: ArtworkLocation,
+    /// 外置作品的根路径；库内作品为 `null`。
+    pub(crate) storage_root: Option<String>,
+    /// 运行期派生、不落库的可用性。树加载只做存在性检查（作品根与作品库），因此这里只区分
+    /// 「就绪 / 离线 / 未迁移」；身份不符与库损坏在打开作品时判定。
+    pub(crate) availability: ArtworkAvailability,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ArtworkLocation {
+    Internal,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ArtworkAvailability {
+    Ready,
+    Offline,
+    NotMigrated,
 }
 
 #[derive(Debug, Clone, Serialize)]

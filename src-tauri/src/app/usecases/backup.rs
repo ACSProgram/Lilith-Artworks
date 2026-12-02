@@ -8,7 +8,7 @@ use crate::{
     },
     authenticity, backup, cleanup,
     contracts::BackupVerificationMode,
-    history, pin_board, storage,
+    history, pin_board,
 };
 
 pub(crate) fn commit(
@@ -228,7 +228,7 @@ pub(crate) fn set_checkpoint(
             Err(error) => {
                 // 事务没有成功，刚写出的增量没有任何记录指向它。
                 if let Some((relative, _)) = rebuilt {
-                    if let Ok(path) = storage::resolve_path(root, &relative) {
+                    if let Ok(path) = handle.resolve(&relative) {
                         let _ = std::fs::remove_file(path);
                     }
                 }
@@ -384,6 +384,7 @@ mod tests {
     use crate::backup::worker;
     use crate::backup::BackupState;
     use crate::cancel::CancelToken;
+    use crate::storage;
     use std::{fs, io::Write, path::Path, sync::Arc};
 
     /// 仓库 + 分支 + 仓库外的工作文件。与 `backup::scheduler` 的测试夹具同构。

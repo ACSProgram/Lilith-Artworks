@@ -11,11 +11,13 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use crate::storage::{database_error, new_id, normalize_source_path, now_ms, validate_title};
+use crate::storage::{
+    artwork_root_present, database_error, new_id, normalize_source_path, now_ms, validate_title,
+};
 
 use super::super::model::{
-    ArtworkSummary, CreatedArtwork, LibraryNode, LibrarySearchResult, LibraryTree,
-    MoveLibraryNodesRequest, PrimaryBranch,
+    ArtworkAvailability, ArtworkLocation, ArtworkSummary, CreatedArtwork, LibraryNode,
+    LibrarySearchResult, LibraryTree, MoveLibraryNodesRequest, PrimaryBranch,
 };
 use super::open;
 
@@ -151,14 +153,7 @@ pub(crate) fn create_artwork(
     let now = now_ms()?;
     let artwork_id = new_id();
     let branch_id = new_id();
-    let position: i64 = transaction
-        .query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
-             WHERE parent_id IS ?1 AND trashed_ms IS NULL",
-            [parent_id],
-            |row| row.get(0),
-        )
-        .map_err(database_error)?;
+    let position = next_position(&transaction, parent_id)?;
     transaction
         .execute(
             "INSERT INTO library_nodes
@@ -212,10 +207,10 @@ fn create_split_artwork(
     let now = now_ms()?;
     let artwork_id = new_id();
     let branch_id = new_id();
-    let directory = crate::storage::artwork_directory(root, &artwork_id);
+    let directory = crate::storage::artwork_directory(root, &artwork_id)?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("无法创建作品目录 {}：{error}", directory.display()))?;
-    let database = crate::storage::artwork_database_path(root, &artwork_id);
+    let database = crate::storage::artwork_database_path(root, &artwork_id)?;
 
     let created = (|| -> Result<(), String> {
         let connection = crate::storage::create_database(&database)?;
@@ -248,14 +243,7 @@ fn create_split_artwork(
         let mut connection = open(root)?;
         let transaction = connection.transaction().map_err(database_error)?;
         ensure_group_parent(&transaction, parent_id)?;
-        let position: i64 = transaction
-            .query_row(
-                "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
-                 WHERE parent_id IS ?1 AND trashed_ms IS NULL",
-                [parent_id],
-                |row| row.get(0),
-            )
-            .map_err(database_error)?;
+        let position = next_position(&transaction, parent_id)?;
         transaction
             .execute(
                 "INSERT INTO library_nodes
@@ -277,6 +265,7 @@ fn create_split_artwork(
         return Err(error);
     }
 
+    crate::storage::invalidate_artwork_roots(root);
     if let Err(error) = crate::projection::apply_artwork(root, &artwork_id) {
         // 投影滞后不影响新建成功：作品树仍可见，下一次打开或启动会收敛。
         log::warn!("新建作品 {artwork_id} 后投影应用失败，待重放：{error}");
@@ -375,6 +364,21 @@ pub(crate) fn move_nodes(
     list_tree(root)
 }
 
+/// 下一个同级位置：未进回收站的兄弟里的 `MAX(position) + 1`。
+pub(super) fn next_position(
+    transaction: &Transaction<'_>,
+    parent_id: Option<&str>,
+) -> Result<i64, String> {
+    transaction
+        .query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
+             WHERE parent_id IS ?1 AND trashed_ms IS NULL",
+            [parent_id],
+            |row| row.get(0),
+        )
+        .map_err(database_error)
+}
+
 pub(super) fn create_group_id(
     root: &Path,
     parent_id: Option<&str>,
@@ -386,14 +390,7 @@ pub(super) fn create_group_id(
     ensure_group_parent(&transaction, parent_id)?;
     let id = new_id();
     let now = now_ms()?;
-    let position: i64 = transaction
-        .query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
-             WHERE parent_id IS ?1 AND trashed_ms IS NULL",
-            [parent_id],
-            |row| row.get(0),
-        )
-        .map_err(database_error)?;
+    let position = next_position(&transaction, parent_id)?;
     transaction
         .execute(
             "INSERT INTO library_nodes
@@ -492,6 +489,10 @@ fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, Str
                 backup_disable_notice_count: primary.map_or(0, |(_, _, count)| *count),
                 primary_branch: primary.map(|(branch, _, _)| branch.clone()),
                 migration_failed_reason: None,
+                // v6 单库没有 storage_root，作品数据都在仓库内。
+                location: ArtworkLocation::Internal,
+                storage_root: None,
+                availability: ArtworkAvailability::Ready,
             });
         }
     }
@@ -565,12 +566,16 @@ fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
         .map_err(database_error)?;
 
     let descriptions = connection
-        .prepare("SELECT id, description, migration_failed_reason FROM artworks")
+        .prepare("SELECT id, description, migration_failed_reason, storage_root FROM artworks")
         .map_err(database_error)?
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                (row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?),
+                (
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ),
             ))
         })
         .map_err(database_error)?
@@ -584,16 +589,28 @@ fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
         } else {
             artwork_count += 1;
             let primary = branch_by_artwork.get(&node.id);
-            let (description, migration_failed_reason) = descriptions
-                .get(&node.id)
-                .map(|(description, reason)| (description.clone(), reason.clone()))
-                .unwrap_or_default();
+            let (description, migration_failed_reason, storage_root) =
+                descriptions.get(&node.id).cloned().unwrap_or_default();
+            let availability = if migration_failed_reason.is_some() {
+                ArtworkAvailability::NotMigrated
+            } else if artwork_root_present(root, &node.id) {
+                ArtworkAvailability::Ready
+            } else {
+                ArtworkAvailability::Offline
+            };
             node.artwork = Some(ArtworkSummary {
                 description,
                 branch_count: primary.map_or(0, |(_, count, _)| *count),
                 backup_disable_notice_count: primary.map_or(0, |(_, _, count)| *count),
                 primary_branch: primary.map(|(branch, _, _)| branch.clone()),
+                location: if storage_root.is_some() {
+                    ArtworkLocation::External
+                } else {
+                    ArtworkLocation::Internal
+                },
+                storage_root,
                 migration_failed_reason,
+                availability,
             });
         }
     }
@@ -788,7 +805,7 @@ pub(super) fn normalize_siblings(
     update_sibling_positions(transaction, &siblings)
 }
 
-fn ensure_group_parent(
+pub(super) fn ensure_group_parent(
     transaction: &Transaction<'_>,
     parent_id: Option<&str>,
 ) -> Result<(), String> {
@@ -1037,7 +1054,8 @@ mod tests {
         std::fs::write(&source, b"source").unwrap();
 
         let created = create_artwork(&fixture.root, None, "New", "Main", &source, false).unwrap();
-        let database = crate::storage::artwork_database_path(&fixture.root, &created.artwork_id);
+        let database =
+            crate::storage::artwork_database_path(&fixture.root, &created.artwork_id).unwrap();
         assert!(database.is_file());
         let root = fixture.root_connection();
         let node: i64 = root

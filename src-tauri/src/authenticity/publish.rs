@@ -138,8 +138,9 @@ pub(crate) fn publish(
     let stored_destination =
         repository::certification_storage_path(handle, &request.branch_id, &record_id)
             .map_err(AuthenticityError::Task)?;
-    let stored_relative =
-        storage::relative_path(root, &stored_destination).map_err(AuthenticityError::Task)?;
+    let stored_relative = handle
+        .logical_path(&stored_destination)
+        .map_err(AuthenticityError::Task)?;
     ensure_not_cancelled(operation)?;
     // 清理意图提交后必须走完原子发布/恢复序列：在中间中断会把部分成功暴露给调用方。
     let (external_id, stored_id) = {

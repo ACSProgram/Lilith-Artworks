@@ -13,6 +13,7 @@ import type {
   RepositoryBackupRun,
   RepositoryScrubReport,
   RepositoryStatus,
+  ExternalArtworkStorage,
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
   SettingsSnapshot,
@@ -76,6 +77,8 @@ export const appApi = {
     invokeCommand<RepositoryStorageOverview>("get_repository_storage_overview"),
   scanRepositoryStorageDisk: () =>
     invokeCommand<RepositoryStorageDiskScan>("scan_repository_storage_disk"),
+  scanExternalArtworkStorage: () =>
+    invokeCommand<ExternalArtworkStorage[]>("scan_external_artwork_storage"),
   acknowledgeBackupDisableNotices: (artworkIds: string[]) =>
     invokeCommand<void>("acknowledge_backup_disable_notices", { artworkIds }),
   getBackupDisableNoticeTarget: () =>

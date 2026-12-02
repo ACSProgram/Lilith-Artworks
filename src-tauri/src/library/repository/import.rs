@@ -1,0 +1,814 @@
+//! 导入作品文件夹：空目录新建、已有作品库认领、旧版本目录拒绝。
+//!
+//! 入口是作品列表的右键菜单。选中的目录按内容分四种（空目录 / 作品目录 / 旧版本
+//! 作品目录 / 其它），判定只看目录里的内容，不根据目录名猜。认领成功后才写根库；
+//! 任何一步失败都不在目标目录里留下新文件，也不写入半截根库记录。
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+
+use crate::{cleanup, platform::path::equivalence_key, projection, storage};
+
+use super::super::model::LibraryTree;
+use super::tree::{ensure_group_parent, list_tree, next_position};
+
+/// 旧版本作品目录的载荷特征：没有 `artwork.sqlite3`，但有这些受管条目的残留。
+const LEGACY_PAYLOAD_ENTRIES: [&str; 5] = ["snapshots", "deltas", "artifacts", "boards", "temp"];
+
+pub(crate) fn import_artwork_and_list(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    backup_quick_enabled: bool,
+) -> Result<LibraryTree, String> {
+    import_artwork(root, parent_id, directory, backup_quick_enabled)?;
+    list_tree(root)
+}
+
+/// 导入一个作品文件夹，返回新作品 ID。
+pub(crate) fn import_artwork(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    backup_quick_enabled: bool,
+) -> Result<String, String> {
+    if storage::repository_schema_version(root)? != storage::SPLIT_SCHEMA_VERSION {
+        return Err("当前仓库不是每作品一库的格式；请先在开始界面完成仓库升级".into());
+    }
+    let metadata =
+        fs::metadata(directory).map_err(|error| format!("无法读取所选文件夹：{error}"))?;
+    if !metadata.is_dir() {
+        return Err("所选路径不是文件夹".into());
+    }
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| format!("无法访问所选文件夹：{error}"))?;
+    let directory_value = crate::platform::path::display_path(&directory);
+    storage::validate_storage_root_candidate(root, &directory_value)?;
+    ensure_not_repository(directory.as_path())?;
+
+    let entries = read_entries(&directory)?;
+    if entries
+        .iter()
+        .any(|name| name == storage::ARTWORK_DATABASE_NAME)
+    {
+        return claim_existing_artwork(root, parent_id, &directory, &directory_value);
+    }
+    if entries.is_empty() {
+        return create_artwork_in_place(
+            root,
+            parent_id,
+            &directory,
+            &directory_value,
+            backup_quick_enabled,
+        );
+    }
+    if looks_like_legacy_artwork(&entries) {
+        return Err(
+            "该文件夹来自旧版本仓库：请先用旧版本软件打开它所属的仓库完成升级，再导入这个作品文件夹"
+                .into(),
+        );
+    }
+    Err("所选文件夹既不是空文件夹，也不包含作品库（artwork.sqlite3）；未做任何改动".into())
+}
+
+/// 目录内容是整仓时拒绝：否则会把仓库当成一个作品导入。
+fn ensure_not_repository(directory: &Path) -> Result<(), String> {
+    if directory.join(storage::DATABASE_NAME).is_file() {
+        return Err("所选文件夹是一个作品仓库，不是单个作品；请改用仓库位置切换".into());
+    }
+    Ok(())
+}
+
+/// 目录里的条目名（已忽略系统文件）。
+///
+/// 非 UTF-8 名字记成空字符串：调用方只关心「有哪些名字」，而空名字既不匹配作品库、
+/// 也让目录算作非空——宁可拒绝，也不把作品写进一个“看起来空”的目录。
+fn read_entries(directory: &Path) -> Result<Vec<String>, String> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|error| format!("无法读取所选文件夹：{error}"))?
+    {
+        let entry = entry.map_err(|error| format!("无法读取所选文件夹：{error}"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            entries.push(String::new());
+            continue;
+        };
+        if storage::is_ignored_system_file(name) {
+            continue;
+        }
+        entries.push(name.to_owned());
+    }
+    Ok(entries)
+}
+
+fn looks_like_legacy_artwork(entries: &[String]) -> bool {
+    entries.iter().any(|name| {
+        LEGACY_PAYLOAD_ENTRIES
+            .iter()
+            .any(|legacy| name.eq_ignore_ascii_case(legacy))
+    })
+}
+
+fn artwork_title(directory: &Path) -> Result<String, String> {
+    let name = directory
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("无法从作品文件夹名得到标题；请重命名文件夹后重试")?;
+    storage::validate_title(name, "作品标题")
+        .map_err(|error| format!("作品文件夹名不能作为标题：{error}；请重命名文件夹后重试"))?;
+    Ok(name.trim().to_owned())
+}
+
+/// 空目录：直接在该目录新建作品库与首条分支，根库记 `storage_root`。
+fn create_artwork_in_place(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    directory_value: &str,
+    backup_quick_enabled: bool,
+) -> Result<String, String> {
+    let artwork_id = storage::new_id();
+    let branch_id = storage::new_id();
+    let title = artwork_title(directory)?;
+    let now = storage::now_ms()?;
+    let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+    if database.exists() {
+        return Err("该文件夹里已有作品库；请刷新后重试".into());
+    }
+
+    let created = (|| -> Result<(), String> {
+        let connection = storage::create_database(&database)?;
+        crate::library::schema::create_v7_artwork(&connection, &artwork_id)?;
+        connection
+            .execute(
+                "INSERT INTO branches
+                 (id, artwork_id, title, source_path, source_path_key, backup_quick_enabled,
+                  created_ms, updated_ms)
+                 VALUES (?1, ?2, '主分支', '', '', ?3, ?4, ?4)",
+                params![branch_id, artwork_id, i64::from(backup_quick_enabled), now],
+            )
+            .map_err(storage::database_error)?;
+        Ok(())
+    })();
+    if let Err(error) = created {
+        // 目录原本是空的：这里只清理本次写出的作品库文件。
+        let _ = storage::remove_database_files(&database, "新建的作品库");
+        return Err(error);
+    }
+
+    let root_result = write_root_rows(
+        root,
+        parent_id,
+        &artwork_id,
+        &title,
+        Some(directory_value),
+        now,
+    );
+    if let Err(error) = root_result {
+        let _ = storage::remove_database_files(&database, "新建的作品库");
+        return Err(error);
+    }
+
+    if let Err(error) = projection::rebuild_branch_index(root, &artwork_id) {
+        // 投影滞后不影响导入成功：树仍可见，下一次打开或启动会收敛。
+        log::warn!("导入作品 {artwork_id} 后投影重建失败，待重放：{error}");
+    }
+    Ok(artwork_id)
+}
+
+/// 已有作品库：校验身份与版本后认领，按作品库分支重建根库投影。
+fn claim_existing_artwork(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    directory_value: &str,
+) -> Result<String, String> {
+    let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+    if !database.is_file() {
+        return Err("作品库不是普通文件；未做任何改动".into());
+    }
+    // 先记下 sidecar 是否原本存在，再打开作品库：SQLite 可能为读写打开新建它们。
+    let sidecars = claim_sidecars(&database);
+    let connection = open_for_claim(&database)?;
+    let artwork_id = read_artwork_identity(&connection)?;
+    storage::validate_uuid(&artwork_id, "作品库中的作品 ID")?;
+    let version: i64 = read_meta(&connection, "schema_version")?
+        .parse()
+        .map_err(|_| "作品库的版本记录无效".to_owned())?;
+    let root_version = storage::repository_schema_version(root)?;
+    if version != root_version {
+        let direction = if version > root_version {
+            "该作品由更新版本的软件创建，请先升级仓库"
+        } else {
+            "该作品的库版本低于当前仓库，需要先升级"
+        };
+        return Err(format!(
+            "{direction}（作品库 v{version}，仓库 v{root_version}）；未做任何改动"
+        ));
+    }
+    ensure_consistent_artwork(&connection, &artwork_id)?;
+    let title = artwork_title(directory)?;
+    let now = storage::now_ms()?;
+
+    // 收尾必须在所有退出路径上执行：被拒绝的目录不能留下本次打开新建的 sidecar。
+    let claimed = write_claim_rows(
+        root,
+        parent_id,
+        directory_value,
+        &artwork_id,
+        &title,
+        now,
+        &connection,
+    );
+    checkpoint_and_drop_for_claim(connection, sidecars);
+    claimed?;
+    storage::invalidate_artwork_roots(root);
+    Ok(artwork_id)
+}
+
+/// 认领成功时要写的根库记录，全部在同一个事务里。
+fn write_claim_rows(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory_value: &str,
+    artwork_id: &str,
+    title: &str,
+    now: i64,
+    artwork_connection: &Connection,
+) -> Result<(), String> {
+    let mut root_connection = storage::open_repository(root)?;
+    let transaction = root_connection
+        .transaction()
+        .map_err(storage::database_error)?;
+    for (existing_id, existing_root) in load_existing_storage_roots(&transaction)? {
+        if existing_id == artwork_id {
+            return Err("当前仓库里已有相同 ID 的作品；未做任何改动".into());
+        }
+        if let Some(existing_root) = existing_root {
+            ensure_distinct_location(artwork_id, directory_value, &existing_id, &existing_root)?;
+        }
+    }
+    ensure_group_parent(&transaction, parent_id)?;
+    let position = next_position(&transaction, parent_id)?;
+    transaction
+        .execute(
+            "INSERT INTO library_nodes
+             (id, parent_id, kind, title, position, created_ms, updated_ms)
+             VALUES (?1, ?2, 'artwork', ?3, ?4, ?5, ?5)",
+            params![artwork_id, parent_id, title, position, now],
+        )
+        .map_err(storage::database_error)?;
+    transaction
+        .execute(
+            "INSERT INTO artworks (id, created_ms, updated_ms, storage_root)
+             VALUES (?1, ?2, ?2, ?3)",
+            params![artwork_id, now, directory_value],
+        )
+        .map_err(storage::database_error)?;
+    // 认领的作品可能已带分支与认证记录：两份根库投影都要按作品库重建，
+    // 否则认证搜索会一直漏掉它，直到用户手动重建索引。
+    projection::write_branch_index(&transaction, artwork_connection, artwork_id)?;
+    projection::write_certification_index(&transaction, artwork_connection, artwork_id)?;
+    discard_stale_external_cleanup(&transaction, directory_value)?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 作品库的两个 sidecar 路径，以及它们是否在本次认领前就已存在。
+fn claim_sidecars(database: &Path) -> [(PathBuf, bool); 2] {
+    ["-wal", "-shm"].map(|suffix| {
+        let mut value = database.as_os_str().to_os_string();
+        value.push(suffix);
+        let path = PathBuf::from(value);
+        let existed = path.exists();
+        (path, existed)
+    })
+}
+
+/// 认领结束时的收尾：先把 WAL 合回主库，再删除本次新建的 sidecar。
+///
+/// `PRAGMA wal_checkpoint` 失败（例如另一进程占用）时不删除，避免丢掉已提交的
+/// WAL 内容；下一次正常关闭 SQLite 会自行收敛。
+fn checkpoint_and_drop_for_claim(connection: Connection, sidecars: [(PathBuf, bool); 2]) {
+    let checkpointed = connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|busy| busy == 0)
+        .unwrap_or(false);
+    drop(connection);
+    if checkpointed {
+        for (path, existed_before) in sidecars {
+            if !existed_before {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// 认领时读取作品库：只读打开，不建表、不迁移。带 `-wal` 的新库允许回退到读写
+/// 打开（SQLite 需要 `-shm`），但不会写入任何业务数据。
+fn open_for_claim(database: &Path) -> Result<Connection, String> {
+    match Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(connection) => Ok(connection),
+        Err(_) => storage::open_database(database),
+    }
+}
+
+fn read_artwork_identity(connection: &Connection) -> Result<String, String> {
+    let format = read_meta(connection, "format")?;
+    if format != crate::library::schema::REPOSITORY_FORMAT {
+        return Err("作品库格式标识不匹配；未做任何改动".into());
+    }
+    read_meta(connection, "artwork_id")
+}
+
+fn read_meta(connection: &Connection, key: &str) -> Result<String, String> {
+    connection
+        .query_row(
+            "SELECT value FROM artwork_meta WHERE key = ?1",
+            [key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.contains("no such table: artwork_meta") {
+                "作品库缺少 artwork_meta 身份记录；未做任何改动".to_owned()
+            } else {
+                format!("无法读取作品库身份信息：{error}；未做任何改动")
+            }
+        })?
+        .ok_or_else(|| format!("作品库缺少 {key} 记录；未做任何改动"))
+}
+
+/// 认领前的完整性门槛：分支必须都属于这个作品，外键必须成立。
+fn ensure_consistent_artwork(connection: &Connection, artwork_id: &str) -> Result<(), String> {
+    let foreign_branches: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM branches WHERE artwork_id <> ?1",
+            [artwork_id],
+            |row| row.get(0),
+        )
+        .map_err(storage::database_error)?;
+    if foreign_branches > 0 {
+        return Err("作品库中包含属于其它作品的分支；未做任何改动".into());
+    }
+    let mut statement = connection
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(storage::database_error)?;
+    if statement.exists([]).map_err(storage::database_error)? {
+        return Err("作品库的外键校验失败；未做任何改动".into());
+    }
+    Ok(())
+}
+
+fn load_existing_storage_roots(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut statement = transaction
+        .prepare("SELECT id, storage_root FROM artworks ORDER BY id")
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(rows)
+}
+
+/// 新位置不得与已有外置作品等价，也不得互相嵌套。
+fn ensure_distinct_location(
+    artwork_id: &str,
+    candidate: &str,
+    existing_id: &str,
+    existing: &str,
+) -> Result<(), String> {
+    let candidate_key = equivalence_key(candidate.trim_end_matches(['\\', '/']));
+    let existing_key = equivalence_key(existing.trim_end_matches(['\\', '/']));
+    if candidate_key == existing_key {
+        return Err(format!("该文件夹已被作品 {existing_id} 使用；未做任何改动"));
+    }
+    let separator = std::path::MAIN_SEPARATOR;
+    if candidate_key.starts_with(&format!("{existing_key}{separator}"))
+        || existing_key.starts_with(&format!("{candidate_key}{separator}"))
+    {
+        return Err(format!(
+            "作品 {artwork_id} 与 {existing_id} 的位置互相嵌套；未做任何改动"
+        ));
+    }
+    Ok(())
+}
+
+/// 认领或就地新建一个外置作品时，丢弃指向同一文件夹的“清理受管数据”条目。
+///
+/// 这条太容易踩：清理失败留下的 `external_directory` 条目还指着文件夹，用户随后把
+/// 同一份数据重新导入，下一次「重试清理」就会删掉刚认领回来的作品库与历史载荷。
+/// 与 §15.6 的铁律同一口径——改变 `storage_root` 之前先处理该作品的待清理条目；
+/// 这里没有可重放的对象，直接丢弃并记日志。
+fn discard_stale_external_cleanup(
+    transaction: &rusqlite::Transaction<'_>,
+    storage_root: &str,
+) -> Result<(), String> {
+    let key = equivalence_key(storage_root);
+    let mut statement = transaction
+        .prepare("SELECT id, path FROM pending_file_cleanup WHERE path_kind = ?1")
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([cleanup::EXTERNAL_DIRECTORY], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<(String, String)>, _>>()
+        .map_err(storage::database_error)?;
+    drop(statement);
+    for (id, path) in rows {
+        if equivalence_key(&path) != key {
+            continue;
+        }
+        transaction
+            .execute("DELETE FROM pending_file_cleanup WHERE id = ?1", [&id])
+            .map_err(storage::database_error)?;
+        log::info!("文件夹已重新导入，丢弃指向它的旧清理条目：{path}");
+    }
+    Ok(())
+}
+
+fn write_root_rows(
+    root: &Path,
+    parent_id: Option<&str>,
+    artwork_id: &str,
+    title: &str,
+    storage_root: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    let mut connection = storage::open_repository(root)?;
+    let transaction = connection.transaction().map_err(storage::database_error)?;
+    // 空目录新建也要挡住与已有外置作品等价或嵌套的位置：这类仓库下次打开会被
+    // `validate_storage_roots` 判为非法，不能让导入先写进去再打不开。
+    if let Some(candidate) = storage_root {
+        for (existing_id, existing_root) in load_existing_storage_roots(&transaction)? {
+            if let Some(existing_root) = existing_root {
+                ensure_distinct_location(artwork_id, candidate, &existing_id, &existing_root)?;
+            }
+        }
+    }
+    ensure_group_parent(&transaction, parent_id)?;
+    let position = next_position(&transaction, parent_id)?;
+    transaction
+        .execute(
+            "INSERT INTO library_nodes
+             (id, parent_id, kind, title, position, created_ms, updated_ms)
+             VALUES (?1, ?2, 'artwork', ?3, ?4, ?5, ?5)",
+            params![artwork_id, parent_id, title, position, now],
+        )
+        .map_err(storage::database_error)?;
+    transaction
+        .execute(
+            "INSERT INTO artworks (id, created_ms, updated_ms, storage_root)
+             VALUES (?1, ?2, ?2, ?3)",
+            params![artwork_id, now, storage_root],
+        )
+        .map_err(storage::database_error)?;
+    if let Some(storage_root) = storage_root {
+        discard_stale_external_cleanup(&transaction, storage_root)?;
+    }
+    transaction.commit().map_err(storage::database_error)?;
+    storage::invalidate_artwork_roots(root);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::library::schema::create_v7_artwork;
+    use crate::library::test_support::SplitFixture;
+    use crate::storage::{self, ArtworkHandle};
+
+    fn external_artwork_directory(root: &Path, name: &str) -> PathBuf {
+        let directory = root.join("..").join(name);
+        fs::create_dir_all(&directory).unwrap();
+        let canonical = directory.canonicalize().unwrap();
+        PathBuf::from(crate::platform::path::display_path(&canonical))
+    }
+
+    /// 在外部目录里建一个空白作品库与若干分支，模拟另一个仓库导出的作品。
+    fn seed_external_artwork(directory: &Path, artwork_id: &str, branch_titles: &[&str]) {
+        fs::create_dir_all(directory).unwrap();
+        let connection =
+            storage::create_database(&directory.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+        create_v7_artwork(&connection, artwork_id).unwrap();
+        for (index, title) in branch_titles.iter().enumerate() {
+            connection
+                .execute(
+                    "INSERT INTO branches
+                     (id, artwork_id, title, source_path, source_path_key, created_ms, updated_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5)",
+                    rusqlite::params![
+                        format!("branch-{index}"),
+                        artwork_id,
+                        title,
+                        format!("C:/outside/{artwork_id}-{index}.psd"),
+                        index as i64
+                    ],
+                )
+                .unwrap();
+        }
+    }
+
+    fn artwork_count(root: &Path) -> i64 {
+        storage::open_repository(root)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM artworks", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn node<'a>(tree: &'a LibraryTree, id: &'a str) -> &'a crate::library::model::LibraryNode {
+        tree.nodes.iter().find(|node| node.id == id).unwrap()
+    }
+
+    #[test]
+    fn imports_an_empty_folder_as_an_external_artwork() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "new artwork");
+
+        let tree = import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
+
+        assert_eq!(tree.artwork_count, 2);
+        let imported = tree
+            .nodes
+            .iter()
+            .find(|node| node.id != fixture.artwork_id)
+            .unwrap();
+        let summary = imported.artwork.as_ref().unwrap();
+        assert_eq!(
+            summary.location,
+            crate::library::model::ArtworkLocation::External
+        );
+        assert_eq!(
+            summary.availability,
+            crate::library::model::ArtworkAvailability::Ready
+        );
+        assert_eq!(
+            summary.storage_root.as_deref(),
+            Some(crate::platform::path::display_path(&directory).as_str())
+        );
+        assert_eq!(summary.branch_count, 1);
+        assert!(directory.join(storage::ARTWORK_DATABASE_NAME).is_file());
+        ArtworkHandle::new(&fixture.root, &imported.id)
+            .unwrap()
+            .open()
+            .expect("导入后作品库应能打开");
+
+        // 根库以外置位置为准，不清空缓存也要能解析到同一个物理根。
+        assert_eq!(
+            storage::artwork_directory(&fixture.root, &imported.id).unwrap(),
+            directory
+        );
+    }
+
+    #[test]
+    fn claims_an_existing_artwork_database_without_touching_the_folder() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "claimed artwork");
+        let artwork_id = storage::new_id();
+        seed_external_artwork(&directory, &artwork_id, &["Main", "Second"]);
+        let before = fs::read_dir(&directory).unwrap().count();
+
+        let tree = import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
+
+        assert_eq!(tree.artwork_count, 2);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), before);
+        let summary = node(&tree, &artwork_id).artwork.as_ref().unwrap();
+        assert_eq!(summary.branch_count, 2);
+        let indexed: i64 = storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM branch_index WHERE artwork_id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 2);
+        ArtworkHandle::new(&fixture.root, &artwork_id)
+            .unwrap()
+            .open()
+            .unwrap();
+
+        // 同一个作品库不能被认领两次。
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+        assert!(error.contains("已有相同 ID"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 2);
+    }
+
+    #[test]
+    fn claiming_rebuilds_the_certification_projection() {
+        const ZERO_SHA256: &str =
+            "0000000000000000000000000000000000000000000000000000000000000000";
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "certified artwork");
+        let artwork_id = storage::new_id();
+        seed_external_artwork(&directory, &artwork_id, &["Main"]);
+        storage::open_database(&directory.join(storage::ARTWORK_DATABASE_NAME))
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO history_nodes
+                   (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                    chunk_file_size, sha256, chunk_count, snapshot_path)
+                 VALUES ('history', '{artwork_id}', 'branch-0', 'First', 1, 1, 1,
+                         '{ZERO_SHA256}', 1, 'snapshots/history.chunk');
+                 INSERT INTO final_artifacts
+                   (id, branch_id, history_id, source_path, source_sha256, media_type,
+                    byte_size, created_ms)
+                 VALUES ('artifact', 'branch-0', 'history', 'artworks/final.jpg',
+                         '{ZERO_SHA256}', 'image/jpeg', 1, 1);
+                 INSERT INTO certification_records
+                   (id, final_artifact_id, branch_id, history_id, trustmark_enabled,
+                    output_path, stored_path, output_sha256, output_bytes, title, creator,
+                    rights_statement, authentication_content, created_ms)
+                 VALUES ('record-1', 'artifact', 'branch-0', 'history', 1, 'artworks/final.jpg',
+                         'artifacts/record-1.jpg', '{ZERO_SHA256}', 1, 'Title', 'Creator',
+                         'Rights', 'Content', 1);"
+            ))
+            .unwrap();
+
+        import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
+
+        let indexed: i64 = storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM certification_index WHERE artwork_id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 1, "认领后认证搜索必须能找到这个作品的记录");
+    }
+
+    #[test]
+    fn rejects_a_legacy_artwork_folder() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "legacy artwork");
+        fs::create_dir_all(directory.join("snapshots")).unwrap();
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(error.contains("旧版本"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+    }
+
+    #[test]
+    fn rejects_a_non_empty_folder_without_a_database_without_writing() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "notes");
+        fs::write(directory.join("notes.txt"), b"user file").unwrap();
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(error.contains("未做任何改动"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rejects_a_repository_folder() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "another repository");
+        fs::write(directory.join(storage::DATABASE_NAME), b"").unwrap();
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(error.contains("作品仓库"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+    }
+
+    #[test]
+    fn rejects_a_corrupt_artwork_database_without_writing() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "corrupt artwork");
+        let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+        let connection = storage::create_database(&database).unwrap();
+        connection
+            .execute("CREATE TABLE unrelated (value TEXT)", [])
+            .unwrap();
+        drop(connection);
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(error.contains("artwork_meta"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+    }
+
+    #[test]
+    fn ignored_system_files_still_count_as_an_empty_folder() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "system files");
+        fs::write(directory.join("desktop.ini"), b"[.ShellClassInfo]").unwrap();
+        fs::write(directory.join("Thumbs.db"), b"thumbs").unwrap();
+
+        let tree = import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
+
+        assert_eq!(tree.artwork_count, 2);
+        assert!(directory.join(storage::ARTWORK_DATABASE_NAME).is_file());
+        assert!(directory.join("desktop.ini").is_file());
+    }
+
+    #[test]
+    fn import_rejects_a_parent_that_is_an_artwork() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "child artwork");
+
+        let error = import_artwork(&fixture.root, Some(&fixture.artwork_id), &directory, false)
+            .unwrap_err();
+
+        assert!(error.contains("叶节点"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+        assert!(!directory.join(storage::ARTWORK_DATABASE_NAME).exists());
+    }
+
+    #[test]
+    fn rejects_an_empty_folder_nested_inside_another_external_artwork() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "outer artwork");
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+
+        // 外置作品根里的空子目录：写进去会让两个作品的位置互相嵌套，仓库下次
+        // 打开会判非法，因此导入必须直接拒绝。
+        let nested = directory.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let error = import_artwork(&fixture.root, None, &nested, false).unwrap_err();
+
+        assert!(error.contains("嵌套"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 2);
+        assert!(!nested.join(storage::ARTWORK_DATABASE_NAME).exists());
+    }
+
+    #[test]
+    fn claims_are_rejected_when_the_artwork_belongs_to_another_artwork() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "foreign branches");
+        let artwork_id = storage::new_id();
+        seed_external_artwork(&directory, &artwork_id, &["Main"]);
+        let connection = Connection::open(directory.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+        connection
+            .execute(
+                "UPDATE branches SET artwork_id = '00000000-0000-4000-8000-0000000000ff'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(error.contains("其它作品的分支"), "{error}");
+        assert_eq!(artwork_count(&fixture.root), 1);
+    }
+
+    /// 清理失败留下的条目会指向文件夹；重新导入同一份数据后必须丢弃它，否则下一次
+    /// 「重试清理」会删掉刚认领回来的作品库与历史载荷。
+    #[test]
+    fn reimporting_a_folder_discards_a_stale_cleanup_entry() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "reclaimed artwork");
+        seed_external_artwork(&directory, &storage::new_id(), &["Main"]);
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+        let artwork_id: String = storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        crate::library::trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        let cleanup_ids = crate::library::permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            std::slice::from_ref(&artwork_id),
+        )
+        .unwrap();
+        assert_eq!(cleanup_ids.len(), 1);
+        let pending = crate::cleanup::list_pending(&fixture.root).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].path_kind, cleanup::EXTERNAL_DIRECTORY);
+
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+
+        assert!(
+            crate::cleanup::list_pending(&fixture.root)
+                .unwrap()
+                .is_empty(),
+            "重新导入后不能留下指向同一文件夹的清理条目"
+        );
+        assert!(directory.join(storage::ARTWORK_DATABASE_NAME).is_file());
+    }
+}

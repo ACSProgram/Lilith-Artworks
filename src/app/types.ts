@@ -273,11 +273,18 @@ export interface StorageBoard {
   imageCount: number;
 }
 
+export type StorageArtworkLocation = "internal" | "external";
+
 export interface StorageArtwork {
   artworkId: string;
   title: string;
   groupPath: string[];
   trashed: boolean;
+  /** 位置是持久事实；空间页按它把作品分到库内与外置两栏。 */
+  location: StorageArtworkLocation;
+  storageRoot: string | null;
+  /** 外置作品的文件夹现在能不能读到；库内作品恒为真。 */
+  reachable: boolean;
   snapshotBytes: number;
   deltaBytes: number;
   finalArtifactBytes: number;
@@ -297,8 +304,11 @@ export interface StorageUnassigned {
 
 export interface RepositoryStorageOverview {
   calculatedAtMs: number;
-  databaseRecordedBytes: number;
+  /** 库内作品的记录口径合计；库外单独一项，两栏各自自洽。 */
+  internalRecordedBytes: number;
+  externalRecordedBytes: number;
   categories: StorageCategory[];
+  externalCategories: StorageCategory[];
   compression: StorageCompression;
   artworks: StorageArtwork[];
   unassigned: StorageUnassigned[];
@@ -340,4 +350,19 @@ export interface RepositoryStorageDiskScan {
   artworkBytes: StorageArtworkDiskBytes[];
   ddsByBoard: StorageBoardDiskBytes[];
   missingFiles: StorageMissingFile[];
+  /** 外置作品不纳入磁盘口径：载荷不在仓库目录里。 */
+  externalArtworks: string[];
+  /** 作品库不可读而跳过的作品。 */
+  unavailableArtworks: string[];
+}
+
+/** 外置作品的按需占用：只统计受管条目，离线作品只回报不可达。 */
+export interface ExternalArtworkStorage {
+  artworkId: string;
+  title: string;
+  storageRoot: string;
+  reachable: boolean;
+  managedBytes: number | null;
+  managedFiles: number | null;
+  otherEntries: number | null;
 }

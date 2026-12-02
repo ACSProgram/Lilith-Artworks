@@ -11,6 +11,7 @@ import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import { formatBytes } from "../shared/format";
 import { SettingsOperationProgress } from "./SettingsOperationProgress";
 import type {
+  ExternalArtworkStorage,
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
   StorageCategoryKind,
@@ -49,6 +50,8 @@ interface RepositoryStoragePanelProps {
   ready: boolean;
   overview: RepositoryStorageOverview | null;
   scan: RepositoryStorageDiskScan | null;
+  externalStorage: ExternalArtworkStorage[] | null;
+  externalScanning: boolean;
   loading: boolean;
   error: string | null;
   scanning: boolean;
@@ -59,12 +62,15 @@ interface RepositoryStoragePanelProps {
   onRefresh: () => void;
   onScan: () => void;
   onCancelScan: () => void;
+  onScanExternal: () => void;
 }
 
 export function RepositoryStoragePanel({
   ready,
   overview,
   scan,
+  externalStorage,
+  externalScanning,
   loading,
   error,
   scanning,
@@ -75,6 +81,7 @@ export function RepositoryStoragePanel({
   onRefresh,
   onScan,
   onCancelScan,
+  onScanExternal,
 }: RepositoryStoragePanelProps) {
   const [mode, setMode] = useState<"recorded" | "disk">("recorded");
   const scannedAt = scan?.scannedAtMs;
@@ -84,9 +91,10 @@ export function RepositoryStoragePanel({
   }, [scannedAt]);
 
   const effectiveMode = mode === "disk" && scan ? "disk" : "recorded";
+  // 两栏各自自洽：记录口径的合计与分类只算库内，库外单独一栏，不做静默合并。
   const total = effectiveMode === "disk" && scan
     ? scan.totalBytes
-    : overview?.databaseRecordedBytes ?? 0;
+    : overview?.internalRecordedBytes ?? 0;
   const categories = (effectiveMode === "disk" && scan
     ? scan.categories
     : overview?.categories ?? [])
@@ -100,19 +108,23 @@ export function RepositoryStoragePanel({
     () => new Map((scan?.ddsByBoard ?? []).map((entry) => [entry.boardId, entry.bytes])),
     [scan],
   );
+  const internalArtworks = useMemo(
+    () => (overview?.artworks ?? []).filter((artwork) => artwork.location !== "external"),
+    [overview],
+  );
   /** 作品在当前口径下的字节数：磁盘口径取扫描结果，记录口径取数据库聚合。 */
   const artworkBytesById = useMemo(() => {
     if (effectiveMode === "disk") return diskByArtwork;
     return new Map(
-      (overview?.artworks ?? []).map((artwork) => [artwork.artworkId, artwork.recordedBytes]),
+      internalArtworks.map((artwork) => [artwork.artworkId, artwork.recordedBytes]),
     );
-  }, [diskByArtwork, effectiveMode, overview]);
+  }, [diskByArtwork, effectiveMode, internalArtworks]);
   const sortedArtworks = useMemo(
-    () => [...(overview?.artworks ?? [])].sort(
+    () => [...internalArtworks].sort(
       (left, right) => (artworkBytesById.get(right.artworkId) ?? 0)
         - (artworkBytesById.get(left.artworkId) ?? 0),
     ),
-    [artworkBytesById, overview],
+    [artworkBytesById, internalArtworks],
   );
   const unassignedRecordedBytes = overview?.unassigned.reduce(
     (sum, entry) => sum + entry.bytes,
@@ -125,6 +137,26 @@ export function RepositoryStoragePanel({
     )
     : 0;
   const unassignedBytes = effectiveMode === "disk" ? unassignedDiskBytes : unassignedRecordedBytes;
+  /** 外置作品：记录口径按作品库聚合，磁盘口径不遍历它们的盘。 */
+  const externalArtworks = useMemo(
+    () => [...(overview?.artworks ?? [])]
+      .filter((artwork) => artwork.location === "external")
+      .sort((left, right) => right.recordedBytes - left.recordedBytes),
+    [overview],
+  );
+  // 库外合计由后端与分类一起算好，避免前端再加一遍时与分类对不上。
+  const externalRecordedBytes = overview?.externalRecordedBytes ?? 0;
+  const externalCategories = (overview?.externalCategories ?? [])
+    .slice()
+    .sort((left, right) => CATEGORY_ORDER.indexOf(left.kind) - CATEGORY_ORDER.indexOf(right.kind))
+    .filter((category) => category.bytes > 0);
+  const externalUsageById = useMemo(
+    () => new Map((externalStorage ?? []).map((entry) => [entry.artworkId, entry])),
+    [externalStorage],
+  );
+  const externalDiskBytes = (externalStorage ?? [])
+    .reduce((sum, entry) => sum + (entry.managedBytes ?? 0), 0);
+  const externalOfflineCount = externalArtworks.filter((artwork) => !artwork.reachable).length;
 
   if (!ready) {
     return (
@@ -160,7 +192,7 @@ export function RepositoryStoragePanel({
       <div className="storage-toolbar">
         <div className="storage-toolbar-copy">
           <strong>仓储空间</strong>
-          <small>只读统计；数据库记录与仓库目录的磁盘实际分开呈现，不做静默合并。</small>
+          <small>只读统计；库内记录、库外记录与仓库目录的磁盘实际分开呈现，不做静默合并。</small>
           {busy && (
             <small className="storage-busy-note" role="status">
               当前任务：{busyLabel ?? "已有备份操作正在运行"}
@@ -235,14 +267,14 @@ export function RepositoryStoragePanel({
 
       <div className="storage-total-grid">
         <div>
-          <small>数据库记录</small>
-          <strong>{formatBytes(overview?.databaseRecordedBytes ?? 0)}</strong>
-          <span>历史 + 成品 + 认证输出</span>
+          <small>库内记录</small>
+          <strong>{formatBytes(overview?.internalRecordedBytes ?? 0)}</strong>
+          <span>库内历史 + 成品 + 认证输出，库外见下方</span>
         </div>
         <div>
           <small>磁盘实际</small>
           <strong>{scan ? formatBytes(scan.totalBytes) : "未扫描"}</strong>
-          <span>仅仓库目录，不含外部导出文件</span>
+          <span>仅仓库目录，不含外置作品与外部导出文件</span>
         </div>
         <div>
           <small>快照压缩比</small>
@@ -263,7 +295,7 @@ export function RepositoryStoragePanel({
       )}
 
       <div className="settings-section storage-section">
-        <div className="settings-section-title"><ChartPie aria-hidden="true" size={17} /><h3>分类占比</h3></div>
+        <div className="settings-section-title"><ChartPie aria-hidden="true" size={17} /><h3>库内分类占比</h3></div>
         {total === 0 ? (
           <p className="storage-muted">仓库暂无数据。</p>
         ) : (
@@ -301,12 +333,22 @@ export function RepositoryStoragePanel({
               .join("、")}
           </p>
         )}
+        {scan && (scan.externalArtworks.length > 0 || scan.unavailableArtworks.length > 0) && (
+          <p className="storage-muted">
+            {scan.externalArtworks.length > 0
+              ? `另有 ${scan.externalArtworks.length} 个外置作品的载荷不在仓库目录里，未纳入磁盘口径。`
+              : ""}
+            {scan.unavailableArtworks.length > 0
+              ? `${scan.externalArtworks.length > 0 ? " " : ""}${scan.unavailableArtworks.length} 个作品库无法读取，已跳过。`
+              : ""}
+          </p>
+        )}
       </div>
 
       <div className="settings-section storage-section">
-        <div className="settings-section-title"><Database aria-hidden="true" size={17} /><h3>作品占比与明细</h3></div>
+        <div className="settings-section-title"><Database aria-hidden="true" size={17} /><h3>库内作品占比与明细</h3></div>
         {sortedArtworks.length === 0 && unassignedBytes === 0 ? (
-          <p className="storage-muted">还没有作品数据。</p>
+          <p className="storage-muted">库里还没有作品数据。</p>
         ) : (
           <div className="storage-artwork-list">
             {sortedArtworks.map((artwork) => {
@@ -412,6 +454,80 @@ export function RepositoryStoragePanel({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      <div className="settings-section storage-section">
+        <div className="settings-section-title"><HardDrive aria-hidden="true" size={17} /><h3>外置作品</h3></div>
+        {externalArtworks.length === 0 ? (
+          <p className="storage-muted">没有外置作品。</p>
+        ) : (
+          <>
+            <div className="storage-external-summary">
+              <span>{externalArtworks.length} 个作品 · 记录占用 {formatBytes(externalRecordedBytes)}</span>
+              <span>
+                {externalOfflineCount > 0
+                  ? `${externalArtworks.length - externalOfflineCount} 个可达 · ${externalOfflineCount} 个当前不可达`
+                  : "全部可达"}
+              </span>
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={onScanExternal}
+                disabled={busy || externalScanning}
+                title="只统计当前连着的盘，不做全盘遍历"
+              >
+                {externalScanning
+                  ? <LoaderCircle className="spin" aria-hidden="true" size={15} />
+                  : <ScanLine aria-hidden="true" size={15} />}
+                {externalStorage ? "重新统计外置占用" : "统计外置占用"}
+              </button>
+            </div>
+            <p className="storage-muted">
+              外置作品的载荷不在仓库目录里，因此不参与磁盘口径；实际占用按需统计，只算受管条目。
+            </p>
+            {externalCategories.length > 0 && (
+              <div className="storage-other-breakdown">
+                {externalCategories.map((category) => (
+                  <span key={category.kind}>
+                    {CATEGORY_LABELS[category.kind]}：{formatBytes(category.bytes)}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="storage-artwork-list">
+              {externalArtworks.map((artwork) => {
+                const usage = externalUsageById.get(artwork.artworkId);
+                return (
+                  <div className="storage-external-row" key={artwork.artworkId}>
+                    <div className="storage-artwork-copy">
+                      <strong>{artwork.title}{artwork.trashed ? " · 回收站" : ""}</strong>
+                      <small title={artwork.storageRoot ?? undefined}>{artwork.storageRoot}</small>
+                    </div>
+                    <div className="storage-external-facts">
+                      <span>{artwork.reachable ? "可达" : "不可达"}</span>
+                      <span>记录 {formatBytes(artwork.recordedBytes)}</span>
+                      {usage && (
+                        <span>
+                          {usage.reachable
+                            ? `受管 ${formatBytes(usage.managedBytes ?? 0)}`
+                            : "盘未连接"}
+                          {usage.reachable && (usage.otherEntries ?? 0) > 0
+                            ? ` · 另有 ${usage.otherEntries} 个非作品条目`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {externalStorage && (
+              <p className="storage-muted">
+                受管占用合计 {formatBytes(externalDiskBytes)}，不含作品文件夹里的其它文件。
+              </p>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -91,7 +91,7 @@ pub(in crate::library) fn validate_repository_semantics(
              UNION ALL SELECT 'pin_board_bitmaps.file_path', file_path
                FROM pin_board_bitmaps
              UNION ALL SELECT 'pending_file_cleanup.path', path FROM pending_file_cleanup
-               WHERE path_kind <> 'external_file'",
+               WHERE path_kind NOT IN ('external_file', 'external_directory')",
         )
         .map_err(storage::database_error)?;
     let path_rows = paths

@@ -8,7 +8,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { flattenTree, orderedSelection } from "./tree";
-import type { LibraryNode, MoveLibraryNodesRequest } from "./types";
+import type { ArtworkSummary, LibraryNode, MoveLibraryNodesRequest } from "./types";
 
 type DropPosition = "before" | "inside" | "after";
 
@@ -184,6 +184,7 @@ function TreeRow({
         )}
         <span className="tree-row-title">{node.title}</span>
         {node.kind === "artwork" && <small className={(node.artwork?.backupDisableNoticeCount ?? 0) > 0 ? "backup-warning" : ""}>
+          <ArtworkLocationBadge artwork={node.artwork} />
           {(node.artwork?.backupDisableNoticeCount ?? 0) > 0 && <TriangleAlert aria-hidden="true" size={12} />}
           {node.artwork?.branchCount ?? 0}
         </small>}
@@ -210,6 +211,21 @@ function TreeRow({
       )}
     </div>
   );
+}
+
+/**
+ * 位置与粗粒度可用性徽标。身份不符与库损坏要打开作品库才知道，树加载不做这件事，
+ * 因此这里不出现「损坏」——没有结论时不说坏。
+ */
+function ArtworkLocationBadge({ artwork }: { artwork: ArtworkSummary | null }) {
+  if (!artwork || artwork.location !== "external") return null;
+  if (artwork.availability === "notMigrated") {
+    return <span className="artwork-location-badge warning">未迁移</span>;
+  }
+  if (artwork.availability === "offline") {
+    return <span className="artwork-location-badge offline">外置 · 离线</span>;
+  }
+  return <span className="artwork-location-badge">外置</span>;
 }
 
 export function LibraryTreeView(props: LibraryTreeViewProps) {

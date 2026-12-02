@@ -19,6 +19,8 @@ pub(crate) fn database_path(root: &Path) -> PathBuf {
 }
 
 pub(crate) fn initialize(root: &Path) -> Result<(), String> {
+    // 重新初始化/打开仓库时作品根缓存整体失效：同一路径可能被换成另一个仓库。
+    storage::reset_artwork_root_cache();
     validate_repository_root(root)?;
     let existed = root.exists();
     if existed && !root.is_dir() {
@@ -56,6 +58,7 @@ pub(crate) fn initialize(root: &Path) -> Result<(), String> {
 /// 产品入口（开始界面的「新建仓库」）统一走这里，新仓库直接以 v7 落地，不经过
 /// 迁移链。
 pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
+    storage::reset_artwork_root_cache();
     validate_repository_root(root)?;
     if root.exists() && !root.is_dir() {
         return Err("作品仓库路径不是目录".into());
@@ -89,6 +92,7 @@ pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
+    storage::reset_artwork_root_cache();
     validate_existing_root(root)?;
     let database = locate_database(root)?;
     require_database_file(&database)?;

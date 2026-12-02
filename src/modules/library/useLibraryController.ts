@@ -12,6 +12,7 @@ import type {
   LibraryTrashEntry,
   LibraryTree,
   MoveLibraryNodesRequest,
+  TrashExternalArtwork,
 } from "./types";
 
 const EMPTY_TREE: LibraryTree = { nodes: [], groupCount: 0, artworkCount: 0 };
@@ -64,6 +65,7 @@ export function useLibraryController({
   const [searchResults, setSearchResults] = useState<LibrarySearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [trashEntries, setTrashEntries] = useState<LibraryTrashEntry[]>([]);
+  const [trashExternalArtworks, setTrashExternalArtworks] = useState<TrashExternalArtwork[]>([]);
   const [cleanupFailures, setCleanupFailures] = useState<CleanupFailure[]>([]);
   const {
     begin: beginTreeRead,
@@ -116,6 +118,7 @@ export function useLibraryController({
       setQuery("");
       setSearchResults([]);
       setTrashEntries([]);
+      setTrashExternalArtworks([]);
       setLoading(false);
       setSearching(false);
       return undefined;
@@ -280,9 +283,18 @@ export function useLibraryController({
     });
   }, [applyTree, isCurrentRepository, onAcknowledgeBackupDisableNotices, runScopedOperation]);
 
-  /** 读取回收站条目；不接管 busy 与提示，供写操作内部与公开入口共用。 */
+  /**
+   * 读取回收站条目与外置作品的清理勾选列表；不接管 busy 与提示，供写操作内部
+   * 与公开入口共用。两份读取一起完成：确认框要同时展示“哪些项目”与“哪些外置
+   * 作品的文件会跟着清理”。
+   */
   const readTrash = useCallback(async () => {
-    setTrashEntries(await libraryApi.listTrash());
+    const [entries, external] = await Promise.all([
+      libraryApi.listTrash(),
+      libraryApi.listTrashExternalArtworks(),
+    ]);
+    setTrashEntries(entries);
+    setTrashExternalArtworks(external);
   }, []);
 
   const loadTrash = useCallback(async () => {
@@ -302,6 +314,9 @@ export function useLibraryController({
   const createArtwork = useCallback((request: CreateArtworkRequest) =>
     runMutation(() => libraryApi.createArtwork(request)), [runMutation]);
 
+  const importArtwork = useCallback((parentId: string | null, directory: string) =>
+    runMutation(() => libraryApi.importArtwork(parentId, directory)), [runMutation]);
+
   const renameNode = useCallback((id: string, title: string) =>
     runMutation(() => libraryApi.renameNode(id, title)), [runMutation]);
 
@@ -318,18 +333,19 @@ export function useLibraryController({
     await readTrash();
   }), [applyTree, isCurrentRepository, readTrash, runScopedOperation]);
 
-  const permanentlyDeleteTrash = useCallback((ids: string[]) => runScopedOperation(async (repositoryId) => {
-    const report = await libraryApi.permanentlyDeleteTrash(ids);
+  const permanentlyDeleteTrash = useCallback((ids: string[], cleanDataArtworkIds: string[] = []) => runScopedOperation(async (repositoryId) => {
+    const report = await libraryApi.permanentlyDeleteTrash(ids, cleanDataArtworkIds);
     if (!isCurrentRepository(repositoryId)) return;
     applyCleanupReport(report);
     await readTrash();
   }), [applyCleanupReport, isCurrentRepository, readTrash, runScopedOperation]);
 
-  const emptyTrash = useCallback(() => runScopedOperation(async (repositoryId) => {
-    const report = await libraryApi.emptyTrash();
+  const emptyTrash = useCallback((cleanDataArtworkIds: string[] = []) => runScopedOperation(async (repositoryId) => {
+    const report = await libraryApi.emptyTrash(cleanDataArtworkIds);
     if (!isCurrentRepository(repositoryId)) return;
     applyCleanupReport(report);
     setTrashEntries([]);
+    setTrashExternalArtworks([]);
   }), [applyCleanupReport, isCurrentRepository, runScopedOperation]);
 
   return {
@@ -350,12 +366,14 @@ export function useLibraryController({
     setSearchResults,
     searching,
     trashEntries,
+    trashExternalArtworks,
     cleanupFailures,
     retryCleanup,
     acknowledgeBackupDisableNotices,
     loadTrash,
     createGroup,
     createArtwork,
+    importArtwork,
     renameNode,
     trashNodes,
     moveNodes,

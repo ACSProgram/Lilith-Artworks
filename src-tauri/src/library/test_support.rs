@@ -96,10 +96,11 @@ pub(crate) fn add_artwork(
         .unwrap();
     drop(connection);
 
-    let directory = storage::artwork_directory(root, &artwork_id);
+    let directory = storage::artwork_directory(root, &artwork_id).unwrap();
     fs::create_dir_all(&directory).unwrap();
     let connection =
-        storage::create_database(&storage::artwork_database_path(root, &artwork_id)).unwrap();
+        storage::create_database(&storage::artwork_database_path(root, &artwork_id).unwrap())
+            .unwrap();
     create_v7_artwork(&connection, &artwork_id).unwrap();
     artwork_id
 }

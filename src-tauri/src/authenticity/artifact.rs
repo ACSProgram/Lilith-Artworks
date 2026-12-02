@@ -43,8 +43,7 @@ pub(crate) fn store_final_artifact(
     if artwork_id != handle.artwork_id() {
         return Err("分支不属于当前作品，请重新加载发布页".into());
     }
-    let artifact_directory =
-        publication_repository::final_artifact_directory(root, &artwork_id, branch_id);
+    let artifact_directory = publication_repository::final_artifact_directory(handle, branch_id);
     fs::create_dir_all(&artifact_directory)
         .map_err(|error| format!("无法创建成品目录：{error}"))?;
     let final_path = artifact_directory.join(format!("{artifact_id}.{extension}"));
@@ -52,7 +51,7 @@ pub(crate) fn store_final_artifact(
         .map_err(|error| format!("无法保存最终成品：{error}"))?;
     let source_sha256 = staged.sha256.clone();
     let byte_size = staged.bytes;
-    let stored_path = storage::relative_path(root, &final_path)?;
+    let stored_path = handle.logical_path(&final_path)?;
     let created_ms = storage::now_ms()?;
     let cleanup_id = {
         let mut connection = handle.open_data()?;

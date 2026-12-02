@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::storage;
+
 pub(crate) const BOARD_DIRECTORY: &str = "boards";
 
 pub(crate) fn board_relative_path(artwork_id: &str, board_id: i64) -> String {
@@ -37,20 +39,25 @@ pub(crate) fn is_dds_name(name: &str) -> bool {
         .is_some_and(|id| id > 0)
 }
 
-pub(super) fn board_directory(root: &Path, artwork_id: &str, board_id: i64) -> PathBuf {
-    root.join("artworks")
-        .join(artwork_id)
+/// 画板目录：`<作品根>/boards/<board-id>/`。作品根由根库解析，外置作品与库内
+/// 作品共用这一条拼装。
+pub(super) fn board_directory(
+    root: &Path,
+    artwork_id: &str,
+    board_id: i64,
+) -> Result<PathBuf, String> {
+    Ok(storage::artwork_directory(root, artwork_id)?
         .join(BOARD_DIRECTORY)
-        .join(board_id.to_string())
+        .join(board_id.to_string()))
 }
 
 /// 校验位图的规范文件名 `<item-id>.dds`，解析成画板目录下的真实路径，并确认
-/// 规范化后仍落在仓库根内。
+/// 规范化后仍落在作品根内。
 ///
 /// 粘贴源、导出/剪贴板读取与纹理读取本来各写一份「规范文件名 + 仓库边界」检查，
 /// 现在统一走这里，路径规则只有一处。`label` 只用于错误文案。
 pub(super) fn canonical_item_dds(
-    root: &Path,
+    artwork_root: &Path,
     directory: &Path,
     item_id: i64,
     file_path: &str,
@@ -63,8 +70,12 @@ pub(super) fn canonical_item_dds(
     let canonical = path
         .canonicalize()
         .map_err(|error| format!("无法访问{label}：{error}"))?;
-    if !canonical.starts_with(root.canonicalize().unwrap_or_else(|_| root.to_path_buf())) {
-        return Err(format!("{label}路径超出仓库范围"));
+    if !canonical.starts_with(
+        artwork_root
+            .canonicalize()
+            .unwrap_or_else(|_| artwork_root.to_path_buf()),
+    ) {
+        return Err(format!("{label}路径超出作品根范围"));
     }
     Ok(canonical)
 }

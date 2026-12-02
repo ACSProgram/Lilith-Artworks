@@ -301,57 +301,7 @@ fn apply_branch(
     }
     let branch = load_branch(artwork, &row.change_key)?;
     match branch {
-        Some(branch) => {
-            root.execute(
-                &format!(
-                    "INSERT INTO branch_index ({BRANCH_COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                             ?15, ?16, ?17, ?18, ?19, ?20)
-                     ON CONFLICT(branch_id) DO UPDATE SET
-                       artwork_id=excluded.artwork_id, title=excluded.title,
-                       source_path=excluded.source_path,
-                       source_path_key=excluded.source_path_key,
-                       created_ms=excluded.created_ms,
-                       backup_enabled=excluded.backup_enabled,
-                       backup_interval_minutes=excluded.backup_interval_minutes,
-                       backup_retry_at_ms=excluded.backup_retry_at_ms,
-                       last_check_ms=excluded.last_check_ms,
-                       last_success_ms=excluded.last_success_ms,
-                       last_error=excluded.last_error,
-                       last_check_elapsed_ms=excluded.last_check_elapsed_ms,
-                       consecutive_backup_failures=excluded.consecutive_backup_failures,
-                       backup_disable_notice_pending=excluded.backup_disable_notice_pending,
-                       backup_quick_enabled=excluded.backup_quick_enabled,
-                       quick_hit_count=excluded.quick_hit_count,
-                       last_source_size=excluded.last_source_size,
-                       final_artifact_locked=excluded.final_artifact_locked,
-                       updated_ms=excluded.updated_ms"
-                ),
-                params![
-                    branch.branch_id,
-                    branch.artwork_id,
-                    branch.title,
-                    branch.source_path,
-                    branch.source_path_key,
-                    branch.created_ms,
-                    branch.backup_enabled,
-                    branch.backup_interval_minutes,
-                    branch.backup_retry_at_ms,
-                    branch.last_check_ms,
-                    branch.last_success_ms,
-                    branch.last_error,
-                    branch.last_check_elapsed_ms,
-                    branch.consecutive_backup_failures,
-                    branch.backup_disable_notice_pending,
-                    branch.backup_quick_enabled,
-                    branch.quick_hit_count,
-                    branch.last_source_size,
-                    branch.final_artifact_locked,
-                    branch.updated_ms,
-                ],
-            )
-            .map_err(storage::database_error)?;
-        }
+        Some(branch) => upsert_branch_index(root, &branch)?,
         None => {
             root.execute(
                 "DELETE FROM branch_index WHERE branch_id = ?1",
@@ -366,6 +316,158 @@ fn apply_branch(
         }
     }
     Ok(())
+}
+
+/// 把一个分支写入根库投影（幂等 upsert）。outbox 重放与导入时的整份重建共用这条 SQL。
+fn upsert_branch_index(
+    root: &rusqlite::Transaction<'_>,
+    branch: &BranchProjection,
+) -> Result<(), String> {
+    root.execute(
+        &format!(
+            "INSERT INTO branch_index ({BRANCH_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16, ?17, ?18, ?19, ?20)
+             ON CONFLICT(branch_id) DO UPDATE SET
+               artwork_id=excluded.artwork_id, title=excluded.title,
+               source_path=excluded.source_path,
+               source_path_key=excluded.source_path_key,
+               created_ms=excluded.created_ms,
+               backup_enabled=excluded.backup_enabled,
+               backup_interval_minutes=excluded.backup_interval_minutes,
+               backup_retry_at_ms=excluded.backup_retry_at_ms,
+               last_check_ms=excluded.last_check_ms,
+               last_success_ms=excluded.last_success_ms,
+               last_error=excluded.last_error,
+               last_check_elapsed_ms=excluded.last_check_elapsed_ms,
+               consecutive_backup_failures=excluded.consecutive_backup_failures,
+               backup_disable_notice_pending=excluded.backup_disable_notice_pending,
+               backup_quick_enabled=excluded.backup_quick_enabled,
+               quick_hit_count=excluded.quick_hit_count,
+               last_source_size=excluded.last_source_size,
+               final_artifact_locked=excluded.final_artifact_locked,
+               updated_ms=excluded.updated_ms"
+        ),
+        params![
+            branch.branch_id,
+            branch.artwork_id,
+            branch.title,
+            branch.source_path,
+            branch.source_path_key,
+            branch.created_ms,
+            branch.backup_enabled,
+            branch.backup_interval_minutes,
+            branch.backup_retry_at_ms,
+            branch.last_check_ms,
+            branch.last_success_ms,
+            branch.last_error,
+            branch.last_check_elapsed_ms,
+            branch.consecutive_backup_failures,
+            branch.backup_disable_notice_pending,
+            branch.backup_quick_enabled,
+            branch.quick_hit_count,
+            branch.last_source_size,
+            branch.final_artifact_locked,
+            branch.updated_ms,
+        ],
+    )
+    .map_err(storage::database_error)?;
+    Ok(())
+}
+
+/// 按作品库现有分支重建该作品在根库的 `branch_index`。
+///
+/// 认领一个已有作品库时使用：作品库可能来自另一个仓库，`pending_projection` 里
+/// 没有本仓库能消费的历史，投影只能从分支权威数据整份重建。整份删除与逐条 upsert
+/// 在同一个根库事务里完成。
+pub(crate) fn rebuild_branch_index(root: &Path, artwork_id: &str) -> Result<usize, String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(0);
+    }
+    let handle = storage::ArtworkHandle::new(root, artwork_id)?;
+    let artwork_connection = handle.open()?;
+    let mut root_connection = storage::open_repository(root)?;
+    let transaction = root_connection
+        .transaction()
+        .map_err(storage::database_error)?;
+    let written = write_branch_index(&transaction, &artwork_connection, artwork_id)?;
+    transaction.commit().map_err(storage::database_error)?;
+    Ok(written)
+}
+
+/// 在调用方给定的根库事务里整份重建一个作品的分支投影。
+///
+/// 认领作品库时与根库的作品行写入共用同一个事务：任何一步失败都不会留下「作品已
+/// 入库但树里看不到分支」的半完成状态。
+pub(crate) fn write_branch_index(
+    root_transaction: &rusqlite::Transaction<'_>,
+    artwork_connection: &Connection,
+    artwork_id: &str,
+) -> Result<usize, String> {
+    let branch_ids = {
+        let mut statement = artwork_connection
+            .prepare("SELECT id FROM branches WHERE artwork_id = ?1 ORDER BY created_ms, id")
+            .map_err(storage::database_error)?;
+        let rows = statement
+            .query_map([artwork_id], |row| row.get::<_, String>(0))
+            .map_err(storage::database_error)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?
+    };
+    root_transaction
+        .execute(
+            "DELETE FROM branch_index WHERE artwork_id = ?1",
+            [artwork_id],
+        )
+        .map_err(storage::database_error)?;
+    let mut written = 0;
+    for branch_id in &branch_ids {
+        if let Some(branch) = load_branch(artwork_connection, branch_id)? {
+            upsert_branch_index(root_transaction, &branch)?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// 按作品库里的认证记录重建该作品的根库 `certification_index`（导入认领时使用）。
+///
+/// 与 [`write_branch_index`] 同事务执行：认领失败时两份投影一起回滚，不会出现
+/// “分支可见、认证搜不到”的半截状态。
+pub(crate) fn write_certification_index(
+    root_transaction: &rusqlite::Transaction<'_>,
+    artwork_connection: &Connection,
+    artwork_id: &str,
+) -> Result<usize, String> {
+    let record_ids = {
+        let mut statement = artwork_connection
+            .prepare(
+                "SELECT record.id FROM certification_records record
+                   JOIN branches branch ON branch.id = record.branch_id
+                  WHERE branch.artwork_id = ?1
+                  ORDER BY record.created_ms, record.id",
+            )
+            .map_err(storage::database_error)?;
+        let rows = statement
+            .query_map([artwork_id], |row| row.get::<_, String>(0))
+            .map_err(storage::database_error)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?
+    };
+    root_transaction
+        .execute(
+            "DELETE FROM certification_index WHERE artwork_id = ?1",
+            [artwork_id],
+        )
+        .map_err(storage::database_error)?;
+    let mut written = 0;
+    for record_id in &record_ids {
+        if let Some(record) = load_certification(artwork_connection, record_id)? {
+            upsert_certification_index(root_transaction, &record)?;
+            written += 1;
+        }
+    }
+    Ok(written)
 }
 
 fn apply_certification(
@@ -383,34 +485,7 @@ fn apply_certification(
     }
     let record = load_certification(artwork, &row.change_key)?;
     match record {
-        Some(record) => {
-            root.execute(
-                &format!(
-                    "INSERT INTO certification_index ({CERTIFICATION_COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(record_id) DO UPDATE SET
-                       artwork_id=excluded.artwork_id, branch_id=excluded.branch_id,
-                       watermark_id=excluded.watermark_id, title=excluded.title,
-                       creator=excluded.creator, output_path=excluded.output_path,
-                       output_bytes=excluded.output_bytes,
-                       validation_state=excluded.validation_state,
-                       created_ms=excluded.created_ms"
-                ),
-                params![
-                    record.record_id,
-                    record.artwork_id,
-                    record.branch_id,
-                    record.watermark_id,
-                    record.title,
-                    record.creator,
-                    record.output_path,
-                    record.output_bytes,
-                    record.validation_state,
-                    record.created_ms,
-                ],
-            )
-            .map_err(storage::database_error)?;
-        }
+        Some(record) => upsert_certification_index(root, &record)?,
         None => {
             root.execute(
                 "DELETE FROM certification_index WHERE record_id = ?1",
@@ -420,6 +495,40 @@ fn apply_certification(
         }
     }
     Ok(())
+}
+
+/// 写入一条认证投影（幂等 upsert）。outbox 重放与导入时的整份重建共用这条 SQL。
+fn upsert_certification_index(
+    root: &rusqlite::Transaction<'_>,
+    record: &CertificationProjection,
+) -> Result<(), String> {
+    root.execute(
+        &format!(
+            "INSERT INTO certification_index ({CERTIFICATION_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(record_id) DO UPDATE SET
+               artwork_id=excluded.artwork_id, branch_id=excluded.branch_id,
+               watermark_id=excluded.watermark_id, title=excluded.title,
+               creator=excluded.creator, output_path=excluded.output_path,
+               output_bytes=excluded.output_bytes,
+               validation_state=excluded.validation_state,
+               created_ms=excluded.created_ms"
+        ),
+        params![
+            record.record_id,
+            record.artwork_id,
+            record.branch_id,
+            record.watermark_id,
+            record.title,
+            record.creator,
+            record.output_path,
+            record.output_bytes,
+            record.validation_state,
+            record.created_ms,
+        ],
+    )
+    .map(|_| ())
+    .map_err(storage::database_error)
 }
 
 fn delete_applied(connection: &mut Connection, rows: &[PendingProjection]) -> Result<(), String> {

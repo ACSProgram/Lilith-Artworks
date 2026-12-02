@@ -1025,8 +1025,9 @@ fn trash_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Com
 }
 
 fn empty_trash(runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
+    // 无头入口没有勾选界面：外置作品按“移出库”处理，文件夹与作品库保留。
     let report = runtime.run(OperationDomain::Library, |context| {
-        usecases::library::empty_trash(context)
+        usecases::library::empty_trash(context, Vec::new())
     })?;
     serde_json::to_value(&report)
         .map_err(|error| CommandError::internal(format!("无法序列化清理结果：{error}")))

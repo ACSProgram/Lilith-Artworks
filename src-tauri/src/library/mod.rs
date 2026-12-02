@@ -22,9 +22,10 @@ pub(crate) use model::{
 pub(crate) use repository::create_artwork;
 /// GUI 与 headless 共享的 use-case 入口。命令适配器只保留 Tauri 类型与错误映射。
 pub(crate) use repository::{
-    check_existing, create_artwork_and_list, create_group, database_path, empty_trash, initialize,
-    initialize_v7, inspect_path, list_trash, list_tree, move_nodes, open_existing,
-    permanently_delete_trash, rename_node, restore_trash, search, trash_nodes,
+    check_existing, create_artwork_and_list, create_group, database_path, empty_trash,
+    import_artwork_and_list, initialize, initialize_v7, inspect_path, list_trash,
+    list_trash_external_artworks, list_tree, move_nodes, open_existing, permanently_delete_trash,
+    rename_node, restore_trash, search, trash_nodes, TrashExternalArtwork,
 };
 #[cfg(test)]
 pub(crate) use schema::take_integrity_check_count;
@@ -45,34 +46,56 @@ pub(crate) fn current_schema_version() -> i64 {
 /// 也可能留下同名文件。回收站里的作品仍要参与清理、备份与空间统计，因此这里包含
 /// 它们；只处理作品树中作品的流程（调度、节点校验）用 [`active_artwork_ids`]。
 pub(crate) fn artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
-    query_artwork_ids(root, false)
+    query_artwork_ids(root, false, false)
+}
+
+/// 仓库目录内的作品 ID：排除 `storage_root` 指向仓库外的外置作品。
+///
+/// 整仓备份只复制仓库目录，副本校验也必须按同一范围枚举：外置作品的作品库不在
+/// 副本里，可用性由那块盘决定，不能作为「备份失败」或「仓库损坏」的理由。
+pub(crate) fn repository_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+    query_artwork_ids(root, false, true)
 }
 
 /// 仍在作品树中的作品 ID：回收站里的作品不参与自动备份调度与节点校验。
 pub(crate) fn active_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
-    query_artwork_ids(root, true)
+    query_artwork_ids(root, true, false)
 }
 
-fn query_artwork_ids(root: &std::path::Path, active_only: bool) -> Result<Vec<String>, String> {
-    let sql = if active_only {
-        "SELECT a.id FROM artworks a JOIN library_nodes n ON n.id = a.id
-         WHERE a.migration_failed_reason IS NULL AND n.trashed_ms IS NULL
-         ORDER BY a.id"
+fn query_artwork_ids(
+    root: &std::path::Path,
+    active_only: bool,
+    repository_only: bool,
+) -> Result<Vec<String>, String> {
+    // v6 单库没有 `storage_root` 列；只有 v7 才需要按位置过滤。
+    let split = crate::storage::is_split_repository(root)?;
+    let storage_root = if split { "a.storage_root" } else { "NULL" };
+    let filter = if active_only {
+        "a.migration_failed_reason IS NULL AND n.trashed_ms IS NULL"
     } else {
-        "SELECT a.id FROM artworks a JOIN library_nodes n ON n.id = a.id
-         WHERE a.migration_failed_reason IS NULL
-         ORDER BY a.id"
+        "a.migration_failed_reason IS NULL"
     };
+    let sql = format!(
+        "SELECT a.id, {storage_root} FROM artworks a JOIN library_nodes n ON n.id = a.id
+         WHERE {filter}
+         ORDER BY a.id"
+    );
     let connection = crate::storage::open_repository(root)?;
     let mut statement = connection
-        .prepare(sql)
+        .prepare(&sql)
         .map_err(crate::storage::database_error)?;
     let ids = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
         .map_err(crate::storage::database_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::storage::database_error)?;
-    Ok(ids)
+    Ok(ids
+        .into_iter()
+        .filter(|(_, storage_root)| !repository_only || storage_root.is_none())
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// 作品在根库中的展示事实：标题与是否在回收站。

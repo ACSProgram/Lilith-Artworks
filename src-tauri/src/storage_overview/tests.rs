@@ -231,7 +231,7 @@ fn empty_repository_reports_zero_totals() {
 
     let overview = overview(&root).unwrap();
 
-    assert_eq!(overview.database_recorded_bytes, 0);
+    assert_eq!(overview.internal_recorded_bytes, 0);
     assert!(overview.artworks.is_empty());
     assert!(overview.unassigned.is_empty());
     assert_eq!(overview.categories.len(), 4);
@@ -294,7 +294,7 @@ fn aggregates_history_without_counting_rebuild_reads() {
 
     let overview = overview(&root).unwrap();
 
-    assert_eq!(overview.database_recorded_bytes, 460);
+    assert_eq!(overview.internal_recorded_bytes, 460);
     let category = |kind: StorageKind| {
         overview
             .categories
@@ -389,14 +389,14 @@ fn overview_updates_after_history_changes() {
         "artworks/a/deltas/child-to-root.lbd",
         60,
     );
-    assert_eq!(overview(&root).unwrap().database_recorded_bytes, 460);
+    assert_eq!(overview(&root).unwrap().internal_recorded_bytes, 460);
 
     connection
         .execute("DELETE FROM history_nodes WHERE id = 'child'", [])
         .unwrap();
 
     let after = overview(&root).unwrap();
-    assert_eq!(after.database_recorded_bytes, 400);
+    assert_eq!(after.internal_recorded_bytes, 400);
     assert_eq!(
         after
             .categories
@@ -535,7 +535,7 @@ fn dedupes_artifact_and_certification_paths_and_attributes_them_to_artworks() {
                 .iter()
                 .map(|entry| entry.bytes)
                 .sum::<u64>(),
-        overview.database_recorded_bytes
+        overview.internal_recorded_bytes
     );
 }
 
@@ -784,7 +784,7 @@ fn large_repository_aggregation_is_bounded() {
             .sum::<u64>()
     );
     assert_eq!(overview.artworks.len(), 30);
-    assert_eq!(overview.database_recorded_bytes, 30 * (500 + 11 * 20));
+    assert_eq!(overview.internal_recorded_bytes, 30 * (500 + 11 * 20));
     assert!(queries <= 10, "聚合查询次数为 {queries}，超出预期上限");
     assert!(
         elapsed.as_secs() < 10,
@@ -840,9 +840,145 @@ fn split_repository_aggregates_each_artwork_database() {
 #[test]
 fn split_overview_reports_an_unavailable_artwork_database() {
     let fixture = crate::library::test_support::SplitFixture::new();
-    let database = storage::artwork_database_path(&fixture.root, &fixture.artwork_id);
+    let database = storage::artwork_database_path(&fixture.root, &fixture.artwork_id).unwrap();
     fs::write(&database, b"not a database").unwrap();
 
     let overview = overview(&fixture.root).unwrap();
     assert_eq!(overview.unavailable_artworks, vec![fixture.artwork_id]);
+}
+
+/// 空间页分两栏：库内作品的载荷在仓库目录里走磁盘口径，外置作品只报记录口径与
+/// 可达性。外置作品的受管文件不能被误报成「记录了但磁盘上没找到」。
+#[test]
+fn external_artworks_are_reported_separately_from_the_repository_disk_scope() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let external = fixture._directory.path().join("external artwork");
+    fs::create_dir_all(&external).unwrap();
+    crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+    let external_id = fixture
+        .root_connection()
+        .query_row(
+            "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    let relative = format!("artworks/{external_id}/snapshots/node.lbc");
+    let handle = storage::ArtworkHandle::new(&fixture.root, &external_id).unwrap();
+    let snapshot = handle.resolve(&relative).unwrap();
+    fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    fs::write(&snapshot, vec![0_u8; 64]).unwrap();
+    let artwork = handle.open().unwrap();
+    let branch_id: String = artwork
+        .query_row(
+            "SELECT id FROM branches WHERE artwork_id = ?1",
+            [&external_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    artwork
+        .execute(
+            "INSERT INTO history_nodes
+               (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                chunk_file_size, sha256, chunk_count, snapshot_path)
+             VALUES (?1, ?2, ?3, 'Node', 1, 64, 64, ?4, 1, ?5)",
+            params![
+                storage::new_id(),
+                external_id,
+                branch_id,
+                "a".repeat(64),
+                relative
+            ],
+        )
+        .unwrap();
+
+    let overview = overview(&fixture.root).unwrap();
+    let external_summary = overview
+        .artworks
+        .iter()
+        .find(|artwork| artwork.artwork_id == external_id)
+        .unwrap();
+    assert_eq!(external_summary.location, ArtworkLocation::External);
+    assert!(external_summary.reachable);
+    assert_eq!(
+        external_summary.storage_root.as_deref(),
+        Some(crate::platform::path::display_path(&external.canonicalize().unwrap()).as_str())
+    );
+    assert_eq!(external_summary.snapshot_bytes, 64);
+    // 两栏各自自洽：库内合计不含外置作品，库外合计等于其分类累计。
+    assert_eq!(overview.internal_recorded_bytes, 0);
+    assert_eq!(overview.external_recorded_bytes, 64);
+    assert_eq!(
+        overview
+            .categories
+            .iter()
+            .find(|category| category.kind == StorageKind::Snapshot)
+            .unwrap()
+            .bytes,
+        0
+    );
+    assert_eq!(
+        overview
+            .external_categories
+            .iter()
+            .find(|category| category.kind == StorageKind::Snapshot)
+            .unwrap()
+            .bytes,
+        64
+    );
+
+    let scan = scan_disk(&fixture.root, || false, |_, _| {}).unwrap();
+    assert_eq!(scan.external_artworks, vec![external_id.clone()]);
+    assert!(scan.unavailable_artworks.is_empty());
+    // 磁盘口径只遍历仓库目录：外置作品的文件既不计入合计，也不算缺失。
+    assert!(scan.missing_files.is_empty(), "{:?}", scan.missing_files);
+    assert_eq!(
+        scan.categories
+            .iter()
+            .find(|category| category.kind == StorageKind::Snapshot)
+            .unwrap()
+            .bytes,
+        0
+    );
+
+    // 按需统计：只报外置作品的受管占用，用户文件只计数。
+    fs::write(external.join("notes.txt"), b"user").unwrap();
+    let usage = scan_external_artworks(&fixture.root).unwrap();
+    assert_eq!(usage.len(), 1);
+    assert!(usage[0].reachable);
+    assert!(usage[0].managed_bytes.unwrap() >= 64);
+    assert_eq!(usage[0].other_entries, Some(1));
+}
+
+/// 外置盘没插时：记录口径把它列入不可读，按需统计只报不可达，不报错误。
+#[test]
+fn an_offline_external_artwork_reports_unreachable_without_failing() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let external = fixture._directory.path().join("offline artwork");
+    fs::create_dir_all(&external).unwrap();
+    crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+    let external_id = fixture
+        .root_connection()
+        .query_row(
+            "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    fs::remove_dir_all(&external).unwrap();
+
+    let overview = overview(&fixture.root).unwrap();
+    let summary = overview
+        .artworks
+        .iter()
+        .find(|artwork| artwork.artwork_id == external_id)
+        .unwrap();
+    assert_eq!(summary.location, ArtworkLocation::External);
+    assert!(!summary.reachable);
+    assert_eq!(overview.unavailable_artworks, vec![external_id.clone()]);
+
+    let usage = scan_external_artworks(&fixture.root).unwrap();
+    assert_eq!(usage.len(), 1);
+    assert!(!usage[0].reachable);
+    assert_eq!(usage[0].managed_bytes, None);
 }

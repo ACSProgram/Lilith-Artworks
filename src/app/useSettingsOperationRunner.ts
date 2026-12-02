@@ -7,7 +7,8 @@ export type SettingsOperation =
   | "repository-scrub"
   | "repository-backup"
   | "unreferenced-scan"
-  | "storage-scan";
+  | "storage-scan"
+  | "external-storage-scan";
 
 export type Notify = (message: string | null) => void;
 
@@ -22,7 +23,7 @@ export type Notify = (message: string | null) => void;
  */
 const SETTINGS_OPERATION_DOMAINS = new Set(["maintenance", "cleanup"]);
 
-/** 设置页长任务互斥提示：四个入口共用同一份文案，避免各写一遍。 */
+/** 设置页长任务互斥提示：五个入口共用同一份文案，避免各写一遍。 */
 const SETTINGS_BUSY_MESSAGE = "已有备份操作正在运行，请等待完成或先取消当前操作。";
 
 /**
@@ -40,7 +41,7 @@ function findSettingsTask(runtime: BackupRuntimeStatus): BackupRuntimeTask | und
 }
 
 /**
- * 四个设置页长任务共用的前置流程：读取运行状态 → busy 拒绝 → 占位 → 清提示 →
+ * 五个设置页长任务共用的前置流程：读取运行状态 → busy 拒绝 → 占位 → 清提示 →
  * 执行 → 统一收尾。空间/备份/完整性三个域 hook 共用这一个闸门。
  */
 export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify) {
@@ -136,7 +137,9 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
               ? "正在准备垃圾文件扫描"
               : settingsOperation === "storage-scan"
                 ? "正在准备磁盘占用扫描"
-                : "正在准备完整性检查",
+                : settingsOperation === "external-storage-scan"
+                  ? "正在准备统计外置作品占用"
+                  : "正在准备完整性检查",
         }
         : null;
 

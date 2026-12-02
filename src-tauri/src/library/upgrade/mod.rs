@@ -562,7 +562,7 @@ fn rollback_staging(
 }
 
 fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), String> {
-    let path = storage::artwork_database_path(root, artwork_id);
+    let path = storage::artwork_database_path(root, artwork_id)?;
     if !path.is_file() {
         return Ok(());
     }
@@ -699,7 +699,7 @@ fn commit(
     progress("移动作品库", 0, current.migrated.len() as u64);
     for (index, artwork_id) in current.migrated.clone().into_iter().enumerate() {
         let recorded = current.moved.iter().any(|moved| moved == &artwork_id);
-        let destination = storage::artwork_database_path(root, &artwork_id);
+        let destination = storage::artwork_database_path(root, &artwork_id)?;
         // 已记录但目标文件不在（例如被外部删除）时重新移动；已记录且文件在则跳过。
         if !recorded || !destination.is_file() {
             move_artwork_database(root, &staging, &artwork_id)?;
@@ -781,10 +781,10 @@ fn move_artwork_database(root: &Path, staging: &Staging, artwork_id: &str) -> Re
     if !source.is_file() {
         return Err(format!("升级暂存缺少作品 {artwork_id} 的作品库"));
     }
-    let directory = storage::artwork_directory(root, artwork_id);
+    let directory = storage::artwork_directory(root, artwork_id)?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("无法创建作品 {artwork_id} 的目录：{error}"))?;
-    let destination = storage::artwork_database_path(root, artwork_id);
+    let destination = storage::artwork_database_path(root, artwork_id)?;
     if destination.exists() {
         // 上次提交已经移动过（状态文件可能来不及记录，或记录后被中断）。
         storage::ArtworkHandle::new(root, artwork_id)?

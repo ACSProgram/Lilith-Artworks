@@ -24,3 +24,12 @@ pub(crate) fn scan_disk(
         .map_err(CommandError::from)
     })
 }
+
+/// 外置作品的按需占用：只遍历受管条目，不打开作品库，也不扫描离线盘。
+pub(crate) fn scan_external_artworks(
+    context: &CommandContext,
+) -> Result<Vec<storage_overview::ExternalArtworkStorage>, CommandError> {
+    context.run_foreground_read(None, |session| {
+        storage_overview::scan_external_artworks(session.root()).map_err(CommandError::from)
+    })
+}

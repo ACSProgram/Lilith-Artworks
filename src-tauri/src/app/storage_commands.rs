@@ -32,3 +32,17 @@ pub(crate) async fn scan_repository_storage_disk(
         .await
         .map_err(String::from)
 }
+
+/// 外置作品的按需占用统计。只遍历各作品的受管条目；离线作品只回报不可达。
+#[tauri::command]
+pub(crate) async fn scan_external_artwork_storage(
+    coordinator: State<'_, OperationCoordinator>,
+) -> Result<Vec<storage_overview::ExternalArtworkStorage>, String> {
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Maintenance, |context| {
+            usecases::storage::scan_external_artworks(context)
+        })
+        .await
+        .map_err(String::from)
+}

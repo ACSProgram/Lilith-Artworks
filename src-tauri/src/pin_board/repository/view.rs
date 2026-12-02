@@ -22,6 +22,8 @@ use crate::storage;
 /// 并解析出仓库内的画板目录。
 pub(crate) struct BoardContext {
     pub(crate) artwork_id: String,
+    /// 作品的物理根：DDS 路径的边界检查以它为准，库内与外置作品一致。
+    pub(crate) artwork_root: PathBuf,
     pub(crate) name: String,
     pub(crate) now_step: u64,
     pub(crate) max_step: u64,
@@ -185,9 +187,11 @@ pub(crate) fn open_board_context(
         .optional()
         .map_err(storage::database_error)?;
     let (artwork_id, name, now_step, max_step, revision) = row.ok_or("画板不存在")?;
-    let directory = board_directory(root, &artwork_id, board_id);
+    let artwork_root = storage::artwork_directory(root, &artwork_id)?;
+    let directory = board_directory(root, &artwork_id, board_id)?;
     Ok(BoardContext {
         artwork_id,
+        artwork_root,
         name,
         now_step: now_step as u64,
         max_step: max_step as u64,

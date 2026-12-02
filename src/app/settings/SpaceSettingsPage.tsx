@@ -36,10 +36,13 @@ export function SpaceSettingsPage({
     setScanConfirmOpen,
     storageOverview,
     storageDiskScan,
+    externalStorage,
+    externalStorageBusy,
     storageOverviewBusy,
     storageOverviewError,
     refreshStorageOverview,
     scanStorageDisk,
+    scanExternalStorage,
     settingsOperation,
     cancelSettingsOperation,
   } = maintenance;
@@ -49,6 +52,8 @@ export function SpaceSettingsPage({
       ready={repository.ready}
       overview={storageOverview}
       scan={storageDiskScan}
+      externalStorage={externalStorage}
+      externalScanning={externalStorageBusy}
       loading={storageOverviewBusy}
       error={storageOverviewError}
       scanning={settingsOperation === "storage-scan"}
@@ -59,6 +64,7 @@ export function SpaceSettingsPage({
       onRefresh={() => void refreshStorageOverview()}
       onScan={() => void scanStorageDisk()}
       onCancelScan={() => void cancelSettingsOperation()}
+      onScanExternal={() => void scanExternalStorage()}
     />
 
     <div className="settings-section">
@@ -104,18 +110,21 @@ export function SpaceSettingsPage({
             // 路径，必须逐条确认，且确认前要看到完整路径、所属作品与
             // 期望摘要。
             const external = isExternalCleanupEntry(entry);
+            // 库外目录条目是「清理这个作品的受管数据」，不是单个文件：文案要说明
+            // 只删受管条目，用户的其它文件与文件夹本身按“空了才移除”处理。
+            const externalDirectory = entry.pathKind === "external_directory";
             return (
               <div className="cleanup-queue-row" role="listitem" key={entry.id}>
                 <div className="cleanup-queue-copy">
                   <strong title={entry.path}>{entry.path}</strong>
                   <small>
-                    {external ? "仓库外文件 · " : ""}
+                    {externalDirectory ? "外置作品数据 · " : external ? "仓库外文件 · " : ""}
                     {cleanupReasonLabel(entry.reason)}
-                    {external && ` · 所属作品：${entry.artworkTitle ?? "未知"}`}
+                    {external && ` · 所属作品：${entry.artworkTitle ?? folderName(entry.path)}`}
                     {entry.lastError ? ` · 上次失败：${entry.lastError}` : external ? "" : " · 等待清理"}
                     {entry.lastAttemptMs ? ` · ${new Date(entry.lastAttemptMs).toLocaleString()}` : ""}
                   </small>
-                  {external && (
+                  {external && !externalDirectory && (
                     <small title={entry.expectedSha256 ?? undefined}>
                       期望 SHA-256：{entry.expectedSha256 ?? "未记录"}
                     </small>
@@ -128,7 +137,8 @@ export function SpaceSettingsPage({
                     disabled={settingsBusy || writeGuard.disabled}
                     onClick={() => setExternalCleanupTarget(entry)}
                   >
-                    <Trash2 aria-hidden="true" size={15} />确认删除…
+                    <Trash2 aria-hidden="true" size={15} />
+                    {externalDirectory ? "确认清理…" : "确认删除…"}
                   </button>
                 ) : (
                   <button
@@ -173,4 +183,9 @@ export function SpaceSettingsPage({
       )}
     </div>
   </>;
+}
+
+/** 作品行已随永久删除消失时，用文件夹名标识这个作品的数据。 */
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? "未知";
 }

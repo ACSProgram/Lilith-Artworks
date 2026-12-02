@@ -4,7 +4,11 @@
 //! （调用方保证与调度器、前台长命令、画板写入互斥），因此不设宽限期；孤儿 DDS 的
 //! 清理入口是 `cleanup::scan_unreferenced` 的报告 + 确认清理流程。
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{pin_board::dds, storage};
 
@@ -39,6 +43,7 @@ pub(crate) fn scrub_board_dds(
     let split = storage::is_split_repository(root)?;
     let mut records = Vec::new();
     let mut skipped_artworks = HashSet::new();
+    let mut artwork_roots: HashMap<String, PathBuf> = HashMap::new();
     if split {
         for artwork_id in crate::library::artwork_ids(root)? {
             let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
@@ -53,6 +58,7 @@ pub(crate) fn scrub_board_dds(
                     continue;
                 }
             };
+            artwork_roots.insert(artwork_id.clone(), handle.root().to_path_buf());
             records.extend(load_board_records(&connection)?);
         }
     } else {
@@ -77,7 +83,12 @@ pub(crate) fn scrub_board_dds(
             DdsCheck::Corrupt
         } else {
             match (u32::try_from(*width), u32::try_from(*height)) {
-                (Ok(width), Ok(height)) => check_dds_file(root, &relative, width, height),
+                (Ok(width), Ok(height)) => {
+                    match resolve_board_path(root, &artwork_roots, artwork_id, &relative) {
+                        Ok(path) => check_dds_file(&path, width, height),
+                        Err(_) => DdsCheck::Corrupt,
+                    }
+                }
                 _ => DdsCheck::Corrupt,
             }
         };
@@ -148,11 +159,7 @@ fn board_dds_relative_path(artwork_id: &str, board_id: i64, image_id: i64) -> St
 
 /// 校验单条记录的 DDS：路径归属（文件名须为 `<item-id>.dds`，由调用方先行判定）、
 /// 文件存在、DDS/DX10/BC7 头、声明尺寸与记录一致、数据长度、BC7 解码。
-fn check_dds_file(root: &Path, relative: &str, width: u32, height: u32) -> DdsCheck {
-    let path = match storage::resolve_path(root, relative) {
-        Ok(path) => path,
-        Err(_) => return DdsCheck::Corrupt,
-    };
+fn check_dds_file(path: &Path, width: u32, height: u32) -> DdsCheck {
     if !path.is_file() {
         return if path.exists() {
             DdsCheck::Corrupt
@@ -160,7 +167,7 @@ fn check_dds_file(root: &Path, relative: &str, width: u32, height: u32) -> DdsCh
             DdsCheck::Missing
         };
     }
-    let bytes = match dds::read_limited(&path, dds::MAX_DDS_BYTES, "画板 DDS 图片") {
+    let bytes = match dds::read_limited(path, dds::MAX_DDS_BYTES, "画板 DDS 图片") {
         Ok(bytes) => bytes,
         Err(_) => return DdsCheck::Corrupt,
     };
@@ -180,24 +187,25 @@ fn check_dds_file(root: &Path, relative: &str, width: u32, height: u32) -> DdsCh
     DdsCheck::Ok
 }
 
-/// 收集仓库内全部画板 DDS 的仓库相对路径（`/` 分隔）。目录缺失按空处理。
-fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), String> {
-    let artworks = root.join("artworks");
-    let entries = match fs::read_dir(&artworks) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("无法读取作品目录：{error}")),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取作品目录项：{error}"))?;
-        if !entry
-            .file_type()
-            .map_err(|error| format!("无法读取作品目录项类型：{error}"))?
-            .is_dir()
-        {
-            continue;
+/// 解析一条画板记录的文件路径：库内作品按仓库根，外置作品按各自的作品根。
+fn resolve_board_path(
+    root: &Path,
+    artwork_roots: &HashMap<String, PathBuf>,
+    artwork_id: &str,
+    relative: &str,
+) -> Result<PathBuf, String> {
+    match artwork_roots.get(artwork_id) {
+        Some(artwork_root) => {
+            storage::resolve_artwork_logical_path(artwork_root, artwork_id, relative)
         }
-        let boards = entry.path().join(BOARD_DIRECTORY);
+        None => storage::resolve_path(root, relative),
+    }
+}
+
+/// 收集库内与库外全部作品画板 DDS 的逻辑路径（`/` 分隔）。目录缺失按空处理。
+fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), String> {
+    for (artwork_id, artwork_root) in storage::artwork_root_entries(root)? {
+        let boards = artwork_root.join(BOARD_DIRECTORY);
         let board_entries = match fs::read_dir(&boards) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -212,14 +220,15 @@ fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), S
             {
                 continue;
             }
-            collect_dds_in_directory(root, &board.path(), files)?;
+            collect_dds_in_directory(&artwork_root, &artwork_id, &board.path(), files)?;
         }
     }
     Ok(())
 }
 
 fn collect_dds_in_directory(
-    root: &Path,
+    artwork_root: &Path,
+    artwork_id: &str,
     directory: &Path,
     files: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -239,7 +248,11 @@ fn collect_dds_in_directory(
             continue;
         };
         if is_dds_name(name) {
-            files.push(storage::relative_path(root, &entry.path())?);
+            files.push(storage::logical_path_in_artwork(
+                artwork_root,
+                artwork_id,
+                &entry.path(),
+            )?);
         }
     }
     Ok(())

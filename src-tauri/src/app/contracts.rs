@@ -36,14 +36,17 @@ impl RepositoryIntegrityProvider for RepositoryScrubProvider {
         } else {
             library::open_existing(root)?;
         }
-        let history_nodes = backup::scrub_history(root, cancel, |current, total| {
+        // 只校验副本里实际存在的作品：外置作品的数据不在副本中，盘是否连接
+        // 不能让整次备份失败（清单层面的“未包含”由批 12 的 v3 清单承担）。
+        let history_nodes = backup::scrub_history_in_repository(root, cancel, |current, total| {
             progress("正在校验备份历史链", current, total)
         })?;
-        let (final_artifacts, certification_records) = authenticity::scrub_controlled_files(
-            root,
-            || cancel.is_cancelled(),
-            |current, total| progress("正在校验备份发布文件", current, total),
-        )?;
+        let (final_artifacts, certification_records) =
+            authenticity::scrub_controlled_files_in_repository(
+                root,
+                || cancel.is_cancelled(),
+                |current, total| progress("正在校验备份发布文件", current, total),
+            )?;
         Ok(BackupIntegrityReport {
             history_nodes,
             final_artifacts,

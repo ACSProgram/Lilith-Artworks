@@ -60,6 +60,7 @@ const CLEANUP_REASON_LABELS: Record<string, string> = {
   history_snapshot_replaced: "修复快照替换",
   history_compaction: "精简历史",
   permanent_artwork_deletion: "永久删除作品",
+  permanent_artwork_cleanup: "清理外置作品数据",
   cancel_branch_publication: "取消发布",
   publish_certification: "认证导出",
   unreferenced_scan: "垃圾文件扫描",

@@ -18,41 +18,85 @@ struct CertificationExpectation {
 pub(crate) fn scrub_controlled_files(
     root: &Path,
     cancelled: impl Fn() -> bool,
+    progress: impl FnMut(u64, u64),
+) -> Result<(u64, u64), String> {
+    scrub_controlled_files_scoped(root, false, cancelled, progress)
+}
+
+/// 只校验仓库目录内的作品。整仓备份的副本校验用它：外置作品的成品与认证副本不在
+/// 副本里，盘是否连接与副本完整性无关。
+pub(crate) fn scrub_controlled_files_in_repository(
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(u64, u64),
+) -> Result<(u64, u64), String> {
+    scrub_controlled_files_scoped(root, true, cancelled, progress)
+}
+
+fn scrub_controlled_files_scoped(
+    root: &Path,
+    repository_only: bool,
+    cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(u64, u64), String> {
     // 发布文件校验失败必须 fail-closed，避免把无法校验的成品报告为完整。画板 DDS 与投影是可重建数据，允许跳过损坏作品，见 docs/modules/library.md。
     let (artifacts, records) = if storage::is_split_repository(root)? {
         let mut artifacts = Vec::new();
         let mut records = Vec::new();
-        for artwork_id in crate::library::artwork_ids(root)? {
+        let artwork_ids = if repository_only {
+            crate::library::repository_artwork_ids(root)?
+        } else {
+            crate::library::artwork_ids(root)?
+        };
+        for artwork_id in artwork_ids {
             let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
             let connection = handle.open().map_err(|error| {
                 format!("作品 {artwork_id} 的作品库不可用，无法校验发布文件：{error}")
             })?;
             let (mut artwork_artifacts, mut artwork_records) =
                 load_controlled_expectations(&connection)?;
-            artifacts.append(&mut artwork_artifacts);
-            records.append(&mut artwork_records);
+            // 逻辑路径在收集时映射到该作品的物理根：外置作品与库内作品走同一套路径，
+            // 完整性检查不再假设载荷一定在仓库目录里。
+            for (relative, sha256) in artwork_artifacts.drain(..) {
+                artifacts.push((handle.resolve(&relative)?, sha256));
+            }
+            for record in artwork_records.drain(..) {
+                let path = handle.resolve(&record.stored_path)?;
+                records.push((record, path));
+            }
         }
         (artifacts, records)
     } else {
-        load_controlled_expectations(&storage::open_repository(root)?)?
+        let connection = storage::open_repository(root)?;
+        let (artifacts, records) = load_controlled_expectations(&connection)?;
+        (
+            artifacts
+                .into_iter()
+                .map(|(relative, sha256)| {
+                    storage::resolve_path(root, &relative).map(|path| (path, sha256))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            records
+                .into_iter()
+                .map(|record| {
+                    storage::resolve_path(root, &record.stored_path).map(|path| (record, path))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )
     };
 
     let total = (artifacts.len() + records.len()) as u64;
     let mut checked = 0_u64;
-    for (relative, sha256) in &artifacts {
+    for (path, sha256) in &artifacts {
         ensure_not_cancelled(&cancelled)?;
-        let path = storage::resolve_path(root, relative)?;
-        storage::verify_file_sha256(&path, sha256, "仓库最终成品")?;
+        storage::verify_file_sha256(path, sha256, "仓库最终成品")?;
         checked += 1;
         progress(checked, total);
     }
-    for record in &records {
+    for (record, path) in &records {
         ensure_not_cancelled(&cancelled)?;
-        let path = storage::resolve_path(root, &record.stored_path)?;
-        storage::verify_file_sha256(&path, &record.output_sha256, "认证仓库副本")?;
-        let manifest = c2pa::read_manifest(&path).map_err(|error| error.to_string())?;
+        storage::verify_file_sha256(path, &record.output_sha256, "认证仓库副本")?;
+        let manifest = c2pa::read_manifest(path).map_err(|error| error.to_string())?;
         // 仓库副本的 SHA-256 已在上面核对。旧格式清单无法再用新校验器验签，
         // 但「文件字节与登记一致 + 声明与数据库一致」仍然成立，因此不放行才是误报。
         let verified = manifest.validation_accepted || manifest.legacy_format();

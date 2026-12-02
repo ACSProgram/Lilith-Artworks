@@ -3,6 +3,11 @@
 //! 永久删除一个 Artwork 时会同时改写 History 与 Authenticity 的表；所有表
 //! 在同一个 SQLite 事务里提交，原子性由本模块的 `permanently_delete_trash_root`
 //! 与 `permanent_deletion_rolls_back_when_a_cross_domain_delete_fails` 单测锁定。
+//!
+//! v7 之后删除分成两个动作：**移出库**只删根库记录，文件夹与作品库全部保留；**清理
+//! 数据**才登记清理意图。库内作品的文件夹在仓库里，删元数据就该连目录一起删；外置
+//! 作品的文件夹在用户的另一块盘上，默认只移出库，只有用户勾选（`clean_data`）才清理
+//! 受管条目，且文件夹“空了才移除”。
 
 use std::{collections::HashSet, path::Path};
 
@@ -152,24 +157,39 @@ pub(crate) fn restore_trash(root: &Path, id: &str) -> Result<LibraryTree, String
     list_tree(root)
 }
 
-pub(crate) fn permanently_delete_trash(root: &Path, ids: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn permanently_delete_trash(
+    root: &Path,
+    ids: &[String],
+    clean_data: &[String],
+) -> Result<Vec<String>, String> {
     let ids = validate_node_ids(ids)?;
+    let clean_data = clean_data
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     let split = crate::storage::is_split_repository(root)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     let mut cleanup_ids = Vec::new();
     for id in ids {
         cleanup_ids.extend(if split {
-            permanently_delete_split_trash_root(&transaction, &id)?
+            permanently_delete_split_trash_root(&transaction, &id, &clean_data)?
         } else {
             permanently_delete_trash_root(&transaction, &id)?
         });
     }
     transaction.commit().map_err(database_error)?;
+    // 删除目录行会级联删除 artworks：会话里缓存的 id → storage_root 必须一起失效，
+    // 否则作品 temp 清扫与画板 scrub 会继续按旧位置访问已经移出库的作品。
+    crate::storage::invalidate_artwork_roots(root);
     Ok(cleanup_ids)
 }
 
-pub(crate) fn empty_trash(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn empty_trash(root: &Path, clean_data: &[String]) -> Result<Vec<String>, String> {
+    let clean_data = clean_data
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     let split = crate::storage::is_split_repository(root)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
@@ -190,12 +210,13 @@ pub(crate) fn empty_trash(root: &Path) -> Result<Vec<String>, String> {
     let mut cleanup_ids = Vec::new();
     for id in ids {
         cleanup_ids.extend(if split {
-            permanently_delete_split_trash_root(&transaction, &id)?
+            permanently_delete_split_trash_root(&transaction, &id, &clean_data)?
         } else {
             permanently_delete_trash_root(&transaction, &id)?
         });
     }
     transaction.commit().map_err(database_error)?;
+    crate::storage::invalidate_artwork_roots(root);
     Ok(cleanup_ids)
 }
 
@@ -229,21 +250,23 @@ fn trashed_root_artworks(transaction: &Transaction<'_>, id: &str) -> Result<Vec<
     Ok(rows)
 }
 
-/// v7 永久删除：根库只删目录行与投影行，把作品目录整体登记到根队列。
+/// v7 永久删除：根库只删目录行与投影行，按作品所在位置决定文件侧的动作。
 ///
-/// 作品库与作品内的清理队列随目录一起删除；在清理执行前，作品库文件留在原位，
-/// 但所有入口都以根库目录为准，不再把它当成有效作品。
+/// 作品库与作品内的清理队列不再由根库直接删除：库内作品的整个目录进根队列，外置
+/// 作品默认原地保留（一次认领就能重新导入），只有用户在勾选列表里选了它才登记
+/// “清理受管数据”。在清理执行前，作品库文件留在原位，但所有入口都以根库目录为准。
 fn permanently_delete_split_trash_root(
     transaction: &Transaction<'_>,
     id: &str,
+    clean_data: &HashSet<&str>,
 ) -> Result<Vec<String>, String> {
     let artwork_ids = trashed_root_artworks(transaction, id)?;
     let mut cleanup_ids = Vec::new();
     for artwork_id in &artwork_ids {
-        cleanup_ids.push(cleanup::enqueue_repository_directory(
+        cleanup_ids.extend(enqueue_artwork_cleanup(
             transaction,
-            &format!("artworks/{artwork_id}"),
-            "permanent_artwork_deletion",
+            artwork_id,
+            clean_data,
         )?);
         transaction
             .execute(
@@ -258,11 +281,49 @@ fn permanently_delete_split_trash_root(
             )
             .map_err(database_error)?;
     }
-    // 根库目录行级联删除 artworks；作品库文件留给清理队列按目录删除。
+    // 根库目录行级联删除 artworks；作品文件侧的清理意图已经登记，不受级联影响。
     transaction
         .execute("DELETE FROM library_nodes WHERE id = ?1", [id])
         .map_err(database_error)?;
     Ok(cleanup_ids)
+}
+
+/// 为一个即将移出库的作品登记文件侧的动作，返回清理条目标识。
+///
+/// - 库内作品：整个 `artworks/<id>` 目录进根队列（`repository_directory`）。
+/// - 外置作品未勾选：什么都不登记，文件夹与作品库原样保留，以后可原样重新导入。
+/// - 外置作品已勾选：登记 `external_directory`，执行时只删受管条目、空则移除目录。
+fn enqueue_artwork_cleanup(
+    transaction: &Transaction<'_>,
+    artwork_id: &str,
+    clean_data: &HashSet<&str>,
+) -> Result<Vec<String>, String> {
+    let storage_root: Option<String> = transaction
+        .query_row(
+            "SELECT storage_root FROM artworks WHERE id = ?1",
+            [artwork_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .flatten();
+    match storage_root {
+        Some(storage_root) => {
+            if !clean_data.contains(artwork_id) {
+                return Ok(Vec::new());
+            }
+            Ok(vec![cleanup::enqueue_external_directory(
+                transaction,
+                &storage_root,
+                "permanent_artwork_cleanup",
+            )?])
+        }
+        None => Ok(vec![cleanup::enqueue_repository_directory(
+            transaction,
+            &format!("artworks/{artwork_id}"),
+            "permanent_artwork_deletion",
+        )?]),
+    }
 }
 
 /// 永久删除一个回收站根及其元数据。
@@ -324,6 +385,7 @@ mod tests {
     use super::super::tree::create_group_id;
     use super::super::{open, test_support::Fixture};
     use super::*;
+    use crate::library::test_support::SplitFixture;
     use crate::platform::path::display_path;
 
     #[test]
@@ -372,10 +434,10 @@ mod tests {
         let fixture = Fixture::new();
         let group = create_group_id(&fixture.root, None, "Discard").unwrap();
         let error =
-            permanently_delete_trash(&fixture.root, std::slice::from_ref(&group)).unwrap_err();
+            permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap_err();
         assert!(error.contains("找不到回收站项目"), "{error}");
         trash_nodes(&fixture.root, std::slice::from_ref(&group)).unwrap();
-        permanently_delete_trash(&fixture.root, std::slice::from_ref(&group)).unwrap();
+        permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap();
         assert!(list_trash(&fixture.root).unwrap().is_empty());
         let exists: bool = open(&fixture.root)
             .unwrap()
@@ -406,6 +468,7 @@ mod tests {
         let cleanup_ids = permanently_delete_trash(
             &fixture.root,
             std::slice::from_ref(&fixture.artwork.artwork_id),
+            &[],
         )
         .unwrap();
         assert!(artwork_directory.is_dir());
@@ -480,6 +543,7 @@ mod tests {
         let cleanup_ids = permanently_delete_trash(
             &fixture.root,
             std::slice::from_ref(&fixture.artwork.artwork_id),
+            &[],
         )
         .unwrap();
         let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
@@ -580,6 +644,7 @@ mod tests {
         let error = permanently_delete_trash(
             &fixture.root,
             std::slice::from_ref(&fixture.artwork.artwork_id),
+            &[],
         )
         .unwrap_err();
         assert!(error.contains("数据库操作失败"), "{error}");
@@ -618,13 +683,17 @@ mod tests {
     fn split_permanent_deletion_removes_the_tree_rows_and_queues_the_directory() {
         let fixture = crate::library::test_support::SplitFixture::new();
         crate::projection::apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
-        let directory = crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id);
+        let directory =
+            crate::storage::artwork_directory(&fixture.root, &fixture.artwork_id).unwrap();
         assert!(directory.is_dir());
 
         trash_nodes(&fixture.root, std::slice::from_ref(&fixture.artwork_id)).unwrap();
-        let cleanup_ids =
-            permanently_delete_trash(&fixture.root, std::slice::from_ref(&fixture.artwork_id))
-                .unwrap();
+        let cleanup_ids = permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&fixture.artwork_id),
+            &[],
+        )
+        .unwrap();
 
         let root = fixture.root_connection();
         let remaining: i64 = root
@@ -653,5 +722,186 @@ mod tests {
         let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
         assert!(report.failures.is_empty());
         assert!(!directory.exists());
+    }
+
+    /// 外置作品到达回收站后的默认动作是「移出库」：根库行与投影消失，文件夹、
+    /// 作品库与历史载荷原样保留，重新导入就是一次认领。
+    #[test]
+    fn external_artwork_deletion_only_removes_the_library_rows_by_default() {
+        let fixture = SplitFixture::new();
+        let (artwork_id, directory) = external_artwork(&fixture, "kept artwork");
+        let second_branch = fixture.insert_branch(&artwork_id, "Second");
+        let snapshots = directory.join("snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        let snapshot = snapshots.join("kept.lbc");
+        fs::write(&snapshot, b"payload").unwrap();
+        crate::projection::apply_artwork(&fixture.root, &artwork_id).unwrap();
+
+        trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        let cleanup_ids =
+            permanently_delete_trash(&fixture.root, std::slice::from_ref(&artwork_id), &[])
+                .unwrap();
+
+        assert!(
+            cleanup_ids.is_empty(),
+            "未勾选清理数据时不应登记任何文件侧动作"
+        );
+        let root = fixture.root_connection();
+        let remaining: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM library_nodes WHERE id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let indexed: i64 = root
+            .query_row(
+                "SELECT COUNT(*) FROM branch_index WHERE artwork_id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 0);
+        let queued: i64 = root
+            .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(queued, 0);
+        drop(root);
+
+        // 文件夹与作品库完好：重新导入拿回同一个作品 ID、同两条分支与投影。
+        assert!(snapshot.is_file());
+        assert!(directory
+            .join(crate::storage::ARTWORK_DATABASE_NAME)
+            .is_file());
+        let tree = crate::library::import_artwork_and_list(&fixture.root, None, &directory, false)
+            .unwrap();
+        let imported = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == artwork_id)
+            .expect("重新导入应拿回同一个作品 ID");
+        assert_eq!(imported.artwork.as_ref().unwrap().branch_count, 2);
+        let indexed: i64 = fixture
+            .root_connection()
+            .query_row(
+                "SELECT COUNT(*) FROM branch_index WHERE artwork_id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 2);
+        assert!(
+            crate::storage::ArtworkHandle::new(&fixture.root, &artwork_id)
+                .unwrap()
+                .open()
+                .is_ok()
+        );
+        assert!(!second_branch.is_empty());
+    }
+
+    /// 勾选清理数据：只删受管条目，用户放在同一个文件夹里的文件原样保留，目录保留。
+    /// 库外条目不会被自动重放，必须先以显式 id 执行。
+    #[test]
+    fn external_artwork_cleanup_removes_only_managed_entries() {
+        let fixture = SplitFixture::new();
+        let (artwork_id, directory) = external_artwork(&fixture, "cleaned artwork");
+        let snapshots = directory.join("snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        fs::write(snapshots.join("a.lbc"), b"payload").unwrap();
+        let user_file = directory.join("notes.txt");
+        fs::write(&user_file, b"user file").unwrap();
+
+        trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        let cleanup_ids = permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            &[artwork_id.clone()],
+        )
+        .unwrap();
+        assert_eq!(cleanup_ids.len(), 1);
+
+        // 空 id 是启动与「全部重试」的路径：库外条目必须留在队列里等确认。
+        let automatic = crate::cleanup::run(&fixture.root, &[]).unwrap();
+        assert_eq!(automatic.cleaned_count, 0);
+        assert_eq!(automatic.pending_count, 1);
+        assert!(user_file.is_file());
+
+        let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(!snapshots.exists());
+        assert!(!directory
+            .join(crate::storage::ARTWORK_DATABASE_NAME)
+            .exists());
+        assert!(user_file.is_file(), "受管范围之外的用户文件不能被删");
+        assert!(directory.is_dir(), "还有用户文件时目录必须保留");
+    }
+
+    /// 受管条目删完、只剩系统文件时目录被移除；判空只忽略系统文件。
+    #[test]
+    fn external_artwork_cleanup_removes_the_folder_once_only_system_files_remain() {
+        let fixture = SplitFixture::new();
+        let (artwork_id, directory) = external_artwork(&fixture, "empty artwork");
+        fs::write(directory.join("desktop.ini"), b"[.ShellClassInfo]").unwrap();
+
+        trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        let cleanup_ids = permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            &[artwork_id.clone()],
+        )
+        .unwrap();
+        let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(!directory.exists());
+    }
+
+    /// 清空回收站只清理被勾选的外置作品；未勾选的作品文件夹与作品库完整保留。
+    #[test]
+    fn empty_trash_only_cleans_the_checked_external_artworks() {
+        let fixture = SplitFixture::new();
+        let (checked, checked_directory) = external_artwork(&fixture, "checked artwork");
+        let (kept, kept_directory) = external_artwork(&fixture, "kept artwork");
+        for directory in [&checked_directory, &kept_directory] {
+            fs::create_dir_all(directory.join("snapshots")).unwrap();
+            fs::write(directory.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        }
+        trash_nodes(&fixture.root, &[checked.clone(), kept.clone()]).unwrap();
+
+        let cleanup_ids = empty_trash(&fixture.root, &[checked.clone()]).unwrap();
+        let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(!checked_directory.exists());
+        assert!(kept_directory.is_dir());
+        assert!(kept_directory
+            .join(crate::storage::ARTWORK_DATABASE_NAME)
+            .is_file());
+        let remaining: i64 = fixture
+            .root_connection()
+            .query_row("SELECT COUNT(*) FROM artworks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1, "只有 fixture 自带的库内作品还在");
+    }
+
+    fn external_artwork(
+        fixture: &crate::library::test_support::SplitFixture,
+        name: &str,
+    ) -> (String, std::path::PathBuf) {
+        let directory = fixture._directory.path().join(name);
+        fs::create_dir_all(&directory).unwrap();
+        crate::library::import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
+        let artwork_id = fixture
+            .root_connection()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root = ?1",
+                [display_path(&directory.canonicalize().unwrap())],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        (artwork_id, directory)
     }
 }

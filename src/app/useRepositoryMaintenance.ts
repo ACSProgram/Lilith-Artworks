@@ -7,6 +7,7 @@ import type { Notify, SettingsOperation } from "./useSettingsOperationRunner";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import type { PendingCleanupEntry, UnreferencedScanCandidate } from "../shared/fileCleanup";
 import type {
+  ExternalArtworkStorage,
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
 } from "./types";
@@ -31,6 +32,8 @@ export interface RepositoryMaintenance {
   pendingCleanupSummary: string;
   storageOverview: RepositoryStorageOverview | null;
   storageDiskScan: RepositoryStorageDiskScan | null;
+  externalStorage: ExternalArtworkStorage[] | null;
+  externalStorageBusy: boolean;
   storageOverviewBusy: boolean;
   storageOverviewError: string | null;
   lastRepositoryBackup: RepositoryBackupResult | null;
@@ -42,6 +45,7 @@ export interface RepositoryMaintenance {
   purgeScanCandidates: () => Promise<void>;
   refreshStorageOverview: () => Promise<void>;
   scanStorageDisk: () => Promise<void>;
+  scanExternalStorage: () => Promise<void>;
   cancelSettingsOperation: () => Promise<void>;
 }
 

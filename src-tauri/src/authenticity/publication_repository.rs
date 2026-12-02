@@ -28,21 +28,22 @@ pub(crate) fn certification_copy_directory(final_artifact_directory: &Path) -> P
     final_artifact_directory.join(CERTIFICATIONS_DIRECTORY)
 }
 
-/// 最终成品的唯一存放目录：`artworks/<artwork>/artifacts/<branch>/`。
+/// 最终成品的唯一存放目录：`<作品根>/artifacts/<branch>/`。
 ///
 /// 最终成品与认证副本的路径布局只在这里拼接，`artifact` 与 `repository` 共用。
-pub(crate) fn final_artifact_directory(root: &Path, artwork_id: &str, branch_id: &str) -> PathBuf {
-    artwork_artifacts_directory(&root.join("artworks").join(artwork_id)).join(branch_id)
+/// 作品根由句柄给出：库内作品是仓库下的 `artworks/<id>/`，外置作品是根库记录的
+/// 绝对位置，两者不再各自拼路径。
+pub(crate) fn final_artifact_directory(handle: &ArtworkHandle, branch_id: &str) -> PathBuf {
+    artwork_artifacts_directory(handle.root()).join(branch_id)
 }
 
 /// 认证仓库副本的路径：成品目录下的 `certifications/<record>.jpg`。
 pub(crate) fn certification_copy_path(
-    root: &Path,
-    artwork_id: &str,
+    handle: &ArtworkHandle,
     branch_id: &str,
     record_id: &str,
 ) -> PathBuf {
-    certification_copy_directory(&final_artifact_directory(root, artwork_id, branch_id))
+    certification_copy_directory(&final_artifact_directory(handle, branch_id))
         .join(format!("{record_id}.jpg"))
 }
 
@@ -169,7 +170,7 @@ pub(crate) fn publication_target(
         .optional()
         .map_err(storage::database_error)?
         .ok_or_else(|| "分支尚未进入发布状态".to_owned())?;
-    target.artifact_path = display_path(&storage::resolve_path(root, &target.artifact_path)?);
+    target.artifact_path = display_path(&handle.resolve(&target.artifact_path)?);
     storage::verify_file_sha256(
         Path::new(&target.artifact_path),
         &target.source_sha256,
@@ -182,7 +183,6 @@ pub(crate) fn find_artifact(
     handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<Option<FinalArtifact>, String> {
-    let root = handle.repository_root();
     let mut artifact = handle
         .open_data()?
         .query_row(
@@ -194,7 +194,7 @@ pub(crate) fn find_artifact(
         .optional()
         .map_err(storage::database_error)?;
     if let Some(value) = artifact.as_mut() {
-        value.source_path = display_path(&storage::resolve_path(root, &value.source_path)?);
+        value.source_path = display_path(&handle.resolve(&value.source_path)?);
     }
     Ok(artifact)
 }
@@ -212,7 +212,6 @@ pub(crate) fn remove_artifact(
     handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<RemovedPublication, String> {
-    let root = handle.repository_root();
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artifact: Option<(String, String)> = transaction
@@ -240,7 +239,7 @@ pub(crate) fn remove_artifact(
     let mut cleanup_ids = Vec::new();
     let mut retained_paths = Vec::new();
     for (relative, expected_sha256) in artifact.into_iter().chain(stored_paths) {
-        let absolute = storage::resolve_path(root, &relative)?;
+        let absolute = handle.resolve(&relative)?;
         if storage::verify_file_sha256(&absolute, &expected_sha256, "仓库文件").is_err() {
             retained_paths.push(relative);
             continue;
@@ -521,7 +520,7 @@ mod tests {
         assert_eq!(target.history_id, "history");
         assert_eq!(
             target.artifact_path,
-            display_path(&storage::resolve_path(&root, &publication.artifact_path).unwrap())
+            display_path(&handle.resolve(&publication.artifact_path).unwrap())
         );
     }
 

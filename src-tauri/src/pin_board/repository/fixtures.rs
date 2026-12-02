@@ -160,7 +160,7 @@ pub(super) fn insert_deleted_state_image(
             params![board_id, item_id, transform],
         )
         .unwrap();
-    let directory = board_directory(root, artwork_id, board_id);
+    let directory = board_directory(root, artwork_id, board_id).unwrap();
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join(format!("{item_id}.dds"));
     fs::write(&path, b"dds-bytes").unwrap();
@@ -211,7 +211,7 @@ pub(super) fn insert_live_bitmap(
     let item_id = connection.last_insert_rowid();
     let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 40, 60, 255]));
     let dds = dds::encode_bc7_dds(&image).unwrap();
-    let directory = board_directory(root, artwork_id, board_id);
+    let directory = board_directory(root, artwork_id, board_id).unwrap();
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join(format!("{item_id}.dds")), &dds).unwrap();
     connection

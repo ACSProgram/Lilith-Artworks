@@ -1,6 +1,8 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -12,7 +14,7 @@ use crate::platform::path::{
 };
 
 pub(crate) const DATABASE_NAME: &str = "lilith-artworks.sqlite3";
-/// v7 起每个作品一个数据库，位于 `artworks/<artwork-id>/artwork.sqlite3`，
+/// v7 起每个作品一个数据库，位于 `<作品根>/artwork.sqlite3`，
 /// 与该作品的分块、成品、认证副本和画板 DDS 同目录。
 pub(crate) const ARTWORK_DATABASE_NAME: &str = "artwork.sqlite3";
 /// 每作品一库的仓库版本。v6 及更早是单库仓库，作品级数据仍留在根库。
@@ -21,16 +23,366 @@ pub(crate) const ARTWORK_DATABASE_NAME: &str = "artwork.sqlite3";
 /// 这里不反向导入 schema，避免存储层依赖领域建表模块。
 pub(crate) const SPLIT_SCHEMA_VERSION: i64 = 7;
 
+/// 作品根下的受管条目（唯一一处定义）。
+///
+/// 扫描、清理、空间统计与备份共读这份清单；作品根下其它一切不是作品数据，不读、
+/// 不报、不删、不进备份。`-wal` / `-shm` 是作品库主文件的 sidecar，按主文件同源
+/// 处理，因此与主文件共用一条判定。
+pub(crate) const ARTWORK_MANAGED_ENTRIES: [&str; 6] = [
+    "artwork.sqlite3",
+    "snapshots",
+    "deltas",
+    "temp",
+    "artifacts",
+    "boards",
+];
+
+/// 判空与导入时忽略的系统文件。
+///
+/// 目录“有没有内容”与导出作品文件夹前的空目录判定共用这一份清单：资源管理器与
+/// Finder 会自己写这些文件，把它们当成用户数据会让“空文件夹”永远判不空。
+pub(crate) const IGNORED_SYSTEM_FILES: [&str; 3] = ["desktop.ini", "thumbs.db", ".ds_store"];
+
+/// 名字是否属于作品根下的受管条目（含作品库 sidecar）。
+pub(crate) fn is_managed_artwork_entry(name: &str) -> bool {
+    ARTWORK_MANAGED_ENTRIES.contains(&name)
+        || name == "artwork.sqlite3-wal"
+        || name == "artwork.sqlite3-shm"
+}
+
+/// 名字是否是判空时忽略的系统文件（大小写不敏感）。
+pub(crate) fn is_ignored_system_file(name: &str) -> bool {
+    IGNORED_SYSTEM_FILES
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
+
+/// 作品根下受管条目的实际占用。
+///
+/// 只统计 §受管条目里的六项（含作品库 sidecar），不读取文件内容；作品根下的其它
+/// 条目只计数、不算字节——它们不是作品数据，清理与备份都不碰。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ManagedUsage {
+    pub(crate) bytes: u64,
+    pub(crate) files: u64,
+    /// 作品根下不属于受管条目的顶层条目数（不含系统文件）。
+    pub(crate) other_entries: u64,
+}
+
+/// 统计一个作品根的受管占用；作品根不可读时返回 `None`。
+///
+/// 逐层遍历受管目录、跳过符号链接，单个条目读不到只跳过不失败：这是给界面显示
+/// 「这个作品占多少」用的，不该因为一个没有权限的子目录让整页报错。
+pub(crate) fn managed_usage(artwork_root: &Path) -> Option<ManagedUsage> {
+    let entries = fs::read_dir(artwork_root).ok()?;
+    let mut usage = ManagedUsage::default();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            usage.other_entries = usage.other_entries.saturating_add(1);
+            continue;
+        };
+        if is_ignored_system_file(name) {
+            continue;
+        }
+        if !is_managed_artwork_entry(name) {
+            usage.other_entries = usage.other_entries.saturating_add(1);
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            accumulate_managed_directory(&entry.path(), &mut usage);
+        } else if metadata.is_file() {
+            usage.files = usage.files.saturating_add(1);
+            usage.bytes = usage.bytes.saturating_add(metadata.len());
+        }
+    }
+    Some(usage)
+}
+
+fn accumulate_managed_directory(directory: &Path, usage: &mut ManagedUsage) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            accumulate_managed_directory(&entry.path(), usage);
+        } else if metadata.is_file() {
+            usage.files = usage.files.saturating_add(1);
+            usage.bytes = usage.bytes.saturating_add(metadata.len());
+        }
+    }
+}
+
+/// 目录是否为空：忽略系统文件，除此之外任何条目（含空子目录）都算非空。
+///
+/// 删除顺序承诺的是“空了才删文件夹”：先把受管条目删干净，再用这条判定决定要不要
+/// 移除目录本身。非 UTF-8 名字按“有内容”处理，宁可保留目录。
+pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Result<bool, String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("无法读取文件夹 {}：{error}", display_path(directory)))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("无法读取文件夹内容：{error}"))?;
+        let name = entry.file_name();
+        match name.to_str() {
+            Some(name) if is_ignored_system_file(name) => continue,
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn database_path(root: &Path) -> PathBuf {
     root.join(DATABASE_NAME)
 }
 
-pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
+/// 库内作品的固定位置：`<仓库>/artworks/<id>/`。
+///
+/// 只表达布局，不做 `storage_root` 解析；需要作品真实位置时用
+/// [`artwork_directory`] 或 [`ArtworkHandle`]。
+fn internal_artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
     root.join("artworks").join(artwork_id)
 }
 
-pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> PathBuf {
-    artwork_directory(root, artwork_id).join(ARTWORK_DATABASE_NAME)
+/// 作品根：库内是 `artworks/<id>/`，外置是根库 `artworks.storage_root` 记录的绝对路径。
+///
+/// 判据只有 `storage_root` 是否为 `NULL`，不根据目录是否存在去猜。
+pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> Result<PathBuf, String> {
+    let storage_root = with_artwork_roots(root, |session| session.roots.get(artwork_id).cloned())?;
+    Ok(match storage_root {
+        Some(Some(storage_root)) => PathBuf::from(storage_root),
+        // 作品不在根库里（v6 单库或调用方给了错误的 ID）：仍按库内布局拼路径，
+        // 由后续打开/校验给出明确失败，不在这里把它变成“外置”。
+        Some(None) | None => internal_artwork_directory(root, artwork_id),
+    })
+}
+
+pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> Result<PathBuf, String> {
+    Ok(artwork_directory(root, artwork_id)?.join(ARTWORK_DATABASE_NAME))
+}
+
+/// 全部作品的「ID + 物理根」，按作品 ID 排序。
+///
+/// 库内作品仍来自 `artworks/<id>/`；外置作品来自根库 `storage_root`。两种来源合并成
+/// 一个列表，作品 `temp/` 清扫与垃圾扫描不再各自判断来源。v6 单库没有 `storage_root`，
+/// 直接枚举 `artworks/` 下的目录，ID 取目录名。
+pub(crate) fn artwork_root_entries(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut entries = with_artwork_roots(root, |session| {
+        if session.schema_version == SPLIT_SCHEMA_VERSION {
+            session
+                .roots
+                .iter()
+                .map(|(artwork_id, storage_root)| {
+                    let path = match storage_root {
+                        Some(value) => PathBuf::from(value),
+                        None => internal_artwork_directory(root, artwork_id),
+                    };
+                    (artwork_id.clone(), path)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            internal_artwork_root_entries(root)
+        }
+    })?;
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(entries)
+}
+
+/// v6 单库：作品目录仍是 `artworks/<id>/`，没有 `storage_root` 可读。
+fn internal_artwork_root_entries(root: &Path) -> Vec<(String, PathBuf)> {
+    let artworks = root.join("artworks");
+    let Ok(entries) = fs::read_dir(&artworks) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .map(|name| (name.to_owned(), entry.path()))
+        })
+        .collect()
+}
+
+/// 仓库会话内的 `id → storage_root` 映射。
+///
+/// 每次解析都查根库会让开库与路径拼装多一次往返；这里按仓库缓存一份，写
+/// `storage_root` 的动作负责失效（[`invalidate_artwork_roots`]），切换或重新打开
+/// 仓库时整体失效（[`reset_artwork_root_cache`]）。缓存只保存位置，不保存可用性：
+/// 盘插拔是外部事实，缓存里写“丢失”会立刻变成谎言。
+struct ArtworkRootSession {
+    repository: String,
+    schema_version: i64,
+    roots: HashMap<String, Option<String>>,
+}
+
+static ARTWORK_ROOTS: OnceLock<Mutex<Option<ArtworkRootSession>>> = OnceLock::new();
+
+fn artwork_root_cache() -> &'static Mutex<Option<ArtworkRootSession>> {
+    ARTWORK_ROOTS.get_or_init(|| Mutex::new(None))
+}
+
+fn lock_artwork_root_cache() -> std::sync::MutexGuard<'static, Option<ArtworkRootSession>> {
+    artwork_root_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn load_artwork_root_session(
+    root: &Path,
+    repository: String,
+) -> Result<ArtworkRootSession, String> {
+    let connection = open_repository(root)?;
+    let schema_version: i64 = connection
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    let mut roots = HashMap::new();
+    if schema_version == SPLIT_SCHEMA_VERSION {
+        let mut statement = connection
+            .prepare("SELECT id, storage_root FROM artworks")
+            .map_err(database_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (artwork_id, storage_root) = row.map_err(database_error)?;
+            roots.insert(artwork_id, storage_root);
+        }
+    }
+    Ok(ArtworkRootSession {
+        repository,
+        schema_version,
+        roots,
+    })
+}
+
+/// 在仓库会话缓存上执行一次只读查询；仓库不匹配时重新载入。
+fn with_artwork_roots<T>(
+    root: &Path,
+    read: impl FnOnce(&ArtworkRootSession) -> T,
+) -> Result<T, String> {
+    let repository = equivalence_key(display_path(root).trim_end_matches(['\\', '/']));
+    let mut cache = lock_artwork_root_cache();
+    let needs_load = cache
+        .as_ref()
+        .map_or(true, |session| session.repository != repository);
+    if needs_load {
+        *cache = Some(load_artwork_root_session(root, repository)?);
+    }
+    Ok(read(cache.as_ref().expect("session was just loaded")))
+}
+
+/// 失效某个仓库的作品根缓存。写入或删除 `artworks.storage_root` 之后必须调用。
+pub(crate) fn invalidate_artwork_roots(root: &Path) {
+    let repository = equivalence_key(display_path(root).trim_end_matches(['\\', '/']));
+    let mut cache = lock_artwork_root_cache();
+    if cache
+        .as_ref()
+        .is_some_and(|session| session.repository == repository)
+    {
+        *cache = None;
+    }
+}
+
+/// 整体失效：切换或重新打开仓库、升级提交后调用。
+pub(crate) fn reset_artwork_root_cache() {
+    *lock_artwork_root_cache() = None;
+}
+
+/// 把作品内的物理路径拼回逻辑路径 `artworks/<id>/...`。
+///
+/// 存进数据库的字符串与库内作品完全一致：换解析基准只影响读写时刻，数据零迁移。
+pub(crate) fn logical_path_in_artwork(
+    artwork_root: &Path,
+    artwork_id: &str,
+    physical: &Path,
+) -> Result<String, String> {
+    let relative = physical.strip_prefix(artwork_root).map_err(|_| {
+        format!(
+            "文件 {} 不在作品 {artwork_id} 的作品根内",
+            display_path(physical)
+        )
+    })?;
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    if relative.is_empty() {
+        return Ok(format!("artworks/{artwork_id}"));
+    }
+    Ok(format!("artworks/{artwork_id}/{relative}"))
+}
+
+/// 把逻辑路径 `artworks/<id>/<rest>` 解析到物理作品根，并确认它确实属于该作品。
+///
+/// 纯字符串映射，不触碰文件。作品自己的分支工作文件是绝对路径、不经这里。
+pub(crate) fn resolve_artwork_logical_path(
+    artwork_root: &Path,
+    artwork_id: &str,
+    logical: &str,
+) -> Result<PathBuf, String> {
+    validate_repository_relative_path(logical)?;
+    let prefix = format!("artworks/{artwork_id}");
+    let rest = if logical == prefix {
+        ""
+    } else {
+        logical
+            .strip_prefix(&format!("{prefix}/"))
+            .ok_or_else(|| format!("路径 {logical} 不属于作品 {artwork_id}"))?
+    };
+    if rest.is_empty() {
+        return Ok(artwork_root.to_path_buf());
+    }
+    Ok(artwork_root.join(rest))
+}
+
+/// 清理的边界：逻辑路径必须落在作品的受管条目之内，再映射到物理作品根。
+///
+/// 这条挡住“记录被改坏后按任意路径删除”。边界只画一次，边界内部不再按目录加
+/// 例外——五个目录与作品库共用同一套受管判定。
+pub(crate) fn resolve_managed_artwork_path(
+    artwork_root: &Path,
+    artwork_id: &str,
+    logical: &str,
+) -> Result<PathBuf, String> {
+    let prefix = format!("artworks/{artwork_id}/");
+    let rest = logical
+        .strip_prefix(&prefix)
+        .ok_or_else(|| "作品清理路径必须位于作品根内".to_owned())?;
+    let first = rest.split('/').next().unwrap_or_default();
+    if !is_managed_artwork_entry(first) {
+        return Err("作品清理路径超出受管条目范围".into());
+    }
+    let path = resolve_artwork_logical_path(artwork_root, artwork_id, logical)?;
+    if let Ok(root) = artwork_root.canonicalize() {
+        if let Ok(canonical) = path.canonicalize() {
+            if canonical != root && !canonical.starts_with(&root) {
+                return Err("作品清理路径越出作品根边界".into());
+            }
+        }
+    }
+    Ok(path)
+}
+
+/// 作品根是否可判定为“作品库与载荷都在”。只做 `stat`，不打开作品库。
+///
+/// 树加载只允许这类存在性检查：作品上百时，逐个打开作品库会让 30 秒轮询变成
+/// 持续磁盘活动。身份不符与库损坏属于“完整可用性”，在打开作品时判定。
+pub(crate) fn artwork_root_present(root: &Path, artwork_id: &str) -> bool {
+    match artwork_directory(root, artwork_id) {
+        Ok(directory) => directory.is_dir() && directory.join(ARTWORK_DATABASE_NAME).is_file(),
+        Err(_) => false,
+    }
 }
 
 /// 仓库相对路径 `artworks/<id>/...` 中的作品 ID；`artworks/<id>` 本身也算该作品的
@@ -137,22 +489,46 @@ pub(crate) fn create_database(database: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
-/// 作品库句柄：从「仓库根 + 作品 ID」解析出的作品级数据库入口。
+/// 作品库句柄：从「仓库根 + 作品 ID」解析出的作品级数据库与载荷入口。
 ///
-/// 句柄负责库路径、统一连接参数与打开时校验 `artwork_meta`（作品 ID 与目录名
-/// 一致）；作品级仓储不得自行拼路径。数据源在拆库迁移（批 3）后才切到作品库：
-/// 在那之前作品级仓储经 [`ArtworkHandle::open_data`] 读写仍留在根库的数据。
+/// 句柄负责作品根（库内或外置）、库路径、统一连接参数，并在打开时校验
+/// `artwork_meta` 的作品身份与版本；作品级仓储不得自行拼路径。物理作品根在构造时
+/// 由根库 `artworks.storage_root` 解析一次，句柄随后只做纯字符串映射。
 pub(crate) struct ArtworkHandle {
     repository_root: PathBuf,
     artwork_id: String,
+    /// 物理作品根：库内为 `artworks/<id>/`，外置为根库记录的绝对路径。
+    root: PathBuf,
+    /// 作品根是否来自 `storage_root`。位置是持久事实，可用性才是运行期派生的。
+    external: bool,
+    /// 根库的 schema 版本；v7 时用于作品库版本守卫，v6 单库时不做版本比对。
+    expected_schema_version: Option<i64>,
+    /// v6 单库的路径基准是仓库根（`artworks/...`），不是每个作品自己的根。
+    legacy_paths: bool,
 }
 
 impl ArtworkHandle {
     pub(crate) fn new(root: &Path, artwork_id: &str) -> Result<Self, String> {
         validate_uuid(artwork_id, "作品 ID")?;
+        let (schema_version, storage_root) = with_artwork_roots(root, |session| {
+            (
+                session.schema_version,
+                session.roots.get(artwork_id).cloned().flatten(),
+            )
+        })?;
+        let external = storage_root.is_some();
+        let artwork_root = match storage_root {
+            Some(value) => PathBuf::from(value),
+            None => internal_artwork_directory(root, artwork_id),
+        };
         Ok(Self {
             repository_root: root.to_path_buf(),
             artwork_id: artwork_id.to_owned(),
+            root: artwork_root,
+            external,
+            expected_schema_version: (schema_version == SPLIT_SCHEMA_VERSION)
+                .then_some(SPLIT_SCHEMA_VERSION),
+            legacy_paths: schema_version != SPLIT_SCHEMA_VERSION,
         })
     }
 
@@ -167,34 +543,70 @@ impl ArtworkHandle {
         Self {
             repository_root: root.to_path_buf(),
             artwork_id: artwork_id.to_owned(),
+            root: internal_artwork_directory(root, artwork_id),
+            external: false,
+            expected_schema_version: None,
+            legacy_paths: true,
         }
+    }
+
+    /// 作品根是否来自根库 `artworks.storage_root`（外置作品）。
+    pub(crate) fn is_external(&self) -> bool {
+        self.external
     }
 
     pub(crate) fn repository_root(&self) -> &Path {
         &self.repository_root
     }
 
+    /// 物理作品根：读、写与清理都从这里出发。
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(crate) fn database_path(&self) -> PathBuf {
-        artwork_database_path(self.repository_root(), self.artwork_id())
+        self.root.join(ARTWORK_DATABASE_NAME)
+    }
+
+    /// 逻辑路径 → 物理路径（`artworks/<id>/<rest>` → `<作品根>/<rest>`）。
+    pub(crate) fn resolve(&self, logical: &str) -> Result<PathBuf, String> {
+        if self.legacy_paths {
+            return resolve_path(&self.repository_root, logical);
+        }
+        resolve_artwork_logical_path(&self.root, &self.artwork_id, logical)
+    }
+
+    /// 物理路径 → 逻辑路径，写库时使用，保证库内作品的结果与过去逐字节一致。
+    pub(crate) fn logical_path(&self, physical: &Path) -> Result<String, String> {
+        if self.legacy_paths {
+            return relative_path(&self.repository_root, physical);
+        }
+        logical_path_in_artwork(&self.root, &self.artwork_id, physical)
     }
 
     /// 打开该作品当前的数据连接。
     ///
-    /// v6 单库仓库的作品数据仍在根库；v7 拆库后由作品库承载。版本号是唯一判据：
+    /// v6 单库仓库的作品数据仍在根库；v7 拆库后由作品库承载。判据是构造句柄时
+    /// 读到的根库版本（`legacy_paths`），不在这里再开一次根库：版本号是唯一判据——
     /// 升级残留或未提交的作品库不会让旧仓库误走多库路径。
     pub(crate) fn open_data(&self) -> Result<Connection, String> {
-        if is_split_repository(&self.repository_root)? {
-            self.open()
-        } else {
+        if self.legacy_paths {
             open_repository(&self.repository_root)
+        } else {
+            self.open()
         }
     }
 
-    /// 打开该作品库并校验 `artwork_meta`。身份不一致或缺少身份记录一律按损坏
-    /// 处理，不猜测、不回落到「空作品」。
+    /// 打开该作品库并校验 `artwork_meta` 的身份与版本。
+    ///
+    /// 身份不一致（同一个文件夹里是另一个作品）通常意味着盘或文件夹插错；版本不一致
+    /// 意味着旧程序读新库或新程序读未升级的库。两者都不猜测、不回落到“空作品”。
     pub(crate) fn open(&self) -> Result<Connection, String> {
         let connection = open_database(&self.database_path())?;
         verify_artwork_meta(&connection, &self.artwork_id)?;
+        if let Some(expected) = self.expected_schema_version {
+            verify_artwork_version(&connection, expected)?;
+        }
         Ok(connection)
     }
 
@@ -227,9 +639,38 @@ pub(crate) fn verify_artwork_meta(
     match identity {
         Some(id) if id == expected_artwork_id => Ok(()),
         Some(id) => Err(format!(
-            "作品数据库身份不匹配：目录登记为 {expected_artwork_id}，库内记录为 {id}"
+            "作品数据库身份不匹配：目录登记为 {expected_artwork_id}，库内记录为 {id}；\
+             请确认作品文件夹是否放在正确的磁盘或位置上"
         )),
         None => Err("作品数据库缺少 artwork_meta 身份记录".into()),
+    }
+}
+
+/// 作品库版本守卫：作品库版本必须等于根库版本。
+///
+/// 高于根库说明它由更新版本创建，低于根库说明它尚未升级；两种情况下按旧列读取
+/// 都会写坏数据，因此直接拒绝并给出可行动的方向。
+pub(crate) fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), String> {
+    let version: Option<i64> = connection
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM artwork_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let version = version.ok_or("作品数据库缺少 artwork_meta 版本记录")?;
+    if version == expected {
+        return Ok(());
+    }
+    if version > expected {
+        Err(format!(
+            "该作品由更新版本的软件创建（v{version}，当前仓库 v{expected}）；请先升级仓库后再打开"
+        ))
+    } else {
+        Err(format!(
+            "该作品尚未升级（v{version}，当前仓库 v{expected}）；请先完成仓库升级"
+        ))
     }
 }
 
@@ -346,7 +787,9 @@ pub(crate) fn validate_branch_source_path(
 
 /// 词法判断 `value` 是否落在仓库目录内。不解析符号链接、不做 canonicalize：
 /// 目标文件可能不存在，而读取侧校验必须在任何磁盘状态下都能给出结论。
-fn is_inside_repository(root: &Path, value: &str) -> bool {
+///
+/// 库外路径的清理与导入都用它挡住“把仓库自己当成作品目录”的错误记录。
+pub(crate) fn is_inside_repository(root: &Path, value: &str) -> bool {
     let root = display_path(root);
     let root_key = equivalence_key(root.trim_end_matches(['\\', '/']));
     if root_key.is_empty() {
@@ -355,6 +798,101 @@ fn is_inside_repository(root: &Path, value: &str) -> bool {
     let value_key = equivalence_key(value);
     value_key == root_key
         || value_key.starts_with(&format!("{root_key}{}", std::path::MAIN_SEPARATOR))
+}
+
+/// 打开 v7 仓库时校验作品根的语义（纯代码，不改表）。
+///
+/// 不加唯一索引：v7 DDL 已冻结，加索引也是 schema 变更；导入与“转库内”都在全仓
+/// 写闸门内串行，应用层查重足够，手工改坏的仓库由这里挡住。
+pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Result<(), String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, storage_root, migration_failed_reason FROM artworks
+             WHERE storage_root IS NOT NULL OR migration_failed_reason IS NOT NULL
+             ORDER BY id",
+        )
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    drop(statement);
+
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for (artwork_id, storage_root, migration_failed_reason) in rows {
+        let Some(value) = storage_root else {
+            continue;
+        };
+        if migration_failed_reason.is_some() {
+            return Err(format!(
+                "作品 {artwork_id} 同时登记了外置位置与迁移失败原因"
+            ));
+        }
+        let path = Path::new(&value);
+        if !path.is_absolute() {
+            return Err(format!("作品 {artwork_id} 的外置位置必须是绝对路径"));
+        }
+        if path_namespace(&value) == PathNamespace::Device {
+            return Err(format!(
+                "作品 {artwork_id} 的外置位置不能是设备命名空间路径"
+            ));
+        }
+        if path.parent().is_none() || path.file_name().is_none() {
+            return Err(format!("作品 {artwork_id} 的外置位置不能是磁盘根目录"));
+        }
+        if is_inside_repository(root, &value) {
+            return Err(format!("作品 {artwork_id} 的外置位置不能位于仓库目录内"));
+        }
+        let key = equivalence_key(value.trim_end_matches(['\\', '/']));
+        for (other_id, other_key) in &seen {
+            if *other_key == key {
+                return Err(format!(
+                    "作品 {artwork_id} 与 {other_id} 指向同一个外置位置"
+                ));
+            }
+            let nested = key.starts_with(&format!("{other_key}{}", std::path::MAIN_SEPARATOR))
+                || other_key.starts_with(&format!("{key}{}", std::path::MAIN_SEPARATOR));
+            if nested {
+                return Err(format!(
+                    "作品 {artwork_id} 与 {other_id} 的外置位置互相嵌套"
+                ));
+            }
+        }
+        seen.push((artwork_id, key));
+    }
+    Ok(())
+}
+
+/// 导入时对一个候选作品根的校验。
+///
+/// 比打开仓库时的校验更严：网络位置在导入侧直接拒绝（同一卷的原子替换与文件锁
+/// 语义在共享目录上不成立），打开既有仓库时仍放行，以免仓库被整体搬到 NAS 后打不开。
+pub(crate) fn validate_storage_root_candidate(root: &Path, value: &str) -> Result<(), String> {
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err("作品文件夹必须使用绝对路径".into());
+    }
+    match path_namespace(value) {
+        PathNamespace::Local => {}
+        PathNamespace::Network => {
+            return Err("作品文件夹位于网络位置，暂不支持导入；请先复制到本地磁盘".into())
+        }
+        PathNamespace::Device => return Err("作品文件夹不能是设备命名空间路径".into()),
+    }
+    if path.parent().is_none() || path.file_name().is_none() {
+        return Err("不能把磁盘根目录作为作品文件夹".into());
+    }
+    if is_inside_repository(root, value) {
+        return Err("作品文件夹不能位于作品仓库内部".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_file_sha256(
@@ -454,8 +992,35 @@ mod tests {
 
     const TEST_ARTWORK_ID: &str = "6f1c1e2a-5b6d-4c3e-9a10-2f7d8e4b0c11";
 
+    /// 最小 v7 根库：只建作品根解析需要读的两张表。
+    fn create_split_root(root: &Path, artwork_id: Option<&str>) {
+        std::fs::create_dir_all(root).unwrap();
+        let connection = Connection::open(database_path(root)).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE repository_meta (
+                   key TEXT PRIMARY KEY,
+                   value TEXT NOT NULL
+                 );
+                 INSERT INTO repository_meta (key, value) VALUES ('schema_version', '7');
+                 CREATE TABLE artworks (
+                   id TEXT PRIMARY KEY,
+                   storage_root TEXT
+                 );",
+            )
+            .unwrap();
+        if let Some(artwork_id) = artwork_id {
+            connection
+                .execute(
+                    "INSERT INTO artworks (id, storage_root) VALUES (?1, NULL)",
+                    [artwork_id],
+                )
+                .unwrap();
+        }
+    }
+
     fn create_artwork_database(root: &Path, directory_id: &str, meta_artwork_id: &str) {
-        let path = artwork_database_path(root, directory_id);
+        let path = artwork_database_path(root, directory_id).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let connection = Connection::open(&path).unwrap();
         connection
@@ -476,7 +1041,7 @@ mod tests {
     fn artwork_handle_resolves_the_per_artwork_database() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
-        std::fs::create_dir(&root).unwrap();
+        create_split_root(&root, Some(TEST_ARTWORK_ID));
         create_artwork_database(&root, TEST_ARTWORK_ID, TEST_ARTWORK_ID);
 
         let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
@@ -493,9 +1058,9 @@ mod tests {
     fn artwork_handle_rejects_mismatched_or_invalid_identity() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
-        std::fs::create_dir(&root).unwrap();
         // 目录名与库内身份不一致：按损坏处理，不猜测。
         let mismatched = "0b0b0b0b-1111-4222-8333-444444444444";
+        create_split_root(&root, Some(mismatched));
         create_artwork_database(&root, mismatched, TEST_ARTWORK_ID);
         let handle = ArtworkHandle::new(&root, mismatched).unwrap();
         let error = handle.open().unwrap_err();
@@ -509,7 +1074,7 @@ mod tests {
     fn artwork_handle_requires_existing_database() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
-        std::fs::create_dir(&root).unwrap();
+        create_split_root(&root, None);
 
         let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
         assert!(handle.open().is_err());
@@ -520,7 +1085,7 @@ mod tests {
     fn artwork_handle_transaction_commits_and_rolls_back() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
-        std::fs::create_dir(&root).unwrap();
+        create_split_root(&root, Some(TEST_ARTWORK_ID));
         create_artwork_database(&root, TEST_ARTWORK_ID, TEST_ARTWORK_ID);
         let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
 
@@ -623,5 +1188,200 @@ mod tests {
         let inside_error =
             validate_branch_source_path(&root, &display_path(&inside), "分支工作文件").unwrap_err();
         assert!(inside_error.contains("作品仓库内部"), "{inside_error}");
+    }
+
+    /// 最小的 v7 根库：建 `repository_meta` / `artworks`，供作品根解析使用。
+    fn split_root_with_artworks(root: &Path, roots: &[(&str, Option<&str>)]) {
+        std::fs::create_dir_all(root).unwrap();
+        let connection = Connection::open(database_path(root)).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE repository_meta (
+                   key TEXT PRIMARY KEY,
+                   value TEXT NOT NULL
+                 );
+                 INSERT INTO repository_meta (key, value) VALUES ('schema_version', '7');
+                 CREATE TABLE artworks (
+                   id TEXT PRIMARY KEY,
+                   storage_root TEXT,
+                   migration_failed_reason TEXT
+                 );",
+            )
+            .unwrap();
+        for (artwork_id, storage_root) in roots {
+            connection
+                .execute(
+                    "INSERT INTO artworks (id, storage_root) VALUES (?1, ?2)",
+                    rusqlite::params![artwork_id, storage_root],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn resolves_external_artwork_root_and_round_trips_logical_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let external = directory.path().join("external artwork");
+        std::fs::create_dir_all(&external).unwrap();
+        let external_value = display_path(&external);
+        split_root_with_artworks(&root, &[(TEST_ARTWORK_ID, Some(&external_value))]);
+        reset_artwork_root_cache();
+
+        let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
+        assert_eq!(handle.root(), external.as_path());
+        assert_eq!(handle.database_path(), external.join(ARTWORK_DATABASE_NAME));
+        let logical = format!("artworks/{TEST_ARTWORK_ID}/snapshots/a.lbc");
+        let physical = handle.resolve(&logical).unwrap();
+        assert_eq!(physical, external.join("snapshots").join("a.lbc"));
+        // 写回时拼成同样的逻辑路径：库内与外置两种位置存进数据库的字符串一致。
+        assert_eq!(handle.logical_path(&physical).unwrap(), logical);
+        // 不是该作品的逻辑路径必须拒绝，避免把别的作品的文件写到自己的根下。
+        assert!(handle.resolve("artworks/other/snapshots/a.lbc").is_err());
+    }
+
+    #[test]
+    fn managed_cleanup_paths_stay_inside_the_managed_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let artwork_root = directory.path().join("artwork");
+        std::fs::create_dir_all(artwork_root.join("snapshots")).unwrap();
+
+        let allowed = resolve_managed_artwork_path(
+            &artwork_root,
+            TEST_ARTWORK_ID,
+            &format!("artworks/{TEST_ARTWORK_ID}/snapshots/a.lbc"),
+        )
+        .unwrap();
+        assert_eq!(allowed, artwork_root.join("snapshots").join("a.lbc"));
+        assert!(resolve_managed_artwork_path(
+            &artwork_root,
+            TEST_ARTWORK_ID,
+            &format!("artworks/{TEST_ARTWORK_ID}/{ARTWORK_DATABASE_NAME}"),
+        )
+        .is_ok());
+
+        // 受管条目之外的一律拒绝：用户的参考图、工作文件不是作品数据。
+        let outside = resolve_managed_artwork_path(
+            &artwork_root,
+            TEST_ARTWORK_ID,
+            &format!("artworks/{TEST_ARTWORK_ID}/notes/user.psd"),
+        )
+        .unwrap_err();
+        assert!(outside.contains("受管条目"), "{outside}");
+        assert!(resolve_managed_artwork_path(
+            &artwork_root,
+            TEST_ARTWORK_ID,
+            &format!("artworks/{TEST_ARTWORK_ID}"),
+        )
+        .is_err());
+        assert!(resolve_managed_artwork_path(
+            &artwork_root,
+            TEST_ARTWORK_ID,
+            "artworks/other/snapshots/a.lbc",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn artwork_version_guard_rejects_mismatched_databases() {
+        for (version, expected) in [(8, "更新版本"), (6, "尚未升级")] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("repository");
+            split_root_with_artworks(&root, &[(TEST_ARTWORK_ID, None)]);
+            let database = artwork_database_path(&root, TEST_ARTWORK_ID).unwrap();
+            std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+            let connection = Connection::open(&database).unwrap();
+            connection
+                .execute_batch(&format!(
+                    "CREATE TABLE artwork_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     INSERT INTO artwork_meta (key, value) VALUES
+                       ('format', 'lilith-artworks'),
+                       ('artwork_id', '{TEST_ARTWORK_ID}'),
+                       ('schema_version', '{version}');"
+                ))
+                .unwrap();
+            drop(connection);
+            reset_artwork_root_cache();
+
+            let error = ArtworkHandle::new(&root, TEST_ARTWORK_ID)
+                .unwrap()
+                .open()
+                .unwrap_err();
+            assert!(error.contains(expected), "v{version}: {error}");
+        }
+    }
+
+    #[test]
+    fn storage_root_semantics_reject_collisions_nesting_and_failed_marks() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let first = display_path(&directory.path().join("first"));
+        let nested = display_path(&directory.path().join("first").join("nested"));
+        split_root_with_artworks(
+            &root,
+            &[(TEST_ARTWORK_ID, Some(&first)), ("other-id", Some(&nested))],
+        );
+        let connection = Connection::open(database_path(&root)).unwrap();
+        let nested_error = validate_storage_roots(&connection, &root).unwrap_err();
+        assert!(nested_error.contains("嵌套"), "{nested_error}");
+        connection
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = 'other-id'",
+                [&first],
+            )
+            .unwrap();
+        let collision = validate_storage_roots(&connection, &root).unwrap_err();
+        assert!(collision.contains("同一个外置位置"), "{collision}");
+        connection
+            .execute(
+                "UPDATE artworks SET storage_root = NULL, migration_failed_reason = 'failed'
+                 WHERE id = 'other-id'",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    display_path(&root.join("artworks").join(TEST_ARTWORK_ID)),
+                    TEST_ARTWORK_ID
+                ],
+            )
+            .unwrap();
+        let inside = validate_storage_roots(&connection, &root).unwrap_err();
+        assert!(inside.contains("仓库目录内"), "{inside}");
+    }
+
+    #[test]
+    fn split_artwork_paths_match_the_internal_layout_for_repository_artworks() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        split_root_with_artworks(&root, &[(TEST_ARTWORK_ID, None)]);
+        reset_artwork_root_cache();
+
+        let handle = ArtworkHandle::new(&root, TEST_ARTWORK_ID).unwrap();
+        assert_eq!(handle.root(), root.join("artworks").join(TEST_ARTWORK_ID));
+        let logical = format!("artworks/{TEST_ARTWORK_ID}/deltas/a.lbd");
+        assert_eq!(
+            handle
+                .logical_path(&handle.resolve(&logical).unwrap())
+                .unwrap(),
+            logical
+        );
+    }
+
+    #[test]
+    fn legacy_single_database_paths_still_use_the_repository_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir_all(root.join("artworks")).unwrap();
+        // v6 单库：逻辑路径直接是 `artworks/...`，没有作品 ID 前缀。
+        let handle = ArtworkHandle::for_test(&root, "artwork");
+        let physical = handle.resolve("artworks/snapshot.chunk").unwrap();
+        assert_eq!(physical, root.join("artworks").join("snapshot.chunk"));
+        assert_eq!(
+            handle.logical_path(&physical).unwrap(),
+            "artworks/snapshot.chunk"
+        );
     }
 }

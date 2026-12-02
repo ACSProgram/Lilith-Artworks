@@ -41,7 +41,7 @@ pub(crate) use split::{
 pub(crate) use validate::take_integrity_check_count;
 pub(super) use validate::{validate, validate_current, validate_repository_semantics};
 
-pub(super) const REPOSITORY_FORMAT: &str = "lilith-artworks";
+pub(crate) const REPOSITORY_FORMAT: &str = "lilith-artworks";
 pub(super) const SCHEMA_VERSION: i64 = 6;
 
 /// v2 的素材板三张表必须冻结为旧形状：`v1 → v2` 迁移会先建出这些表，再由

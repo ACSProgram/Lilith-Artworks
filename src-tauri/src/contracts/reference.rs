@@ -44,9 +44,13 @@ pub(crate) struct ManagedFile {
 }
 
 /// 扫描时由领域提供的候选文件（绝对路径与报告原因）。
+///
+/// `logical_path` 由枚举层按作品根补上：作品可能外置，绝对路径不能反推出
+/// `artworks/<id>/...` 的逻辑路径。库内作品与 v6 单库留空，调用方按仓库根反推。
 #[derive(Debug, Clone)]
 pub(crate) struct ScanCandidateFile {
     pub(crate) path: PathBuf,
+    pub(crate) logical_path: Option<String>,
     pub(crate) reason: &'static str,
 }
 
@@ -83,6 +87,7 @@ pub(crate) fn collect_candidate_files(
         }
         files.push(ScanCandidateFile {
             path: entry.path(),
+            logical_path: None,
             reason,
         });
     }

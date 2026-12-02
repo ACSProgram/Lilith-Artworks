@@ -146,7 +146,7 @@ pub(crate) fn compact_node(
         Ok(ids) => ids,
         Err(error) => {
             if !delta_relative.is_empty() {
-                if let Ok(path) = storage::resolve_path(root, delta_relative) {
+                if let Ok(path) = handle.resolve(delta_relative) {
                     let _ = fs::remove_file(path);
                 }
             }
@@ -253,7 +253,6 @@ fn write_reverse_delta(
     options: ChunkWriteOptions,
     progress: &impl Fn(&str, u64, u64),
 ) -> Result<(String, u64), String> {
-    let root = handle.repository_root();
     let ResolvedChain {
         layout: parent_layout,
         mut store,
@@ -280,7 +279,7 @@ fn write_reverse_delta(
     let delta_directory = artwork_directory.join("deltas");
     fs::create_dir_all(&delta_directory).map_err(|error| format!("无法创建增量目录：{error}"))?;
     let delta_final = delta_directory.join(format!("{child_id}-to-{parent_id}.lbd"));
-    let delta_relative = storage::relative_path(root, &delta_final)?;
+    let delta_relative = handle.logical_path(&delta_final)?;
     let mut delta_temp = NamedTempFile::new_in(artwork_directory.join("temp"))
         .map_err(|error| format!("无法创建增量临时文件：{error}"))?;
     // 增量只写父版本相对子版本变化的块，用父文件大小做总量会让进度永远停在低位；
@@ -505,9 +504,32 @@ pub(crate) fn scrub_history(
     cancel: &CancelToken,
     progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
+    scrub_history_scoped(root, false, cancel, progress)
+}
+
+/// 只校验仓库目录内的作品。整仓备份的副本校验用它：外置作品的作品库不在副本里，
+/// 盘是否连接与副本完整性无关，不能因此让备份失败。
+pub(crate) fn scrub_history_in_repository(
+    root: &Path,
+    cancel: &CancelToken,
+    progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    scrub_history_scoped(root, true, cancel, progress)
+}
+
+fn scrub_history_scoped(
+    root: &Path,
+    repository_only: bool,
+    cancel: &CancelToken,
+    progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
     // v7 按根库作品清单逐库扫描；v6 单库仍从历史表枚举作品。
     let artwork_ids = if storage::is_split_repository(root)? {
-        crate::library::artwork_ids(root)?
+        if repository_only {
+            crate::library::repository_artwork_ids(root)?
+        } else {
+            crate::library::artwork_ids(root)?
+        }
     } else {
         let connection = storage::open_repository(root)?;
         let mut statement = connection
@@ -636,7 +658,6 @@ fn walk_verification_inventory(
     mut progress: impl FnMut(u64, u64),
     mut record: impl FnMut(&str, &ScrubOutcome) -> Result<(), String>,
 ) -> Result<(), String> {
-    let root = handle.repository_root();
     let total = inventory.len() as u64;
     if total == 0 {
         return Ok(());
@@ -661,7 +682,7 @@ fn walk_verification_inventory(
 
     for start in starts {
         ensure_not_cancelled(cancel)?;
-        let walked = walk_chain(root, start, &nodes, &outcomes, cancel)?;
+        let walked = walk_chain(handle, start, &nodes, &outcomes, cancel)?;
         for (history_id, outcome) in walked {
             let known = outcomes.contains_key(&history_id);
             // 「无法检查」让位于任何已确认的结论：另一条分支可能已经把它验证通过。
@@ -757,7 +778,7 @@ struct ChainStep {
 /// 返回本次走到的全部结论（起点在前）。走到已有确定结论的节点、或走到自带 snapshot
 /// 的祖先就停下：后者有独立的物化起点，由它自己那趟遍历负责。
 fn walk_chain(
-    root: &Path,
+    handle: &ArtworkHandle,
     start: &history::VerifyChainNode,
     nodes: &HashMap<&str, &history::VerifyChainNode>,
     settled: &HashMap<String, ScrubOutcome>,
@@ -765,7 +786,7 @@ fn walk_chain(
 ) -> Result<Vec<(String, ScrubOutcome)>, String> {
     let mut results = Vec::new();
     let mut store = ChunkStore::new();
-    let temp_directory = root.join("temp");
+    let temp_directory = handle.root().join("temp");
     // 灾备副本只复制文件、不带空目录；校验副本时 `temp` 可能尚不存在，而
     // delta 解压需要临时文件落在这里。
     fs::create_dir_all(&temp_directory)
@@ -776,7 +797,7 @@ fn walk_chain(
         .as_deref()
         .ok_or_else(|| format!("历史节点 {} 的校验起点缺少 snapshot", start.id))?;
     let mut walked = match open_snapshot_step(
-        root,
+        handle,
         &start.id,
         &start.sha256,
         snapshot_relative,
@@ -810,7 +831,7 @@ fn walk_chain(
             break;
         }
         walked = match resolve_parent_step(
-            root,
+            handle,
             &parent.id,
             &parent.sha256,
             current.delta_path.as_deref(),
@@ -876,14 +897,16 @@ fn blocked_ancestors(
 /// 祖先可能根本不引用那个坏块。`with_payload` 为 `false` 时不做整份读取，留给
 /// 导出阶段逐块验哈希（单目标解析走这条路）。
 fn open_snapshot_step(
-    root: &Path,
+    handle: &ArtworkHandle,
     node_id: &str,
     sha256: &str,
     snapshot_relative: &str,
     store: &mut ChunkStore<'static>,
     task: Option<&ChunkTask<'_>>,
 ) -> Result<ChainStep, ChainFailure> {
-    let path = storage::resolve_path(root, snapshot_relative).map_err(ChainFailure::unknown)?;
+    let path = handle
+        .resolve(snapshot_relative)
+        .map_err(ChainFailure::unknown)?;
     let file = open_chain_file(&path, node_id, "备份文件（起点 snapshot）")?;
     store.append_file(file).map_err(|error| {
         ChainFailure::confirmed(
@@ -927,7 +950,7 @@ fn open_snapshot_step(
 /// 失败，坏掉都是父节点，与子节点无关。`with_payload` 控制是否顺带读完全部载荷；
 /// 全库校验需要它来发现单块损坏，单目标解析由导出阶段负责。
 fn resolve_parent_step(
-    root: &Path,
+    handle: &ArtworkHandle,
     parent_id: &str,
     parent_sha256: &str,
     delta_relative: Option<&str>,
@@ -946,7 +969,9 @@ fn resolve_parent_step(
                 "缺少指向本节点的反向增量",
             )
         })?;
-    let path = storage::resolve_path(root, delta_relative).map_err(ChainFailure::unknown)?;
+    let path = handle
+        .resolve(delta_relative)
+        .map_err(ChainFailure::unknown)?;
     let mut delta_file = open_chain_file(&path, parent_id, "备份文件（恢复链 delta）")?;
     let delta =
         ChunkFileDelta::open_in(&mut delta_file, temp_directory, task).map_err(|error| {
@@ -1013,7 +1038,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
     let handle = ArtworkHandle::new(root, artwork_id)?;
     let target = history::load_node(&handle, history_id)?;
     if let Some(relative) = target.snapshot_path.as_deref() {
-        let path = storage::resolve_path(root, relative)?;
+        let path = handle.resolve(relative)?;
         validate_snapshot(&path, &target, "检查点", cancel)?;
         history::mark_checkpoint(&handle, history_id)?;
         progress("检查点已就绪", 1, 1);
@@ -1033,7 +1058,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
     let final_path = artwork_directory
         .join("snapshots")
         .join(format!("{}.lbc", target.id));
-    let relative = storage::relative_path(root, &final_path)?;
+    let relative = handle.logical_path(&final_path)?;
     let mut checkpoint = NamedTempFile::new_in(artwork_directory.join("temp"))
         .map_err(|error| format!("无法创建 checkpoint 临时文件：{error}"))?;
     let logical_size = layout.logical_size();
@@ -1106,7 +1131,7 @@ fn resolve_chain(
     })?;
     let mut store = ChunkStore::new();
     let mut step = open_snapshot_step(
-        root,
+        handle,
         &first.id,
         &first.sha256,
         snapshot_relative,
@@ -1123,7 +1148,7 @@ fn resolve_chain(
         // 这一步要还原出来的节点：这条反向增量就是它的唯一表示。
         let expected = &chain[index + 1];
         step = resolve_parent_step(
-            root,
+            handle,
             &expected.id,
             &expected.sha256,
             node.delta_path.as_deref(),

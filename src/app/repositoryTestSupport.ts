@@ -78,6 +78,9 @@ export const tree = (title: string, sourcePath: string, backupDisableNoticeCount
         sourcePath,
       },
       migrationFailedReason: null,
+      location: "internal",
+      storageRoot: null,
+      availability: "ready",
     },
   }],
   groupCount: 0,
@@ -86,10 +89,17 @@ export const tree = (title: string, sourcePath: string, backupDisableNoticeCount
 
 export const storageOverviewFixture = (): RepositoryStorageOverview => ({
   calculatedAtMs: 1,
-  databaseRecordedBytes: 2048,
+  internalRecordedBytes: 2048,
+  externalRecordedBytes: 0,
   categories: [
     { kind: "snapshot", bytes: 1024, fileCount: 2 },
     { kind: "delta", bytes: 1024, fileCount: 3 },
+    { kind: "finalArtifact", bytes: 0, fileCount: 0 },
+    { kind: "certification", bytes: 0, fileCount: 0 },
+  ],
+  externalCategories: [
+    { kind: "snapshot", bytes: 0, fileCount: 0 },
+    { kind: "delta", bytes: 0, fileCount: 0 },
     { kind: "finalArtifact", bytes: 0, fileCount: 0 },
     { kind: "certification", bytes: 0, fileCount: 0 },
   ],
@@ -102,6 +112,9 @@ export const storageOverviewFixture = (): RepositoryStorageOverview => ({
     title: "Repository artwork",
     groupPath: ["Sketches"],
     trashed: false,
+    location: "internal",
+    storageRoot: null,
+    reachable: true,
     snapshotBytes: 1024,
     deltaBytes: 1024,
     finalArtifactBytes: 0,
@@ -164,4 +177,6 @@ export const storageDiskScanFixture = (): RepositoryStorageDiskScan => ({
   artworkBytes: [{ artworkId: "shared-artwork-id", bytes: 2560 }],
   ddsByBoard: [],
   missingFiles: [],
+  externalArtworks: [],
+  unavailableArtworks: [],
 });
