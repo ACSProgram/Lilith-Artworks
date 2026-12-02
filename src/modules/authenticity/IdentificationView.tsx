@@ -90,7 +90,7 @@ export function IdentificationView({ onError, onNavigateRecord }: Identification
         </>}
       </section>
       <section className="record-search">
-        <header><Search size={17} /><div><strong>搜索导出记录</strong><span>按 ID、标题、创作者或首次输出路径</span></div><button className="text-button" type="button" disabled={rebuilding || writeGuard.disabled} title={writeGuard.title} onClick={() => void rebuildIndex()}>{rebuilding ? <LoaderCircle className="spin" size={14} /> : null}重建索引</button></header>
+        <header><Search size={17} /><div><strong>全局导出记录（跨作品）</strong><span>按 ID、标题、创作者或首次输出路径</span></div><button className="text-button" type="button" disabled={rebuilding || writeGuard.disabled} title={writeGuard.title ?? "扫描全仓作品并重建导出记录索引"} onClick={() => void rebuildIndex()}>{rebuilding ? <LoaderCircle className="spin" size={14} /> : null}重建索引</button></header>
         <div className="record-search-control"><input value={query} maxLength={160} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void searchRecords(); }} /><button className="secondary-button" disabled={searching} onClick={() => void searchRecords()}>{searching ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />}搜索</button></div>
         {rebuildReport && <small className="record-search-note">索引重建完成：{rebuildReport.indexed} 条记录，覆盖 {rebuildReport.totalArtworks} 个作品{rebuildReport.skippedArtworks.length > 0 ? `，跳过 ${rebuildReport.skippedArtworks.length} 个不可读作品` : ""}。</small>}
         <RecordList records={records} onNavigate={onNavigateRecord} compact />

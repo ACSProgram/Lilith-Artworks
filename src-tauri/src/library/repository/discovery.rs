@@ -93,7 +93,7 @@ pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
     let database = locate_database(root)?;
     require_database_file(&database)?;
 
-    // v7 是当前格式：根库与全部作品库逐库校验，并把根库投影重放到最新。
+    // GUI 启动路由已确认 v7。这里只验证根库，以便单作品库损坏不拖垮整仓；headless 仍允许旧版迁移。
     // 投影重放失败只记日志，待处理行仍在，下次打开或后台修复会继续收敛。
     if storage::is_split_repository(root)? {
         schema::validate_v7_root(root)?;

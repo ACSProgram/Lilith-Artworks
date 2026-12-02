@@ -125,6 +125,7 @@ pub(super) enum VerifyBatchError {
 pub(super) fn run_verify_batch(
     app_state: &AppState,
     state: &BackupState,
+    events: &super::SharedEventSink,
     had_due_backup: bool,
 ) -> Result<(), VerifyBatchError> {
     let Some(prepare_root) = app_state
@@ -153,6 +154,7 @@ pub(super) fn run_verify_batch(
         None,
         None,
         || {
+            let _maintenance = super::SchedulerMaintenanceEventGuard::new(events, app_state);
             app_state.with_ready_repository(|root| {
                 if root != prepare_root.as_path() {
                     // 准备期间仓库已被切换：本批不属于当前仓库，直接丢弃。

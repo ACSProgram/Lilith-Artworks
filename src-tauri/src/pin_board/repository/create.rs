@@ -945,8 +945,16 @@ mod tests {
             .unwrap(),
             0
         );
-        let error =
-            read_texture(&connection, &root, board.board_id, item_ids[0], 1024, 1).unwrap_err();
+        let error = read_texture(
+            &connection,
+            &root,
+            "test-artwork",
+            board.board_id,
+            item_ids[0],
+            1024,
+            1,
+        )
+        .unwrap_err();
         assert!(error.contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
         assert!(error.contains("没有位图"), "{error}");
@@ -1135,8 +1143,16 @@ mod tests {
             0
         );
         assert!(fs::read_dir(&export_directory).unwrap().next().is_none());
-        let error =
-            read_texture(&connection, &root, board.board_id, item_ids[0], 256, 1).unwrap_err();
+        let error = read_texture(
+            &connection,
+            &root,
+            "test-artwork",
+            board.board_id,
+            item_ids[0],
+            256,
+            1,
+        )
+        .unwrap_err();
         assert!(error.contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
         assert!(error.contains("没有位图"), "{error}");

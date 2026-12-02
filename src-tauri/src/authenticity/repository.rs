@@ -302,11 +302,14 @@ pub(crate) fn records_by_identifier(
             }),
             Ok(None) => {
                 log::warn!(
-                    "认证投影指向不存在的记录 {}（作品 {}），删除该投影行",
+                    "认证投影指向不存在的记录 {}（作品 {}），保留投影级候选",
                     row.record_id,
                     row.artwork_id
                 );
-                remove_index_row(root, &row.record_id);
+                located.push(LocatedRecord {
+                    record: projection_record(&row),
+                    details_available: false,
+                });
             }
             Err(error) => {
                 log::warn!(
@@ -425,21 +428,6 @@ fn load_full_record(
     )?
     .into_iter()
     .next())
-}
-
-fn remove_index_row(root: &Path, record_id: &str) {
-    let result = storage::open_repository(root).and_then(|connection| {
-        connection
-            .execute(
-                "DELETE FROM certification_index WHERE record_id = ?1",
-                [record_id],
-            )
-            .map(|_| ())
-            .map_err(storage::database_error)
-    });
-    if let Err(error) = result {
-        log::warn!("删除失效的认证投影行 {record_id} 失败：{error}");
-    }
 }
 
 fn projection_record(row: &IndexRow) -> CertificationRecord {
@@ -885,5 +873,25 @@ mod tests {
         assert!(!located[0].details_available);
         assert_eq!(located[0].record.title, "Split Title");
         assert!(located[0].record.output_sha256.is_empty());
+        assert_eq!(search_records(&root, "Split").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn split_identifier_read_does_not_wait_for_a_root_write_transaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        insert_split_record(&root, &publication);
+        let mut connection = storage::open_repository(&root).unwrap();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let started = std::time::Instant::now();
+
+        let located = records_by_identifier(&root, &"B".repeat(40)).unwrap();
+
+        assert_eq!(located.len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        transaction.rollback().unwrap();
     }
 }

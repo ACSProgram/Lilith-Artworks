@@ -228,6 +228,20 @@ describe("App backup page", () => {
       progressTotal: 1024,
       automaticScheduling: true,
       completionRevision: 0,
+      tasks: [{
+        operationId: "startup-backup-operation",
+        scope: "global",
+        artworkId: null,
+        taskKind: "userOperation",
+        kind: "repositoryBackup",
+        repositoryMaintenance: true,
+        tier: "long",
+        operation: "maintenance",
+        progressLabel: "正在复制仓库文件",
+        progressCurrent: 512,
+        progressTotal: 1024,
+        startedMs: 1,
+      }],
     } : {
       busy: false,
       activeBranchId: null,
@@ -250,8 +264,8 @@ describe("App backup page", () => {
 
     expect(await screen.findByText("正在复制仓库文件")).toBeTruthy();
     expect(screen.getByText("50%")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消当前操作" }));
-    await waitFor(() => expect(appApi.cancelBackupOperation).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getAllByRole("button", { name: "取消当前操作" })[0]);
+    await waitFor(() => expect(appApi.cancelBackupOperation).toHaveBeenCalledWith("startup-backup-operation"));
 
     await act(async () => {
       backupRequest.resolve({

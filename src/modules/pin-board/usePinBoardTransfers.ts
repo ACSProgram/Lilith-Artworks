@@ -122,6 +122,7 @@ export function usePinBoardTransfers({
   const transferCancelRef = useRef(false);
   /** 当前传输的 operation id：首个进度事件到达后锁定，其它操作的进度直接丢弃。 */
   const transferOperationId = useRef<string | null>(null);
+  const previousArtworkId = useRef(artworkId);
   /** 笔迹创建的串行队列：两笔并发落库会撞上同一个 revision。 */
   const strokeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -132,6 +133,14 @@ export function usePinBoardTransfers({
   useEffect(() => {
     if (!active) transferCancelRef.current = true;
   }, [active]);
+
+  useEffect(() => {
+    if (previousArtworkId.current === artworkId) return;
+    previousArtworkId.current = artworkId;
+    transferCancelRef.current = true;
+    setTransferProgress(null);
+    void pinBoardApi.cancelPinBoardTransfer().catch(() => undefined);
+  }, [artworkId]);
 
   // 导入/导出经 `CommandContext` 广播进度；只在本模块确实有传输时消费。
   // 首个进度事件锁定 operation id，避免并发/迟到的其它操作覆盖当前进度。
@@ -233,6 +242,7 @@ export function usePinBoardTransfers({
     if (!current || current.userLocked || selected === null || transferBusyRef.current) return;
     transferBusyRef.current = true;
     transferOperationId.current = null;
+    transferCancelRef.current = false;
     try {
       // 只读必须早于等待笔迹队列：等待期间画布若还能编辑，用户新画的一笔会排到队列
       // 尾巴之后——这次等待收不到它，它却会和导入的长写事务撞上同一个 revision。

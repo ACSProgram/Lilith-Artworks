@@ -1,7 +1,7 @@
 //! 纹理读取结果缓存。
 //!
 //! 大图（上亿像素）每次请求都要重新解码全部 BC7 块，成本与目标尺寸几乎无关；
-//! 缓存按 (仓库根, 画板, 条目, 请求长边) 保存解码结果，滑动回来或重复请求同一
+//! 缓存按 (仓库根, 作品, 画板, 条目, 请求长边) 保存解码结果，滑动回来或重复请求同一
 //! 尺寸时直接复用。预算由设置中的缓存等级决定。
 
 use std::{
@@ -31,22 +31,29 @@ struct TextureCacheEntry {
     last_used: u64,
 }
 
-/// 纹理结果缓存的键。仓库根参与键——切换仓库后画板与条目 id 会从头复用，只按
-/// (画板, 条目, 请求长边) 命中会把上一个仓库的解码结果当成本仓库的。字段各自具名，
+/// 纹理结果缓存的键。仓库根与作品 ID 参与键，因为不同作品库会复用画板与条目 ID。字段各自具名，
 /// 调用处因此不会把画板 id 与条目 id 写反；根路径按 `PathBuf` 原样比较，不做
 /// 有损字符串转换。
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TextureCacheKey {
     root: PathBuf,
+    artwork_id: String,
     board_id: i64,
     item_id: i64,
     max_dimension: u32,
 }
 
 impl TextureCacheKey {
-    pub(crate) fn new(root: &Path, board_id: i64, item_id: i64, max_dimension: u32) -> Self {
+    pub(crate) fn new(
+        root: &Path,
+        artwork_id: &str,
+        board_id: i64,
+        item_id: i64,
+        max_dimension: u32,
+    ) -> Self {
         Self {
             root: root.to_path_buf(),
+            artwork_id: artwork_id.to_owned(),
             board_id,
             item_id,
             max_dimension,
@@ -117,7 +124,13 @@ mod tests {
     use super::*;
 
     fn cache_key(root: &str, board_id: i64, item_id: i64, max_dimension: u32) -> TextureCacheKey {
-        TextureCacheKey::new(Path::new(root), board_id, item_id, max_dimension)
+        TextureCacheKey::new(
+            Path::new(root),
+            "artwork-a",
+            board_id,
+            item_id,
+            max_dimension,
+        )
     }
 
     #[test]
@@ -194,6 +207,14 @@ mod tests {
             texture_cache_get(&cache_key("root-a", 7, 3, 256)),
             Some(vec![1, 2, 3, 4])
         );
+    }
+
+    #[test]
+    fn texture_cache_separates_artworks_with_reused_ids() {
+        let key = TextureCacheKey::new(Path::new("root-a"), "artwork-a", 7, 3, 256);
+        texture_cache_store(key, vec![1, 2, 3, 4], 96 * 1024 * 1024);
+        let other = TextureCacheKey::new(Path::new("root-a"), "artwork-b", 7, 3, 256);
+        assert_eq!(texture_cache_get(&other), None);
     }
 
     #[test]

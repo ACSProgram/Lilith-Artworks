@@ -37,15 +37,19 @@ impl CancelToken {
         Self::with_layers(|| false, || false)
     }
 
-    /// 观察 `BackupState` 中串行任务的取消状态。命令取得运行锁后拥有自己的任务
-    /// 令牌，`request_cancel` 置位后由这里读到；并行后台探针的让位取消不计入，
+    /// 按 operation ID 观察 `BackupState` 中已登记任务的取消状态。运行锁排队期间
+    /// 尚未登记任务，对该 ID 的取消请求可能找不到目标；并行后台探针的让位取消不计入，
     /// 因此不会误伤刚进站的前台命令。
     ///
     /// GUI 的取消来源本来就是廉价、无副作用的读取，因此两层共用同一个闭包，
     /// 行为与分层前逐位一致。
-    pub(crate) fn for_backup(state: BackupState) -> Self {
+    pub(crate) fn for_backup(state: BackupState, operation_id: String) -> Self {
         let silent_state = state.clone();
-        Self::with_layers(move || silent_state.cancelled(), move || state.cancelled())
+        let silent_operation_id = operation_id.clone();
+        Self::with_layers(
+            move || silent_state.operation_cancelled(&silent_operation_id),
+            move || state.operation_cancelled(&operation_id),
+        )
     }
 
     /// 任意外部判定函数，例如无头入口的闸门检查点。两层共用同一个闭包——调用方

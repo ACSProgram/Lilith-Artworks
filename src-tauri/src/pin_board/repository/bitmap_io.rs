@@ -176,6 +176,7 @@ pub(crate) fn read_image_png(
 pub(crate) fn read_texture(
     connection: &Connection,
     root: &Path,
+    artwork_id: &str,
     board_id: i64,
     item_id: i64,
     max_dimension: u32,
@@ -189,7 +190,7 @@ pub(crate) fn read_texture(
     let file_path = file_path.ok_or("位图条目缺少文件记录")?;
     let canonical = canonical_item_dds(root, &context.directory, item_id, &file_path, "DDS 图片")?;
     let max_dimension = max_dimension.clamp(dds::MIN_TEXTURE_DIMENSION, dds::MAX_TEXTURE_DIMENSION);
-    let key = dds::TextureCacheKey::new(root, board_id, item_id, max_dimension);
+    let key = dds::TextureCacheKey::new(root, artwork_id, board_id, item_id, max_dimension);
     if let Some(cached) = dds::texture_cache_get(&key) {
         return Ok(cached);
     }
@@ -212,7 +213,9 @@ mod tests {
     use std::fs;
 
     use crate::pin_board::repository::boards::create_board;
-    use crate::pin_board::repository::fixtures::{create_test_artwork, test_repository};
+    use crate::pin_board::repository::fixtures::{
+        board_revision, create_test_artwork, test_repository, SplitRepository,
+    };
     use crate::pin_board::transfer::TRANSFER_CANCELLED;
     use crate::platform::path::display_path;
 
@@ -241,5 +244,102 @@ mod tests {
             fs::read_dir(&output).unwrap().next().is_none(),
             "取消的导出不得写出任何文件"
         );
+    }
+
+    #[test]
+    fn texture_cache_isolated_between_artworks_with_matching_item_ids() {
+        let repository = SplitRepository::new("纹理缓存隔离");
+        let second_artwork = crate::library::create_artwork(
+            &repository.root,
+            None,
+            "第二个作品",
+            "主分支",
+            Path::new(""),
+            false,
+        )
+        .unwrap()
+        .artwork_id;
+        let first_artwork = repository.artwork_id.clone();
+        let mut first_connection = repository.connection();
+        let mut second_connection = storage::ArtworkHandle::new(&repository.root, &second_artwork)
+            .unwrap()
+            .open()
+            .unwrap();
+        let first_board = create_board(
+            &mut first_connection,
+            &repository.root,
+            &first_artwork,
+            "同编号画板",
+        )
+        .unwrap();
+        let second_board = create_board(
+            &mut second_connection,
+            &repository.root,
+            &second_artwork,
+            "同编号画板",
+        )
+        .unwrap();
+        assert_eq!(first_board.board_id, second_board.board_id);
+        let first_revision = board_revision(&first_connection, first_board.board_id);
+        let second_revision = board_revision(&second_connection, second_board.board_id);
+
+        let mut red = image::RgbaImage::new(4, 4);
+        for pixel in red.pixels_mut() {
+            *pixel = image::Rgba([255, 0, 0, 255]);
+        }
+        let mut blue = image::RgbaImage::new(4, 4);
+        for pixel in blue.pixels_mut() {
+            *pixel = image::Rgba([0, 0, 255, 255]);
+        }
+        let png_bytes = |image: image::RgbaImage| {
+            let mut output = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(&mut output, image::ImageFormat::Png)
+                .unwrap();
+            output.into_inner()
+        };
+        let (_, first_item_ids) = super::super::create::import_clipboard_image(
+            &mut first_connection,
+            &repository.root,
+            first_board.board_id,
+            &png_bytes(red),
+            0.0,
+            0.0,
+            &first_revision,
+        )
+        .unwrap();
+        let (_, second_item_ids) = super::super::create::import_clipboard_image(
+            &mut second_connection,
+            &repository.root,
+            second_board.board_id,
+            &png_bytes(blue),
+            0.0,
+            0.0,
+            &second_revision,
+        )
+        .unwrap();
+        assert_eq!(first_item_ids, second_item_ids);
+
+        let first_texture = read_texture(
+            &first_connection,
+            &repository.root,
+            &first_artwork,
+            first_board.board_id,
+            first_item_ids[0],
+            256,
+            1024,
+        )
+        .unwrap();
+        let second_texture = read_texture(
+            &second_connection,
+            &repository.root,
+            &second_artwork,
+            second_board.board_id,
+            second_item_ids[0],
+            256,
+            1024,
+        )
+        .unwrap();
+        assert_ne!(first_texture, second_texture);
     }
 }

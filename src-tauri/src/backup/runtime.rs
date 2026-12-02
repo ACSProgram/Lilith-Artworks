@@ -450,7 +450,11 @@ impl BackupState {
                 repository_maintenance: task.scope.as_str() == "global"
                     && matches!(
                         task.task_kind,
-                        TaskKind::RepositoryBackup | TaskKind::RepositoryScan
+                        TaskKind::RepositoryBackup
+                            | TaskKind::RepositoryScan
+                            | TaskKind::IndexRebuild
+                            | TaskKind::IdleVerify
+                            | TaskKind::AutomaticBackup
                     ),
                 tier: task.tier,
                 operation: task.operation.clone(),
@@ -497,15 +501,30 @@ impl BackupState {
         branch_id: Option<&str>,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
+        self.run_foreground_typed_with_operation_id(None, branch_id, operation)
+    }
+
+    pub(crate) fn run_foreground_typed_with_operation_id<T, E>(
+        &self,
+        operation_id: Option<&str>,
+        branch_id: Option<&str>,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
         let mut waiting = self.begin_foreground_wait();
         let _ = self.cancel_background();
-        self.run_foreground_after_wait(branch_id, &mut waiting, operation)
+        self.run_foreground_after_wait_with_operation_id(
+            operation_id,
+            branch_id,
+            &mut waiting,
+            operation,
+        )
     }
 
     /// 调用方已经登记过前台等待（`begin_foreground_wait` + `cancel_background`）
     /// 时的入口。
-    pub(crate) fn run_foreground_after_wait<T, E>(
+    pub(crate) fn run_foreground_after_wait_with_operation_id<T, E>(
         &self,
+        operation_id: Option<&str>,
         branch_id: Option<&str>,
         waiting: &mut ForegroundWait,
         operation: impl FnOnce() -> Result<T, E>,
@@ -517,7 +536,7 @@ impl BackupState {
             TaskKind::Generic,
             Some(waiting),
             None,
-            None,
+            operation_id,
             operation,
         )
     }
@@ -589,6 +608,16 @@ impl BackupState {
         kind: BackupTaskKind,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
+        self.run_exclusive_typed_with_operation_id(None, branch_id, kind, operation)
+    }
+
+    pub(crate) fn run_exclusive_typed_with_operation_id<T, E>(
+        &self,
+        operation_id: Option<&str>,
+        branch_id: Option<&str>,
+        kind: BackupTaskKind,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
         self.run_task_typed(
             branch_id,
             None,
@@ -596,7 +625,7 @@ impl BackupState {
             TaskKind::Generic,
             None,
             None,
-            None,
+            operation_id,
             operation,
         )
     }
@@ -604,6 +633,7 @@ impl BackupState {
     /// 作品级交互写：同一作品串行，不同作品并行；不占长任务配额。
     pub(crate) fn run_interactive_typed<T, E>(
         &self,
+        operation_id: Option<&str>,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         kind: BackupTaskKind,
@@ -611,7 +641,14 @@ impl BackupState {
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
         self.run_task_typed(
-            branch_id, artwork_id, kind, task_kind, None, None, None, operation,
+            branch_id,
+            artwork_id,
+            kind,
+            task_kind,
+            None,
+            None,
+            operation_id,
+            operation,
         )
     }
 
@@ -854,6 +891,18 @@ impl BackupState {
             .active_tasks
             .lock()
             .map(|active| active.iter().any(|task| task.cancel.is_cancelled()))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn operation_cancelled(&self, operation_id: &str) -> bool {
+        self.inner
+            .active_tasks
+            .lock()
+            .map(|active| {
+                active
+                    .iter()
+                    .any(|task| task.operation_id == operation_id && task.cancel.is_cancelled())
+            })
             .unwrap_or(false)
     }
 
@@ -1130,6 +1179,23 @@ mod tests {
         assert!(!ordinary_status.tasks[0].repository_maintenance);
         ordinary.complete();
 
+        for task_kind in [
+            TaskKind::IndexRebuild,
+            TaskKind::IdleVerify,
+            TaskKind::AutomaticBackup,
+        ] {
+            let task = state.register_task(
+                BackupTaskKind::UserOperation,
+                task_kind,
+                TaskScope::Global,
+                None,
+                None,
+                None,
+            );
+            assert!(state.status().unwrap().tasks[0].repository_maintenance);
+            task.complete();
+        }
+
         state
             .run_long_task_typed_with_operation_id(
                 Some("command-operation"),
@@ -1147,6 +1213,73 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn operation_cancellation_is_scoped_to_its_task() {
+        let state = BackupState::default();
+        let first = state.register_task(
+            BackupTaskKind::UserOperation,
+            TaskKind::Generic,
+            TaskScope::Artwork("a".to_owned()),
+            None,
+            Some("a"),
+            Some("operation-a"),
+        );
+        let second = state.register_task(
+            BackupTaskKind::UserOperation,
+            TaskKind::Generic,
+            TaskScope::Artwork("b".to_owned()),
+            None,
+            Some("b"),
+            Some("operation-b"),
+        );
+        let first_token =
+            crate::cancel::CancelToken::for_backup(state.clone(), "operation-a".to_owned());
+        let second_token =
+            crate::cancel::CancelToken::for_backup(state.clone(), "operation-b".to_owned());
+
+        assert!(state.request_cancel(Some("operation-a")).unwrap());
+        assert!(first_token.observed());
+        assert!(!second_token.observed());
+        first.complete();
+        second.complete();
+    }
+
+    #[test]
+    fn foreground_task_keeps_the_callers_operation_id_for_cancellation() {
+        let state = BackupState::default();
+        let running = state.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (cancelled_tx, cancelled_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            running.run_foreground_typed_with_operation_id(
+                Some("storage-scan-operation"),
+                None,
+                || {
+                    let token = crate::cancel::CancelToken::for_backup(
+                        running.clone(),
+                        "storage-scan-operation".to_owned(),
+                    );
+                    started_tx.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !token.observed() && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    cancelled_tx.send(token.observed()).unwrap();
+                    Ok::<_, String>(())
+                },
+            )
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let task = state.status().unwrap().tasks.remove(0);
+        assert_eq!(task.operation_id, "storage-scan-operation");
+        assert!(state
+            .request_cancel(Some("storage-scan-operation"))
+            .unwrap());
+        assert!(cancelled_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        handle.join().unwrap().unwrap();
     }
 
     /// 在指定任务类型下运行一段操作，期间用 `cancel_background` 请求让位，返回

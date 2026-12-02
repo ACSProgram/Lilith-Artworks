@@ -195,7 +195,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
             // 有到期备份却仍插队（aging）时，本批不再把「备份已到期」当作中途让位
             // 条件——否则 aging 永远走不完第一批；新到达的前台与手动提交仍然让位。
             let had_due_backup = due.is_some();
-            let outcome = run_verify_batch(&app_state, &state, had_due_backup);
+            let outcome = run_verify_batch(&app_state, &state, &events, had_due_backup);
             // 一次尝试无论完成、失败还是被抢占，都消耗该空闲窗口的名额。
             idle_window.mark_batch_attempted(window_generation);
             match outcome {
@@ -277,6 +277,9 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 None,
                 None,
                 || {
+                    let _maintenance = artwork_id
+                        .is_none()
+                        .then(|| SchedulerMaintenanceEventGuard::new(&events, &app_state));
                     let run = |root: &Path| {
                         run_scheduled_backup(
                             root,
@@ -384,6 +387,53 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
             break;
         }
     }
+}
+
+struct SchedulerMaintenanceEventGuard<'a> {
+    events: &'a SharedEventSink,
+    repository_key: Option<String>,
+}
+
+impl<'a> SchedulerMaintenanceEventGuard<'a> {
+    fn new(events: &'a SharedEventSink, app_state: &AppState) -> Self {
+        let repository_key = repository_event_key(app_state);
+        emit_repository_maintenance(events, repository_key.clone(), true);
+        Self {
+            events,
+            repository_key,
+        }
+    }
+}
+
+impl Drop for SchedulerMaintenanceEventGuard<'_> {
+    fn drop(&mut self) {
+        emit_repository_maintenance(self.events, self.repository_key.clone(), false);
+    }
+}
+
+/// 维护事件与完成事件共用同一份仓库 key，事件桥才能按当前仓库过滤；全局事件
+/// 不带 key 会被主界面的事件桥丢弃。
+fn repository_event_key(app_state: &AppState) -> Option<String> {
+    app_state
+        .repository_path()
+        .ok()
+        .flatten()
+        .map(|path| display_path(&path))
+}
+
+fn emit_repository_maintenance(
+    events: &SharedEventSink,
+    repository_key: Option<String>,
+    active: bool,
+) {
+    events.emit(&AppEvent::new(
+        AppEventKind::RepositoryMaintenanceChanged { active },
+        repository_key,
+        None,
+        Some(OperationDomain::Maintenance),
+        active,
+        0,
+    ));
 }
 
 #[derive(Debug)]
@@ -562,11 +612,7 @@ fn emit_background_completion(
     outcome: OperationOutcome,
     error: Option<CommandErrorSummary>,
 ) {
-    let repository_key = app_state
-        .repository_path()
-        .ok()
-        .flatten()
-        .map(|path| display_path(&path));
+    let repository_key = repository_event_key(app_state);
     let revision = state
         .status()
         .map(|status| status.completion_revision)
@@ -1507,6 +1553,49 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_maintenance_guard_emits_active_and_inactive_events() {
+        let (directory, root, _, _, _) = fixture();
+        let app_state = app_state_for(&root, directory.path());
+        let sink = std::sync::Arc::new(RecordingSink::default());
+        let events: SharedEventSink = sink.clone();
+
+        {
+            let _maintenance = SchedulerMaintenanceEventGuard::new(&events, &app_state);
+            let recorded = sink.events.lock().unwrap();
+            assert!(matches!(
+                recorded.as_slice(),
+                [AppEvent {
+                    kind: AppEventKind::RepositoryMaintenanceChanged { active: true },
+                    ..
+                }]
+            ));
+            assert_eq!(
+                recorded[0].repository_key.as_deref(),
+                Some(display_path(&root).as_str())
+            );
+        }
+
+        let recorded = sink.events.lock().unwrap();
+        assert!(matches!(
+            recorded.as_slice(),
+            [
+                AppEvent {
+                    kind: AppEventKind::RepositoryMaintenanceChanged { active: true },
+                    ..
+                },
+                AppEvent {
+                    kind: AppEventKind::RepositoryMaintenanceChanged { active: false },
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(
+            recorded[1].repository_key.as_deref(),
+            Some(display_path(&root).as_str())
+        );
+    }
+
+    #[test]
     fn background_completion_event_carries_artwork_and_structure_flag() {
         let (directory, root, _source, artwork_id, _branch_id) = fixture();
         let app_state = app_state_for(&root, directory.path());
@@ -2008,7 +2097,9 @@ mod tests {
         had_due_backup: bool,
     ) -> Result<(), VerifyBatchError> {
         let app_state = app_state_for_idle_verify(root, directory);
-        run_verify_batch(&app_state, state, had_due_backup)
+        let events: SharedEventSink =
+            std::sync::Arc::new(crate::app::command_runtime::NoopEventSink);
+        run_verify_batch(&app_state, state, &events, had_due_backup)
     }
 
     #[test]
@@ -2122,7 +2213,9 @@ mod tests {
         // 窗口空闲但设置关闭时同样不运行。
         let app_state = app_state_for(&root, directory.path());
         state.set_window_idle(true);
-        run_verify_batch(&app_state, &state, false).unwrap();
+        let events: SharedEventSink =
+            std::sync::Arc::new(crate::app::command_runtime::NoopEventSink);
+        run_verify_batch(&app_state, &state, &events, false).unwrap();
         assert_eq!(pending_verify_count(&root), 2);
     }
 

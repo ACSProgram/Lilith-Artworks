@@ -94,14 +94,13 @@ export function RuntimeProgressProvider({ children }: { children: ReactNode }) {
   const cancel = useCallback(async (operationId?: string | null) => {
     setCancelPending(true);
     try {
-      // 优先取消调用方指定的任务；未指定时保持既有「取消当前运行」语义。
-      return await appApi.cancelBackupOperation(
-        operationId ?? runtime.tasks?.[0]?.operationId ?? null,
-      );
+      const targetOperationId = operationId;
+      if (targetOperationId == null) return false;
+      return await appApi.cancelBackupOperation(targetOperationId);
     } finally {
       setCancelPending(false);
     }
-  }, [runtime.tasks]);
+  }, []);
 
   const value = useMemo<RuntimeProgressContextValue>(() => ({
     runtime,

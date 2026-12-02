@@ -192,7 +192,7 @@ pub(crate) fn finalize_board(
     board_id: i64,
     expected_revision: &str,
 ) -> Result<SavePinBoardResult, CommandError> {
-    // 结算发生在关窗与切仓库时：用 Shutdown 优先级插队到写入闸门最前，并把等待
+    // 全局屏障用于退出与切仓库收口，是有意设计。结算发生在关窗与切仓库时：用 Shutdown 优先级插队到写入闸门最前，并把等待
     // 上限压到 10 秒（原生端 15 秒兜底强退，留 5 秒余量），避免一次自动备份就让
     // 画板结算失败。
     context.run_repository_write_shutdown(|session| {
@@ -449,6 +449,7 @@ pub(crate) fn read_texture(
         repository::read_texture(
             &connection,
             session.root(),
+            artwork_id,
             board_id,
             item_id,
             max_dimension,

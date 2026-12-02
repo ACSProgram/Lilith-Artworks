@@ -20,6 +20,7 @@ pub(crate) fn scrub_controlled_files(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(u64, u64), String> {
+    // 发布文件校验失败必须 fail-closed，避免把无法校验的成品报告为完整。画板 DDS 与投影是可重建数据，允许跳过损坏作品，见 docs/modules/library.md。
     let (artifacts, records) = if storage::is_split_repository(root)? {
         let mut artifacts = Vec::new();
         let mut records = Vec::new();

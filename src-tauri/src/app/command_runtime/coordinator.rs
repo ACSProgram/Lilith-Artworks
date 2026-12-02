@@ -144,8 +144,12 @@ impl OperationCoordinator {
         domain: OperationDomain,
         operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let cancel = CancelToken::for_backup(self.inner.backup_state.clone());
-        self.execute_with(domain, cancel, operation)
+        let operation_id = OperationId::new();
+        let cancel = CancelToken::for_backup(
+            self.inner.backup_state.clone(),
+            operation_id.as_str().to_owned(),
+        );
+        self.execute_with_operation_id(domain, operation_id, cancel, operation)
     }
 
     /// 允许调用方提供取消来源（无头闸门）或测试用的独立令牌。
@@ -155,7 +159,16 @@ impl OperationCoordinator {
         cancel: CancelToken,
         operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let operation_id = OperationId::new();
+        self.execute_with_operation_id(domain, OperationId::new(), cancel, operation)
+    }
+
+    fn execute_with_operation_id<T>(
+        &self,
+        domain: OperationDomain,
+        operation_id: OperationId,
+        cancel: CancelToken,
+        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         let repository_key = self.repository_key();
         let started = Instant::now();
         let context = CommandContext {
@@ -283,6 +296,7 @@ impl OperationCoordinator {
         // 固定锁序的第一层：进程内闸门（排队）与跨进程 owner lock（零等待）。
         let _owner = self.acquire_interactive_owner(context, "write", artwork_id)?;
         let result = self.inner.backup_state.run_interactive_typed(
+            Some(context.operation_id().as_str()),
             branch_id,
             artwork_id,
             BackupTaskKind::UserOperation,
@@ -332,14 +346,11 @@ impl OperationCoordinator {
             WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
             &self.gate_cancel(),
         )?;
-        let _maintenance_event = RepositoryMaintenanceEventGuard::new(
-            context,
-            artwork_id.is_none()
-                && matches!(
-                    task_kind,
-                    TaskKind::RepositoryBackup | TaskKind::RepositoryScan
-                ),
-        );
+        let is_repository_maintenance = artwork_id.is_none()
+            && matches!(
+                task_kind,
+                TaskKind::RepositoryBackup | TaskKind::RepositoryScan | TaskKind::IndexRebuild
+            );
         let result = self
             .inner
             .backup_state
@@ -351,12 +362,15 @@ impl OperationCoordinator {
                 task_kind,
                 Some(&mut waiting),
                 Some(context.cancel()),
-                || self.run_repository_body(artwork_id, operation),
+                || {
+                    let _maintenance_event =
+                        RepositoryMaintenanceEventGuard::new(context, is_repository_maintenance);
+                    self.run_repository_body(artwork_id, operation)
+                },
             );
         let result = self.finish_write(context, result);
         drop(_owner);
         drop(_barrier);
-        drop(_maintenance_event);
         result
     }
 
@@ -389,12 +403,9 @@ impl OperationCoordinator {
                 &self.gate_cancel(),
             )
             .map_err(owner_lock_error)?;
-        let _maintenance_event = RepositoryMaintenanceEventGuard::new(
-            context,
-            matches!(
-                task_kind,
-                TaskKind::RepositoryBackup | TaskKind::RepositoryScan
-            ),
+        let is_repository_maintenance = matches!(
+            task_kind,
+            TaskKind::RepositoryBackup | TaskKind::RepositoryScan | TaskKind::IndexRebuild
         );
         let result = self
             .inner
@@ -407,12 +418,15 @@ impl OperationCoordinator {
                 task_kind,
                 Some(&mut waiting),
                 Some(context.cancel()),
-                || operation(&RepositorySession::new(root)),
+                || {
+                    let _maintenance_event =
+                        RepositoryMaintenanceEventGuard::new(context, is_repository_maintenance);
+                    operation(&RepositorySession::new(root))
+                },
             );
         let result = self.finish_write(context, result);
         drop(_owner);
         drop(_barrier);
-        drop(_maintenance_event);
         result
     }
 
@@ -450,11 +464,18 @@ impl OperationCoordinator {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Foreground);
         self.probe_repository_owner(context)?;
-        let result = self.inner.backup_state.run_foreground_typed(branch_id, || {
-            self.inner
-                .app_state
-                .with_ready_repository_typed(|root| operation(&RepositorySession::new(root)))
-        });
+        let result = self
+            .inner
+            .backup_state
+            .run_foreground_typed_with_operation_id(
+                Some(context.operation_id().as_str()),
+                branch_id,
+                || {
+                    self.inner.app_state.with_ready_repository_typed(|root| {
+                        operation(&RepositorySession::new(root))
+                    })
+                },
+            );
         exclusive_run_error(result)
     }
 
@@ -577,16 +598,22 @@ impl OperationCoordinator {
                 .map_err(owner_lock_error)
             })
             .transpose()?;
+        let operation_id = Some(context.operation_id().as_str());
         let result = if foreground {
-            self.inner.backup_state.run_foreground_typed(None, || {
-                self.inner.app_state.with_repository_switch_typed(operation)
-            })
+            self.inner
+                .backup_state
+                .run_foreground_typed_with_operation_id(operation_id, None, || {
+                    self.inner.app_state.with_repository_switch_typed(operation)
+                })
         } else {
             self.inner
                 .backup_state
-                .run_exclusive_typed(None, BackupTaskKind::UserOperation, || {
-                    self.inner.app_state.with_repository_switch_typed(operation)
-                })
+                .run_exclusive_typed_with_operation_id(
+                    operation_id,
+                    None,
+                    BackupTaskKind::UserOperation,
+                    || self.inner.app_state.with_repository_switch_typed(operation),
+                )
         };
         self.finish_write(context, result)
     }
@@ -696,9 +723,8 @@ impl OperationCoordinator {
 
     /// 闸门排队的取消来源：只观察应用退出。
     ///
-    /// 不能复用 `context.cancel()`：它读的是「本进程当前是否有串行任务被取消」，
-    /// 而前台/交互写为了拿到闸门会主动 `cancel_background()` 取消正在运行的自动
-    /// 备份——那会让排队中的自己在下一刻就读到「已取消」。队列等待的真正上限是
+    /// 不能复用 `context.cancel()`：命令取消令牌只观察自身任务，但闸门等待必须忽略
+    /// 用户取消，避免与前台写请求让后台任务让位的语义冲突。队列等待的真正上限是
     /// 截止时刻；退出流程则用这个来源提前结束等待。
     fn gate_cancel(&self) -> CancelToken {
         let backup_state = self.inner.backup_state.clone();
@@ -1348,6 +1374,123 @@ mod tests {
     }
 
     #[test]
+    fn foreground_read_uses_the_command_id_for_progress_and_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        crate::library::initialize(&root).unwrap();
+        let mut settings = crate::app::settings::AppSettings::default();
+        settings.repository_path = root.to_string_lossy().into_owned();
+        let app_state = AppState::new(
+            settings,
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+        let backup_state = BackupState::default();
+        let sink = Arc::new(RecordingSink::default());
+        let coordinator = OperationCoordinator::new(app_state, backup_state.clone(), sink.clone());
+        let running = coordinator.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (cancelled_tx, cancelled_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            running.execute(OperationDomain::Repository, |context| {
+                context.run_foreground_read(None, |_session| {
+                    started_tx
+                        .send(context.operation_id().as_str().to_owned())
+                        .unwrap();
+                    context.report_progress("扫描磁盘占用", 1, 10);
+                    while !context.is_cancelled() {
+                        thread::yield_now();
+                    }
+                    cancelled_tx.send(true).unwrap();
+                    Ok(())
+                })
+            })
+        });
+
+        let operation_id = started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let task = loop {
+            let task = backup_state.status().unwrap().tasks.remove(0);
+            assert_eq!(task.operation_id, operation_id);
+            if task.progress_label.as_deref() == Some("扫描磁盘占用") {
+                break task;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "scan progress was not registered"
+            );
+            thread::yield_now();
+        };
+        assert_eq!(task.progress_label.as_deref(), Some("扫描磁盘占用"));
+        assert!(backup_state.request_cancel(Some(&operation_id)).unwrap());
+        assert!(cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        handle.join().unwrap().unwrap();
+
+        let events = sink.events.lock().unwrap();
+        let progress = events
+            .iter()
+            .find(|event| matches!(event.kind, AppEventKind::OperationProgress))
+            .unwrap();
+        assert_eq!(
+            progress.operation_id.as_deref(),
+            Some(operation_id.as_str())
+        );
+    }
+
+    #[test]
+    fn repository_switch_uses_the_command_id_for_progress_and_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let app_state = AppState::new(
+            Default::default(),
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+        let backup_state = BackupState::default();
+        let coordinator =
+            OperationCoordinator::new(app_state, backup_state.clone(), Arc::new(NoopEventSink));
+        let running = coordinator.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (cancelled_tx, cancelled_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            running.execute(OperationDomain::Repository, |context| {
+                context.run_repository_switch(None, true, || {
+                    started_tx
+                        .send(context.operation_id().as_str().to_owned())
+                        .unwrap();
+                    context.report_progress("切换仓库", 1, 10);
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while !context.is_cancelled() && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    cancelled_tx.send(context.is_cancelled()).unwrap();
+                    Ok::<_, CommandError>(())
+                })
+            })
+        });
+
+        let operation_id = started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let task = loop {
+            let task = backup_state.status().unwrap().tasks.remove(0);
+            assert_eq!(task.operation_id, operation_id);
+            if task.progress_label.as_deref() == Some("切换仓库") {
+                break task;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "switch progress was not registered"
+            );
+            thread::yield_now();
+        };
+        assert_eq!(task.progress_label.as_deref(), Some("切换仓库"));
+        assert!(backup_state.request_cancel(Some(&operation_id)).unwrap());
+        assert!(cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn a_write_after_shutdown_is_rejected_with_the_typed_shutdown_code() {
         let (coordinator, _sink) = test_coordinator();
         coordinator.backup_state().shutdown();
@@ -1463,7 +1606,13 @@ mod tests {
 
         coordinator
             .execute(OperationDomain::Library, |context| {
-                context.run_write(|_| Ok::<_, CommandError>(()))
+                context.run_write(|_| {
+                    assert!(
+                        !context.is_cancelled(),
+                        "其它任务的取消状态不得污染当前命令"
+                    );
+                    Ok::<_, CommandError>(())
+                })
             })
             .expect("无竞争时写命令必须成功");
 

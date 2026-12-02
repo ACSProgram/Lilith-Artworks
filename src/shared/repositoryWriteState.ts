@@ -11,7 +11,7 @@ export function useRepositoryWriteState() {
   };
 
   const blockedReason = exclusiveTask
-    ? `${exclusiveTask.progressLabel ?? "仓库维护"}，仓库写入暂不可用`
+    ? `${exclusiveTask.progressLabel ?? "仓库维护"}，仓库级维护期间所有作品写入暂不可用`
     : null;
 
   return { runtime, tasks, exclusiveTask, canWrite, blockedReason };

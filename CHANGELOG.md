@@ -17,6 +17,13 @@ entries for the reader; they are not a template every entry has to fill.
 
 ### Fixed
 
+- Operation cancellation now observes only the matching operation ID, so yielding
+  background work cannot cancel an unrelated foreground command. Repository
+  switches and upgrades register their task with the command ID, so cancellation
+  and progress reach the same operation. Global long repository tasks expose the
+  maintenance write guard, and scheduler maintenance events carry the repository
+  key. Texture cache entries include the artwork ID, and authenticity lookup no
+  longer writes the root projection.
 - Repository backups now filter v6 history checks by artwork, exclude temporary
   repository data, retry transient Windows publish errors while retaining failed
   staging directories, and report globally monotonic phase progress. Startup

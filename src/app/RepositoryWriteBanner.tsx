@@ -28,7 +28,7 @@ export function RepositoryWriteBanner() {
   return (
     <aside className="repository-write-banner" role="status" aria-live="polite">
       <LoaderCircle className="spin" aria-hidden="true" size={16} />
-      <span>{label}{progress === null ? " · 写入已暂停" : ` · ${progress}% · 写入已暂停`}</span>
+      <span>{label}{progress === null ? " · 仓库级维护期间所有作品写入暂不可用" : ` · ${progress}% · 仓库级维护期间所有作品写入暂不可用`}</span>
       <button
         className="icon-button"
         type="button"

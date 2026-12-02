@@ -112,6 +112,9 @@ export function useStartupController(): StartupController {
       if (event.type === "operationFinished") setProgress(null);
     }
     if (event.domain !== "repository") return;
+    if (phase === "upgrading" && event.type === "operationStarted" && event.operationId) {
+      setBackupOperationId(event.operationId);
+    }
     if (event.type === "operationProgress") {
       setProgress({
         label: event.phase ?? "正在升级",
@@ -239,6 +242,7 @@ export function useStartupController(): StartupController {
     const path = startup?.path ?? "";
     if (!path) return;
     setPhase("upgrading");
+    setBackupOperationId(null);
     setError(null);
     setBackupReport(null);
     setProgress({ label: "准备升级", current: 0, total: 0 });
@@ -259,15 +263,16 @@ export function useStartupController(): StartupController {
     }
   }, [handleUpgradeReport, startup?.path]);
 
-  // 升级命令走仓库前台任务，取消位与整仓备份共用同一个任务令牌，因此复用它。
-  // 提交阶段开始后执行器不再检查取消，界面也不再显示这个按钮。
+  // 提交阶段开始后执行器不再检查取消，界面也不再显示这个按钮。operationStarted
+  // 事件是取消目标的唯一来源；升级没有独立的任务种类，猜任务列表会取消错对象。
   const cancelUpgrade = useCallback(async () => {
+    if (!backupOperationId) return;
     try {
-      await appApi.cancelBackupOperation();
+      await appApi.cancelBackupOperation(backupOperationId);
     } catch (cause) {
       setError(errorMessage(cause));
     }
-  }, []);
+  }, [backupOperationId]);
 
   const runSelfCheck = useCallback(async () => {
     setPhase("checking");

@@ -35,6 +35,7 @@ struct ModelStatus {
 pub(crate) struct AuthenticityState {
     models_dir: PathBuf,
     engine: Arc<Mutex<Option<Trustmark>>>,
+    // 全局单槽是有意设计：TrustMark 引擎与模型为全局单例。按作品并行需要拆分引擎互斥，收益有限。
     operation: Arc<Mutex<Option<ActiveOperation>>>,
     model_status: Arc<OnceLock<ModelStatus>>,
 }
