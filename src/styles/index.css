@@ -85,6 +85,10 @@ button { color: inherit; }
   user-select: none;
 }
 
+/* 启动阶段顶栏只留窗口按钮，拖动区铺满其余空间。 */
+.topbar-startup { grid-template-columns: 1fr auto; }
+.topbar-startup .topbar-actions { grid-column: 2; }
+
 .brand-block { display: flex; align-items: center; gap: 10px; padding: 0 16px; }
 .brand-block svg { color: var(--accent); }
 .brand-block strong { font-size: 14px; }

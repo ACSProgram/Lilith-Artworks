@@ -47,8 +47,8 @@ entries for the reader; they are not a template every entry has to fill.
   in history, publication, library, pin-board, and maintenance actions while a
   repository-maintenance task holds the global barrier or a task holds the
   matching artwork lock. Startup **backup** cancellation waits for its operation ID
-  and targets only that backup. Backup progress uses non-overlapping stages and
-  reports node and file counts with the correct units.
+  and targets only that backup. Backup progress uses non-overlapping stages; the
+  label carries only the stage name and the UI renders a one-decimal percentage.
 - Frontend dependencies clear the npm audit gates: `vitest` 4.1.12, `vite`
   6.4.6 and the transitive `ws` 8.23.1. The old lockfile carried a
   high-severity `ws` memory-exhaustion advisory and two moderate
@@ -57,6 +57,21 @@ entries for the reader; they are not a template every entry has to fill.
 
 ### Changed
 
+- The startup screen is now the only place that shows the app brand while choosing or
+  upgrading a repository. The title bar hides its brand, repository label, status dot, and
+  settings button during startup, leaving only the window controls; the startup card's
+  title animates its letters in and honors reduced-motion preferences. Progress reports
+  show a one-decimal percentage instead of raw byte, node, and file counts, with the
+  original counters kept only for the progress bar ratio and cancellation matching.
+- Switching artworks no longer flashes stale content or an empty spinner. Before the
+  library activates an artwork it reads that artwork's history into a per-repository
+  cache while the current workspace stays on screen, and the target workspace mounts
+  only once the data is ready, so its very first frame renders real content; the
+  accepted cost is that clicking an uncached artwork waits for that read before the
+  switch. Workspace state derives from the artwork ID during render, the load-bearing
+  history page renders no placeholder at all in the normal path, and the summary's
+  loading state derives from the same cache. The cache keeps the most recent sixteen
+  artworks.
 - Writes are now scoped to an artwork. Artwork-level commands (history, authenticity, and
   pin-board) take a per-artwork write gate and operation lock, so work on one artwork no
   longer waits for another; repository-wide operations keep an exclusive cross-artwork

@@ -1,4 +1,5 @@
 .history-loading { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 100%; color: var(--muted); font-size: 13px; }
+
 .history-workspace {
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr);

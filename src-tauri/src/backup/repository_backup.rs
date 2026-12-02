@@ -309,11 +309,7 @@ pub(crate) fn create_repository_backup(
 
         let mut copied_bytes = 0_u64;
         let mut copied_digests = HashMap::with_capacity(source_files.len());
-        progress(
-            &format!("正在复制仓库文件 · 0 / {source_bytes} 字节"),
-            0,
-            1000,
-        );
+        progress("正在复制仓库文件", 0, 1000);
         for source in &source_files {
             ensure_not_cancelled(cancel)?;
             let relative = source
@@ -327,11 +323,7 @@ pub(crate) fn create_repository_backup(
             let digests = copy_file_stable(source, &target, cancel, |bytes| {
                 copied_bytes = copied_bytes.saturating_add(bytes);
                 let scaled = scale_progress(copied_bytes, source_bytes, 0, 350);
-                progress(
-                    &format!("正在复制仓库文件 · {copied_bytes} / {source_bytes} 字节"),
-                    scaled,
-                    1000,
-                );
+                progress("正在复制仓库文件", scaled, 1000);
             })?;
             copied_digests.insert(storage::relative_path(root, source)?, digests);
         }
@@ -342,17 +334,13 @@ pub(crate) fn create_repository_backup(
             &repository_copy,
             cancel,
             &mut |label, current, total| {
-                let (unit, start, end) = if label.contains("发布文件") {
-                    ("个文件", 550, 650)
+                let (start, end) = if label.contains("发布文件") {
+                    (550, 650)
                 } else {
-                    ("个节点", 350, 550)
+                    (350, 550)
                 };
                 let scaled = scale_progress(current, total, start, end);
-                progress(
-                    &format!("{label} · {current} / {total} {unit}"),
-                    scaled,
-                    1000,
-                );
+                progress(label, scaled, 1000);
             },
         )?;
         checkpoint_repository(&repository_copy)?;
@@ -366,7 +354,7 @@ pub(crate) fn create_repository_backup(
             let current = index as u64;
             let total = copied_files.len() as u64;
             progress(
-                &format!("正在生成备份校验清单 · {current} / {total} 个文件"),
+                "正在生成备份校验清单",
                 scale_progress(current, total, 650, 760),
                 1000,
             );
@@ -411,7 +399,7 @@ pub(crate) fn create_repository_backup(
         write_manifest(&staging_path, &manifest)?;
         verify_backup_bundle(&staging_path, cancel, verification, |current, total| {
             progress(
-                &format!("正在复核备份文件 · {current} / {total} 个文件"),
+                "正在复核备份文件",
                 scale_progress(current, total, 760, 990),
                 1000,
             );
@@ -1109,10 +1097,10 @@ mod tests {
         assert!(progress.windows(2).all(|pair| pair[0].1 <= pair[1].1));
         assert!(progress
             .iter()
-            .any(|(label, _, _)| label.contains("个节点")));
+            .any(|(label, _, _)| label.contains("正在校验备份历史链")));
         assert!(progress
             .iter()
-            .any(|(label, _, _)| label.contains("个文件")));
+            .any(|(label, _, _)| label.contains("正在生成备份校验清单")));
         assert_eq!(progress.last().map(|(_, current, _)| *current), Some(1000));
     }
 

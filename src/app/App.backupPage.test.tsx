@@ -263,7 +263,7 @@ describe("App backup page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
 
     expect(await screen.findByText("正在复制仓库文件")).toBeTruthy();
-    expect(screen.getByText("50%")).toBeTruthy();
+    expect(screen.getByText("50.0%")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "取消当前操作" })[0]);
     await waitFor(() => expect(appApi.cancelBackupOperation).toHaveBeenCalledWith("startup-backup-operation"));
 

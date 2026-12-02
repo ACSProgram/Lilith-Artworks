@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtworkWorkspace } from "./ArtworkWorkspace";
+import { createHistoryCache } from "../modules/history/historyCache";
+import type { HistoryCache } from "../modules/history/historyCache";
 
 const historyApi = vi.hoisted(() => ({ get: vi.fn() }));
 const captured = vi.hoisted(() => ({ latest: null as unknown }));
@@ -29,6 +31,7 @@ const pinBoardSettings = {
   lockShortcut: "CommandOrControl+R",
   fullscreenShortcut: "F11",
 };
+let historyCache: HistoryCache;
 
 const history = {
   artworkId: "artwork-1",
@@ -50,6 +53,7 @@ function renderWorkspace(props: Partial<Parameters<typeof ArtworkWorkspace>[0]> 
     onError={vi.fn()}
     onNavigateRecord={vi.fn()}
     onRetryFileCleanup={vi.fn().mockResolvedValue({ removed: 0, failures: [] })}
+    historyCache={historyCache}
     {...props}
   />);
 }
@@ -57,6 +61,7 @@ function renderWorkspace(props: Partial<Parameters<typeof ArtworkWorkspace>[0]> 
 describe("ArtworkWorkspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    historyCache = createHistoryCache();
     historyApi.get.mockResolvedValue(history);
   });
 
@@ -125,6 +130,38 @@ describe("ArtworkWorkspace", () => {
 
     await act(async () => { pending.resolve(history); });
     await waitFor(() => expect((captured.latest as { branchesLoading: boolean }).branchesLoading).toBe(false));
+  });
+
+  it("keeps the cached branch data on the first frame when switching artworks", async () => {
+    const view = renderWorkspace({ initialView: "publish", initialBranchId: "branch-2" });
+    await waitFor(() => expect((captured.latest as { branches: unknown[] }).branches).toHaveLength(1));
+
+    // 切到别的作品后立刻切回来；缓存命中时首帧就带上上一次的标题与分支，而不是空列表。
+    view.rerender(<ArtworkWorkspace
+      artworkId="artwork-2"
+      initialView="publish"
+      pinBoardSettings={pinBoardSettings}
+      historyCache={historyCache}
+      onError={vi.fn()}
+      onNavigateRecord={vi.fn()}
+      onRetryFileCleanup={vi.fn().mockResolvedValue({ removed: 0, failures: [] })}
+    />);
+    // artwork-2 没有缓存，首帧为空属正常。
+    await waitFor(() => expect((captured.latest as { branches: unknown[] }).branches).toHaveLength(0));
+
+    view.rerender(<ArtworkWorkspace
+      artworkId="artwork-1"
+      initialView="publish"
+      pinBoardSettings={pinBoardSettings}
+      historyCache={historyCache}
+      onError={vi.fn()}
+      onNavigateRecord={vi.fn()}
+      onRetryFileCleanup={vi.fn().mockResolvedValue({ removed: 0, failures: [] })}
+    />);
+    const firstFrame = captured.latest as { branches: unknown[]; branchesLoading: boolean; artworkTitle: string };
+    expect(firstFrame.branches).toHaveLength(1);
+    expect(firstFrame.branchesLoading).toBe(false);
+    expect(firstFrame.artworkTitle).toBe("Artwork");
   });
 
   it("reports the summary failure so the publish view can retry", async () => {

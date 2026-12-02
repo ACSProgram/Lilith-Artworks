@@ -15,6 +15,7 @@ import {
   Fragment,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -32,6 +33,7 @@ import { NodeOverview, WorkspaceEmpty } from "./LibraryViews";
 import type { LibraryNode, LibrarySearchResult, MoveLibraryNodesRequest } from "./types";
 import { useLibraryController } from "./useLibraryController";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
+import type { HistoryCache } from "../history/historyCache";
 
 interface LibraryModuleProps {
   repositoryReady: boolean;
@@ -42,6 +44,9 @@ interface LibraryModuleProps {
   onOpenBackupDisableNotice: () => Promise<BackupDisableNoticeTarget | null>;
   /** 上报主界面当前查看的作品，供调度器做前台优先；没有选中作品时为 null。 */
   onForegroundArtworkChange?: (artworkId: string | null) => void;
+  /** 历史页首次挂载前预读数据，避免提交加载占位帧。 */
+  onPrepareArtworkHistory: (artworkId: string) => Promise<void>;
+  historyCache: HistoryCache;
   renderArtworkWorkspace: (props: LibraryArtworkWorkspaceProps) => ReactNode;
 }
 
@@ -63,6 +68,7 @@ export interface LibraryArtworkWorkspaceProps {
   initialRecordId: string | null;
   navigationKey: number;
   onNavigateRecord: (target: ArtworkTraceTarget) => void;
+  historyCache: HistoryCache;
 }
 
 interface LibraryWorkspaceTarget {
@@ -88,7 +94,7 @@ interface PendingConfirm extends ConfirmView {
   run: () => Promise<void>;
 }
 
-export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, onForegroundArtworkChange, renderArtworkWorkspace }: LibraryModuleProps) {
+export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, onForegroundArtworkChange, onPrepareArtworkHistory, historyCache, renderArtworkWorkspace }: LibraryModuleProps) {
   const repositoryWriteGuard = useWriteGuard({ action: "作品树写入" });
   const controller = useLibraryController({ repositoryReady, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices });
   const {
@@ -105,8 +111,17 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
   const [trashOpen, setTrashOpen] = useState(false);
   const [workspaceTarget, setWorkspaceTarget] = useState<LibraryWorkspaceTarget | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const selectionEpoch = useRef(0);
 
   const allNodes = useMemo(() => flattenTree(tree.nodes), [tree.nodes]);
+
+  const activateNode = async (nodeId: string) => {
+    const epoch = ++selectionEpoch.current;
+    if (nodeById.get(nodeId)?.kind === "artwork") {
+      await onPrepareArtworkHistory(nodeId);
+    }
+    if (selectionEpoch.current === epoch) setActiveId(nodeId);
+  };
 
   const nodeById = useMemo(
     () => new Map(allNodes.map((node) => [node.id, node])),
@@ -148,7 +163,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     if (node && !selectedIds.has(node.id)) {
       setSelectedIds(new Set([node.id]));
       setAnchorId(node.id);
-      setActiveId(node.id);
+      void activateNode(node.id);
     }
     setNewMenu(null);
     setContext({
@@ -189,13 +204,13 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     setExpandedIds((current) => new Set([...current, ...result.ancestorIds]));
     setSelectedIds(new Set([result.id]));
     setAnchorId(result.id);
-    setActiveId(result.id);
+    void activateNode(result.id);
     setWorkspaceTarget(null);
     setQuery("");
     setSearchResults([]);
   };
 
-  const navigateToArtwork = (
+  const navigateToArtwork = async (
     target: Omit<LibraryWorkspaceTarget, "navigationKey">,
     missingMessage: string,
   ) => {
@@ -204,6 +219,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       onError(missingMessage);
       return;
     }
+    const epoch = ++selectionEpoch.current;
     setExpandedIds((current) => {
       const ancestors: string[] = [];
       let parentId = node.parentId;
@@ -215,6 +231,9 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     });
     setSelectedIds(new Set([target.artworkId]));
     setAnchorId(target.artworkId);
+    await onPrepareArtworkHistory(target.artworkId);
+    // 与 activateNode 相同的代次保护：预读期间用户点了别的节点，本次导航作废。
+    if (selectionEpoch.current !== epoch) return;
     setActiveId(target.artworkId);
     setWorkspaceTarget((current) => ({
       ...target,
@@ -409,7 +428,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
                 );
                 setSelectedIds(next.ids);
                 setAnchorId(next.anchorId);
-                setActiveId(node.id);
+                void activateNode(node.id);
                 setWorkspaceTarget(null);
               }}
               onMove={(request: MoveLibraryNodesRequest) => {
@@ -444,6 +463,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
             initialBranchId: workspaceTarget?.artworkId === activeNode.id ? workspaceTarget.branchId : null,
             initialRecordId: workspaceTarget?.artworkId === activeNode.id ? workspaceTarget.recordId : null,
             navigationKey: workspaceTarget?.artworkId === activeNode.id ? workspaceTarget.navigationKey : 0,
+            historyCache,
             onNavigateRecord: (target) => {
               navigateToArtwork({
                 ...target,

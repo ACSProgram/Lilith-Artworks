@@ -49,8 +49,11 @@ const pinBoardLifecycle = vi.hoisted(() => ({
   preparePinBoardRuntimeChange: vi.fn(),
 }));
 
+const historyApi = vi.hoisted(() => ({ get: vi.fn() }));
+
 vi.mock("./api", () => ({ appApi }));
 vi.mock("../modules/library/api", () => ({ libraryApi }));
+vi.mock("../modules/history/api", () => ({ historyApi }));
 vi.mock("../modules/pin-board/lifecycle", () => pinBoardLifecycle);
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 
@@ -86,6 +89,9 @@ describe("App settings and repository page", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
+    historyApi.get.mockImplementation(async (artworkId: string) => ({
+      artworkId, artworkTitle: "Repository artwork", branches: [], nodes: [],
+    }));
     pinBoardLifecycle.preparePinBoardRuntimeChange.mockResolvedValue(undefined);
     appApi.getStartupState.mockResolvedValue(startupReady("C:\\repositories\\A"));
     appApi.listPendingFileCleanup.mockResolvedValue([]);
@@ -143,7 +149,8 @@ describe("App settings and repository page", () => {
 
     const artworkA = await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(artworkA);
-    fireEvent.click(screen.getByRole("button", { name: "选择共享分支" }));
+    // 激活要先等历史预读完成，工作区在数据就绪后才挂载。
+    fireEvent.click(await screen.findByRole("button", { name: "选择共享分支" }));
     expect(screen.getByTestId("selected-branch").textContent).toBe("shared-branch-id");
 
     fireEvent.change(screen.getByPlaceholderText("搜索标题或工作文件"), {
@@ -173,7 +180,8 @@ describe("App settings and repository page", () => {
     expect(screen.queryByText("Stale repository A result")).toBeNull();
 
     fireEvent.click(artworkB);
-    expect(screen.getByTestId("selected-branch").textContent).toBe("none");
+    const selectedBranch = await screen.findByTestId("selected-branch");
+    expect(selectedBranch.textContent).toBe("none");
     expect((screen.getByPlaceholderText("搜索标题或工作文件") as HTMLInputElement).value).toBe("");
   });
 

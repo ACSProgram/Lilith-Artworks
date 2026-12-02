@@ -5,7 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
-import { formatBytes } from "../../shared/format";
+import { formatBytes, formatProgressPercent } from "../../shared/format";
 import { ContextMenu } from "../../shared/ui/ContextMenu";
 import type { ContextMenuItem } from "../../shared/ui/ContextMenu";
 import {
@@ -20,6 +20,7 @@ import {
   suggestedRestorePath, verifyIssueLabel, verifyIssueNotice,
   type HistoryViewMode,
 } from "./historyModel";
+import type { HistoryCache } from "./historyCache";
 import { HoverPreview } from "./NodePreview";
 import type { ArtworkBranch, ArtworkHistory, HistoryNode } from "./types";
 import { useCompactSelection } from "./useCompactSelection";
@@ -36,6 +37,8 @@ interface HistoryModuleProps {
   onError: (message: string | null) => void;
   /** 应用层注入的目录 reveal；不注入时分支设置不显示该入口。 */
   onRevealPath?: RevealPathAction;
+  /** 作品切换缓存；应用激活作品前已写入，正常路径首帧即有数据。 */
+  historyCache?: HistoryCache;
 }
 
 const MINDMAP_NODE_WIDTH_KEY = "lilith-artworks.history-node-min-width-v1";
@@ -49,7 +52,7 @@ function loadMindmapNodeWidth(): number {
 
 export function HistoryModule({
   artworkId, selectedBranchId, refreshVersion = 0, onSelectBranch, onHistoryChanged,
-  onError, onRevealPath,
+  onError, onRevealPath, historyCache,
 }: HistoryModuleProps) {
   const {
     history, loading, busy, runtime, visibleRuntime, backgroundTasks = [], commitError, clearCommitError,
@@ -57,7 +60,7 @@ export function HistoryModule({
     restoreNode, compactNodes, deleteBranch, resetArtworkHistory, reverifyBranch, deleteSubtree,
     setCheckpoint, forkBranch, renameNode, readNodeFormat, readNodeThumbnail,
     refreshNodeThumbnail, cancelOperation,
-  } = useHistoryController({ artworkId, refreshVersion, onHistoryChanged, onError });
+  } = useHistoryController({ artworkId, refreshVersion, onHistoryChanged, onError, cache: historyCache });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [commitNote, setCommitNote] = useState("");
   const [commitFeedback, setCommitFeedback] = useState<string | null>(null);
@@ -238,6 +241,8 @@ export function HistoryModule({
     setContext(null);
   };
 
+  // 正常路径下应用已在激活作品前读取历史并写入缓存，首帧即有数据；
+  // 这里只兜底预读失败等异常路径。缓存命中时静默刷新，不整页替换。
   if (loading || !history) {
     return <div className="history-loading"><LoaderCircle className="spin" size={18} />读取分支历史</div>;
   }
@@ -533,11 +538,8 @@ export function HistoryModule({
 
 function OperationProgress({ runtime, onCancel }: { runtime: BackupRuntimeStatus; onCancel: () => void }) {
   const hasTotal = runtime.progressTotal > 0;
-  const percent = hasTotal
-    ? Math.round(runtime.progressCurrent / runtime.progressTotal * 100)
-    : 0;
   return <div className="operation-progress" role="status">
-    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{runtime.progressLabel ?? "正在处理"}</span><strong>{hasTotal ? `${percent}%` : "准备中"}</strong></div>
+    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{runtime.progressLabel ?? "正在处理"}</span><strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong></div>
     <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />
     <button className="icon-button" type="button" title="取消当前操作" onClick={onCancel}><X size={15} /></button>
   </div>;

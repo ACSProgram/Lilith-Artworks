@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { StartupScreen } from "./startup/StartupScreen";
 import { useStartupController } from "./startup/useStartupController";
 import { LibraryModule } from "../modules/library/LibraryModule";
 import { ArtworkWorkspace } from "./ArtworkWorkspace";
+import { createHistoryCache } from "../modules/history/historyCache";
+import { historyApi } from "../modules/history/api";
 import { appApi } from "./api";
 import { AppRuntimeProvider } from "./AppRuntimeProvider";
 import { useAppRuntime } from "./appRuntimeContext";
@@ -50,6 +52,15 @@ function AppShell() {
     pinBoardSettings,
   } = settings;
   const startup = useStartupController();
+  const historyCache = useMemo(() => createHistoryCache(), [repository.rootPath]);
+  const prepareArtworkHistory = useCallback(async (artworkId: string) => {
+    if (historyCache.get(artworkId)) return;
+    try {
+      historyCache.put(await historyApi.get(artworkId));
+    } catch {
+      // 读取失败时仍进入作品页，由历史 controller 用标准错误路径重试或报告。
+    }
+  }, [historyCache]);
   const setForegroundArtwork = useCallback((artworkId: string | null) => {
     void appApi.setForegroundArtwork(artworkId).catch(() => undefined);
   }, []);
@@ -83,11 +94,6 @@ function AppShell() {
     void startup.chooseRepository();
   };
 
-  // 顶栏在开始界面阶段只说明当前在做什么，不显示上一个仓库的名字。
-  const topBarLabel = startup.ready
-    ? repositoryLabel
-    : startup.phase === "loading" ? "正在读取仓库状态" : "开始界面";
-
   // F5 / Ctrl+R 只会被取消默认行为，不吞掉事件；素材板“锁定画板”等模块快捷键
   // 仍能拿到同一组合键（默认 Ctrl+R），避免整页刷新丢失画布状态。
   useEffect(() => {
@@ -109,9 +115,10 @@ function AppShell() {
   return (
     <main className="app-shell">
       <WindowTitleBar
-        repositoryLabel={topBarLabel}
+        repositoryLabel={repositoryLabel}
         repositoryReady={startup.ready && repository.ready}
         settingsEnabled={startup.ready}
+        startupMode={!startup.ready}
         onOpenSettings={openSettings}
         onError={notify}
       />
@@ -141,6 +148,8 @@ function AppShell() {
           onAcknowledgeBackupDisableNotices={appApi.acknowledgeBackupDisableNotices}
           onOpenBackupDisableNotice={appApi.getBackupDisableNoticeTarget}
           onForegroundArtworkChange={setForegroundArtwork}
+          onPrepareArtworkHistory={prepareArtworkHistory}
+          historyCache={historyCache}
           renderArtworkWorkspace={(workspace) => (
             // 工作区边界：某个作品的界面崩掉时，作品库与标题栏仍然可用，用户可以
             // 直接选别的作品继续工作；切换作品后 resetKeys 变化会自动复挂。
@@ -158,6 +167,7 @@ function AppShell() {
                 pinBoardSettings={pinBoardSettings}
                 onError={notify}
                 onRetryFileCleanup={appApi.retryFileCleanup}
+                historyCache={historyCache}
                 onNavigateRecord={(record) => workspace.onNavigateRecord({
                   artworkId: record.artworkId,
                   branchId: record.branchId,

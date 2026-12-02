@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { useEffect } from "react";
+import { formatProgressPercent } from "../shared/format";
 import { useRuntimeProgress } from "../shared/runtimeProgressContext";
 import { useRepositoryWriteState } from "../shared/repositoryWriteState";
 
@@ -21,14 +22,14 @@ export function RepositoryWriteBanner() {
   if (!exclusiveTask) return null;
 
   const progress = exclusiveTask.progressTotal > 0
-    ? Math.round(exclusiveTask.progressCurrent * 100 / exclusiveTask.progressTotal)
+    ? formatProgressPercent(exclusiveTask.progressCurrent, exclusiveTask.progressTotal)
     : null;
   const label = exclusiveTask.progressLabel ?? "仓库维护进行中";
 
   return (
     <aside className="repository-write-banner" role="status" aria-live="polite">
       <LoaderCircle className="spin" aria-hidden="true" size={16} />
-      <span>{label}{progress === null ? " · 仓库级维护期间所有作品写入暂不可用" : ` · ${progress}% · 仓库级维护期间所有作品写入暂不可用`}</span>
+      <span>{label}{progress === null ? " · 仓库级维护期间所有作品写入暂不可用" : ` · ${progress} · 仓库级维护期间所有作品写入暂不可用`}</span>
       <button
         className="icon-button"
         type="button"

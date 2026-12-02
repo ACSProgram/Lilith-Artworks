@@ -104,8 +104,9 @@
 ## 开始界面与启动路由
 
 开始界面是主窗口内的启动路由：设置、仓库状态与应用生命周期仍由 `AppRuntimeProvider`
-装配，`AppShell` 在 `startup.ready` 之前只渲染 `StartupScreen`，不挂载作品库，顶栏也不提供
-设置入口（设置弹窗在关闭状态本就不渲染内容）。
+装配，`AppShell` 在 `startup.ready` 之前只渲染 `StartupScreen`，不挂载作品库。启动阶段顶栏
+只保留窗口按钮，品牌、状态与路径只在启动页卡片出现一次，卡片主标题按字符交错入场
+（`prefers-reduced-motion` 下直接显示），设置入口在 `startup.ready` 后才出现。
 
 - **探测**：`get_startup_state` 读设置里的仓库地址并只读探测；`probe_startup_path` 探测
   任意候选目录。状态是 `StartupStatus` 的 13 个取值：无地址（`noAddress`）、路径不存在
@@ -125,7 +126,9 @@
   有失败作品返回 `decisionRequired` 报告，由界面提供回退与「继续并删除旧版」（滑动确认）。
 - **进度与取消**：升级命令经 `CommandContext` 报告进度，前端订阅 `app_event` 的
   `repository` 域；提交阶段开始后界面不再提供取消。升级跑在仓库前台任务上，取消位与整仓
-  备份共用同一个任务令牌，因此界面复用 `cancel_backup_operation`。
+  备份共用同一个任务令牌，因此界面复用 `cancel_backup_operation`。进度标签只保留阶段名，
+  字节数、节点数与文件计数不拼进标签；前端统一用 `formatProgressPercent` 显示一位小数
+  百分比，原始的 `current / total` 只用于进度条比例和取消匹配。
 - **自检与清理**：`run_startup_self_check` 在 `oldRootKept` 时运行；通过后正常退出由
   `confirm_app_shutdown` 调 `cleanup_committed` 删除旧根库。失败时保留旧根库并允许重试。
 - **退出**：`quit_application` 直接结束进程，不经过「关闭窗口即隐藏到托盘」。

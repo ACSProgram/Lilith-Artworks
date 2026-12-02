@@ -5,6 +5,7 @@ import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import { historyApi } from "./api";
+import type { HistoryCache } from "./historyCache";
 import { mergeNodeVerifyStates } from "./historyModel";
 import type {
   ArtworkHistory, BackupCommitResult, ForkBranchRequest,
@@ -73,6 +74,8 @@ interface HistoryControllerOptions {
   refreshVersion: number;
   onHistoryChanged: (history: ArtworkHistory) => void;
   onError: (message: string | null) => void;
+  /** 作品切换时的展示缓存；命中即先用上一帧内容渲染，再静默刷新。 */
+  cache?: HistoryCache;
 }
 
 export function useHistoryController({
@@ -80,11 +83,13 @@ export function useHistoryController({
   refreshVersion,
   onHistoryChanged,
   onError,
+  cache,
 }: HistoryControllerOptions) {
-  const [history, setHistory] = useState<ArtworkHistory | null>(null);
+  // 组件按 artworkId 重挂载，首次渲染就能命中缓存，不会先闪一帧空白。
+  const [history, setHistory] = useState<ArtworkHistory | null>(() => cache?.get(artworkId) ?? null);
   const historyRef = useRef<ArtworkHistory | null>(null);
   historyRef.current = history;
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cache?.get(artworkId));
   const { busy, run: runBusy } = useAsyncOperation();
   const [runtime, setRuntime] = useState(IDLE_RUNTIME);
   /**
@@ -119,9 +124,13 @@ export function useHistoryController({
     onErrorRef.current(errorMessage(error));
   }, []);
 
+  const cacheRef = useRef(cache);
+  cacheRef.current = cache;
+
   const replaceHistory = useCallback((next: ArtworkHistory): boolean => {
     if (next.artworkId !== artworkIdRef.current) return false;
     invalidateReads();
+    cacheRef.current?.put(next);
     setHistory(next);
     onHistoryChangedRef.current(next);
     return true;
@@ -137,6 +146,7 @@ export function useHistoryController({
         || next.artworkId !== requestedArtworkId) {
         return null;
       }
+      cacheRef.current?.put(next);
       setHistory(next);
       onHistoryChangedRef.current(next);
       return next;
@@ -174,6 +184,7 @@ export function useHistoryController({
           nodes: mergeNodeVerifyStates(current.nodes, next.nodes),
         }
         : next;
+      cacheRef.current?.put(merged);
       setHistory(merged);
       onHistoryChangedRef.current(merged);
     } catch {
@@ -208,9 +219,12 @@ export function useHistoryController({
   }, []);
 
   useEffect(() => {
-    setHistory(null);
+    // 正常路径下应用激活作品前已把历史写入缓存，这里首帧即有真实数据；
+    // 只有预读失败时才落到加载态，由 HistoryModule 显示单行加载提示。
+    const cached = cacheRef.current?.get(artworkId) ?? null;
+    setHistory(cached);
     setCommitError(null);
-    setLoading(true);
+    setLoading(!cached);
     void reload().catch(reportError);
     return invalidateReads;
   }, [artworkId, invalidateReads, reload, reportError]);

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
+import { formatProgressPercent } from "../../shared/format";
 import { appApi } from "../api";
 import type { UpgradeFailure, UpgradeReport } from "../types";
 import type { StartupController } from "./useStartupController";
@@ -53,8 +54,8 @@ export function StartupScreen({ controller }: { controller: StartupController })
         <header className="startup-heading">
           <span className="startup-emblem"><Archive aria-hidden="true" size={22} /></span>
           <div>
-            <h1>Lilith Artworks</h1>
-            <p>{headingFor(status, phase)}</p>
+            <AnimatedBrand />
+            <p className="startup-subtitle">{headingFor(status, phase)}</p>
           </div>
           {startup?.path && (
             <span className="startup-path" title={startup.path}>{startup.path}</span>
@@ -80,7 +81,7 @@ export function StartupScreen({ controller }: { controller: StartupController })
             <div className="startup-progress">
               <strong>{progress?.label ?? (phase === "backingUp" ? "正在备份仓库" : "正在升级")}</strong>
               <ProgressBar current={progress?.current ?? 0} total={progress?.total ?? 0} />
-              <small>{progress ? `${progress.current} / ${progress.total}` : "准备中"}</small>
+              <small>{progress ? formatProgressPercent(progress.current, progress.total) : "准备中"}</small>
             </div>
           )}
 
@@ -164,6 +165,26 @@ export function StartupScreen({ controller }: { controller: StartupController })
   );
 }
 
+/** 品牌名的逐字入场：字符拆成 span，读屏仍通过 aria-label 读出完整文本。 */
+const BRAND_TEXT = "Lilith Artworks";
+
+function AnimatedBrand() {
+  return (
+    <h1 className="startup-brand" aria-label={BRAND_TEXT}>
+      {[...BRAND_TEXT].map((character, index) => (
+        <span
+          key={index}
+          className="startup-brand-character"
+          style={{ animationDelay: `${index * 45}ms` }}
+          aria-hidden="true"
+        >
+          {character === " " ? "\u00A0" : character}
+        </span>
+      ))}
+    </h1>
+  );
+}
+
 function headingFor(status: string, phase: string): string {
   if (phase === "upgrading") return "正在升级仓库";
   if (phase === "checking") return "正在校验升级结果";
@@ -217,9 +238,8 @@ function Body({
 
   switch (status) {
     case "noAddress":
-      return <Paragraph icon={<Archive size={18} />} title="欢迎使用 Lilith Artworks">
-        选择一个文件夹保存作品树、分支历史、素材板与认证记录。已有的旧版本仓库会先显示升级说明。
-      </Paragraph>;
+      // 品牌与图标已在卡片头部（AnimatedBrand）出现，这里只写引导文案，避免重复。
+      return <p className="startup-copy">选择一个文件夹保存作品树、分支历史、素材板与认证记录。已有的旧版本仓库会先显示升级说明。</p>;
     case "missing":
     case "emptyDirectory":
       return <Paragraph icon={<FolderOpen size={18} />} title={status === "missing" ? "目录尚不存在" : "空文件夹"}>

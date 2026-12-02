@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
+import { formatProgressPercent } from "../shared/format";
 
 export function SettingsOperationProgress({
   runtime,
@@ -11,15 +12,12 @@ export function SettingsOperationProgress({
   onCancel: () => void;
 }) {
   const hasTotal = runtime.progressTotal > 0;
-  const percent = hasTotal
-    ? Math.round((runtime.progressCurrent / runtime.progressTotal) * 100)
-    : 0;
   return (
     <div className="settings-operation-progress" role="status" aria-live="polite">
       <div>
         <LoaderCircle className="spin" aria-hidden="true" size={15} />
         <span>{runtime.progressLabel ?? "正在处理"}</span>
-        <strong>{hasTotal ? `${percent}%` : "准备中"}</strong>
+        <strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong>
       </div>
       <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />
       <button
