@@ -27,6 +27,11 @@ entries for the reader; they are not a template every entry has to fill.
   matching artwork lock. Startup **backup** cancellation waits for its operation ID
   and targets only that backup. Backup progress uses non-overlapping stages and
   reports node and file counts with the correct units.
+- Frontend dependencies clear the npm audit gates: `vitest` 4.1.12, `vite`
+  6.4.6 and the transitive `ws` 8.23.1. The old lockfile carried a
+  high-severity `ws` memory-exhaustion advisory and two moderate
+  development-server advisories; the full dependency graph audit in Windows
+  CI now reports zero vulnerabilities.
 
 ### Changed
 
