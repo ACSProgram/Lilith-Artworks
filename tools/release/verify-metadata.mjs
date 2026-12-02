@@ -58,7 +58,7 @@ const schemaVersion = schema.match(/V7_SCHEMA_VERSION:\s*i64\s*=\s*(\d+)\s*;/)?.
 // v4, alpha1 and alpha2 also keep v4, alpha3 landed the v4 → v5 migration, and
 // alpha5 lands the v5 → v6 migration (pin-board strokes and the backup check
 // metadata columns), so 0.3 now has two migrations. 0.4 moves to v7 (one
-// database per artwork); both alphas map to v7.
+// database per artwork); every cut 0.4 version stays on v7.
 const schemaByVersion = new Map([
   ["0.2.0", "4"],
   ["0.3.0-alpha.1", "4"],
@@ -72,6 +72,7 @@ const schemaByVersion = new Map([
   ["0.3.0-rc.1", "6"],
   ["0.3.0", "6"],
   ["0.4.0-alpha.1", "7"],
+  ["0.4.0-alpha.2", "7"],
 ]);
 const expectedSchema = schemaByVersion.get(expected);
 if (!expectedSchema) {

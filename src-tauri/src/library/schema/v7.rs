@@ -1,7 +1,7 @@
 //! v7 双库 schema：根库（目录、投影、队列）与作品库（历史、认证、素材板、outbox）。
 //!
 //! 批 1 把 v7 建表 SQL 一次定稿并登记表归属；批 3 的拆库迁移开始使用这里的建表
-//! 函数。v7 DDL 随 alpha.1 冻结，alpha.2 不新增表、不补列。
+//! 函数。v7 DDL 随基础版本落地冻结，功能版本不新增表、不补列。
 //!
 //! 根库 `artworks.migration_failed_reason` 是拆库升级的失败标记：单个作品迁移失败时
 //! 根库仍保留它的作品行，选中时据此说明「历史记录未迁移，图片与成品文件仍在」。
@@ -193,7 +193,7 @@ const ROOT_TABLES_SQL: &str = "
 
              -- storage_root：作品库与载荷的位置。NULL 表示库内（artworks/<id>/），
              -- 非空是该作品外部根的绝对路径。外置作品功能尚未接线，本列在 v7 先行预留：
-             -- alpha.1 发布即冻结 v7 表结构，事后补列只能等 v8 迁移。
+             -- v7 表结构随基础版本冻结，事后补列只能等 v8 迁移。
              CREATE TABLE artworks (
                id TEXT PRIMARY KEY REFERENCES library_nodes(id) ON DELETE CASCADE,
                description TEXT NOT NULL DEFAULT '',
@@ -255,7 +255,7 @@ const ROOT_TABLES_SQL: &str = "
 
              -- external_directory 为外置作品预留：作品库与载荷在仓库之外时，删除整个作品
              -- 目录发生在仓库外，repository_directory 会被按仓库根解析到错误位置。取值
-             -- 现在只放开校验，清理器尚未接线（外置作品排在 alpha.2 之后）；v7 CHECK 冻结
+             -- 现在只放开校验，清理器尚未接线（外置作品排在批 10–12）；v7 CHECK 冻结
              -- 后补取值要重建表，所以与 storage_root 一样先行预留。
              CREATE TABLE pending_file_cleanup (
                id TEXT PRIMARY KEY,

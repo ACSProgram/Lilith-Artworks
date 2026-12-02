@@ -728,7 +728,9 @@ mod tests {
         }
     }
 
-    fn text_row(connection: &Connection) -> (String, f64, String, String, bool, bool, bool, f64, f64) {
+    fn text_row(
+        connection: &Connection,
+    ) -> (String, f64, String, String, bool, bool, bool, f64, f64) {
         connection
             .query_row(
                 "SELECT text, font_size, color, align, bold, italic, underline,
@@ -874,7 +876,9 @@ mod tests {
             board.board_id,
             &[editable_from(
                 item,
-                Some(text_payload_with("样式", 20.0, "#00FF00", "center", style, 80.0, 30.0)),
+                Some(text_payload_with(
+                    "样式", 20.0, "#00FF00", "center", style, 80.0, 30.0,
+                )),
             )],
             &revision,
         )
@@ -923,7 +927,9 @@ mod tests {
             board.board_id,
             &[editable_from(
                 text,
-                Some(text_payload_with("样式", 20.0, "#00FF00", "center", style, 80.0, 30.0)),
+                Some(text_payload_with(
+                    "样式", 20.0, "#00FF00", "center", style, 80.0, 30.0,
+                )),
             )],
             &revision,
         )

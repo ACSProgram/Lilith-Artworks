@@ -13,8 +13,8 @@ use super::super::stroke;
 use super::boards::{require_active_board, ArtworkScope};
 use super::paths::{board_directory, is_item_dds_file};
 use super::{
-    EditablePinBoardItem, TextStyle, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP,
-    ITEM_KIND_STROKE, ITEM_KIND_TEXT, MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
+    EditablePinBoardItem, TextStyle, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP, ITEM_KIND_STROKE,
+    ITEM_KIND_TEXT, MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
 };
 use crate::storage;
 

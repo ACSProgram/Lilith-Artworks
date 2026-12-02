@@ -67,6 +67,7 @@
 | [2026-11-04-0.3-vm-acceptance-fixes.md](plans/2026-11-04-0.3-vm-acceptance-fixes.md) | beta.1 虚拟机验收 8 条问题的定位、决策与两批修复。 |
 | [2026-11-29-pin-board-follow-up.md](plans/2026-11-29-pin-board-follow-up.md) | 素材板传输切换与全屏窗口拖动修复，以及导入内存副本优化；记录已完成验证和未执行的文件直写、GUI 验收项。 |
 | [2026-12-02-artwork-isolation-audit.md](plans/2026-12-02-artwork-isolation-audit.md) | 作品隔离审查整改计划：任务取消、维护状态、纹理缓存与只读识别投影。 |
+| [2026-12-02-repository-backup.md](plans/2026-12-02-repository-backup.md) | 整仓备份修复、升级页统一前台任务、进度与写操作守卫的实施计划和验证记录。 |
 
 ## reviews
 
@@ -98,5 +99,4 @@
 | [2026-12-01-0.4-batch-5-startup-screen.md](records/2026-12-01-0.4-batch-5-startup-screen.md) | 0.4 批 5：开始界面 13 个状态、升级进度与失败决策、启动路由、运行期切到 v7、新建仓库直接 v7、设置页改为更换入口，以及验证结论。 |
 | [2026-12-01-0.4-batch-6-cross-artwork-multi-db.md](records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md) | 0.4 批 6：投影 outbox 应用与重放、v7 作品树/搜索/删除/清理/空间统计/整仓备份/调度候选的多库口径、决策、未覆盖项与验证结论。 |
 | [2026-12-02-artwork-isolation-remediation.md](records/2026-12-02-artwork-isolation-remediation.md) | 作品独立审查整改：定向取消、维护任务标记、升级取消、素材板纹理缓存与认证只读投影修复，以及对应验证。 |
-
-| [2026-12-02-repository-backup.md](plans/2026-12-02-repository-backup.md) | 整仓备份修复、升级页统一前台任务、进度与写操作守卫的实施计划和验证记录。 |
+| [2026-12-02-0.4-alpha.2-batches-7-9.md](records/2026-12-02-0.4-alpha.2-batches-7-9.md) | 0.4 批 7–9 的实施与验证记录：作品级调度与长任务池、识别投影、素材板文字样式、后续修正，以及 alpha.2 切分。 |

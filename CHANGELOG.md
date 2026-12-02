@@ -15,109 +15,70 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+## 0.4.0-alpha.2 - 2026-12-02
+
 ### Added
 
-- Pin-board text supports bold, italic, and underline. The in-place editor's font
-  bar gains three independent toggles, and the same style drives measurement, the
-  rasterized texture (underline drawn per line at the aligned line width), the
-  edit box's own font, and the saved payload. `create_pin_board_text` and the text
-  payload carry the three flags, `pin_board_texts` stores them, and pasting keeps
-  them. A style-only change counts as a text change: one undo entry, one step, one
-  revision. Existing text stays regular, matching the migration's 0 defaults.
-
-### Fixed
-
-- The pin-board text editor now enables font synthesis for its own edit box. The
-  app disables synthesis globally for UI text, so a font without an italic or bold
-  face rendered upright and too light while editing, then turned slanted and
-  heavier after the canvas rasterized it. The editor's underline also uses the
-  rasterizer's 0.06em thickness, so both views draw the same line weight.
-- Operation cancellation now observes only the matching operation ID, so yielding
-  background work cannot cancel an unrelated foreground command. Repository
-  switches and upgrades register their task with the command ID, so cancellation
-  and progress reach the same operation. Global long repository tasks expose the
-  maintenance write guard, and scheduler maintenance events carry the repository
-  key. Texture cache entries include the artwork ID, and authenticity lookup no
-  longer writes the root projection.
-- Repository backups now filter v6 history checks by artwork, exclude temporary
-  repository data, retry transient Windows publish errors while retaining failed
-  staging directories, and report globally monotonic phase progress. Startup
-  backups use the same foreground task, cancellation, repository barrier, and
-  cross-process owner lock as settings backups. Repository writes are disabled
-  in history, publication, library, pin-board, and maintenance actions while a
-  repository-maintenance task holds the global barrier or a task holds the
-  matching artwork lock. Startup **backup** cancellation waits for its operation ID
-  and targets only that backup. Backup progress uses non-overlapping stages; the
-  label carries only the stage name and the UI renders a one-decimal percentage.
-- Frontend dependencies clear the npm audit gates: `vitest` 4.1.12, `vite`
-  6.4.6 and the transitive `ws` 8.23.1. The old lockfile carried a
-  high-severity `ws` memory-exhaustion advisory and two moderate
-  development-server advisories; the full dependency graph audit in Windows
-  CI now reports zero vulnerabilities.
+- Pin-board text supports bold, italic, and underline from three independent font-bar
+  toggles. The same flags drive measurement, the rasterized texture, the edit box, and the
+  saved payload; `create_pin_board_text` and pasting keep them. A style-only edit still
+  counts as one text change, one step, one revision, and old text stays regular.
 
 ### Changed
 
-- The startup screen is now the only place that shows the app brand while choosing or
-  upgrading a repository. The title bar hides its brand, repository label, status dot, and
-  settings button during startup, leaving only the window controls; the startup card's
-  title animates its letters in and honors reduced-motion preferences. Progress reports
-  show a one-decimal percentage instead of raw byte, node, and file counts, with the
-  original counters kept only for the progress bar ratio and cancellation matching.
-- Switching artworks no longer flashes stale content or an empty spinner. Before the
-  library activates an artwork it reads that artwork's history into a per-repository
-  cache while the current workspace stays on screen, and the target workspace mounts
-  only once the data is ready, so its very first frame renders real content; the
-  accepted cost is that clicking an uncached artwork waits for that read before the
-  switch. Workspace state derives from the artwork ID during render, the load-bearing
-  history page renders no placeholder at all in the normal path, and the summary's
-  loading state derives from the same cache. The cache keeps the most recent sixteen
-  artworks.
-- Writes are now scoped to an artwork. Artwork-level commands (history, authenticity, and
-  pin-board) take a per-artwork write gate and operation lock, so work on one artwork no
-  longer waits for another; repository-wide operations keep an exclusive cross-artwork
-  barrier. The backup scheduler follows the same order: automatic backups take the barrier
-  shared and then the artwork gate, while the candidate scan and idle verification take it
-  exclusively, so background work still cannot run inside a repository-wide operation. The
-  cross-process owner lock is shared by reference count inside one process and is still
-  taken exclusively across processes, so a second process continues to be refused
-  immediately.
-- Long-running work uses a bounded pool. `settings.concurrencyLevel` (`low` / `medium` /
-  `high`, default `medium`) sets the long-task concurrency limit to 1 / 2 / 4, and each
-  artwork allows at most one active long task. Foreground work takes a permit first and
-  ties within a level are served FIFO. The same setting drives outbox replay batches,
-  idle-verification batch size and time budget, and the repository-backup copy buffer.
-- Runtime status is now a task list with an operation id, scope, artwork, task kind, tier,
-  progress, and start time, plus active and queued counts. Cancellation targets a single
-  operation id; only shutdown still cancels everything. The settings repository page gains
-  the three-way concurrency control, independent of the pin-board texture cache level.
-- Identification is artwork-independent again. Record search reads the root
-  `certification_index` with the artwork and branch titles joined from the root projections,
-  and identifier decoding resolves candidates from the index before opening the owning
-  artwork database for the complete record. If that database is unreadable, the candidate
-  keeps its projection fields and is marked as detail-unavailable instead of pretending to
-  be a complete record. The identification page gains a cancellable "rebuild index" action
-  that rescans every artwork database, skips unreadable ones by name, and leaves artwork
-  data untouched.
-- The main window reports the artwork it is viewing to the scheduler. Long tasks of the
-  foreground artwork are admitted before background work at every concurrency level, and
-  medium/high keep one permit free for foreground or interactive long tasks so background
-  work cannot occupy the whole pool. The history page also lists other active tasks as an
-  expandable "N background tasks" summary.
+- The startup screen is the only brand surface while choosing or upgrading a repository:
+  the title bar keeps only window controls, and progress reports show a one-decimal
+  percentage with stage names instead of raw byte, node, and file counts.
+- Switching artworks no longer flashes stale content or an empty spinner. The target
+  workspace mounts only after its history is read into a per-repository cache, so the
+  first frame shows real content; clicking an uncached artwork now waits for that read.
+  The cache keeps the sixteen newest artworks.
+- Writes are scoped to an artwork. Artwork-level commands take a per-artwork gate and
+  operation lock, while repository-wide operations keep an exclusive barrier. Automatic
+  backups take the barrier shared, candidate scans and idle verification exclusively.
+  The cross-process owner lock is shared by reference count in one process and exclusive
+  across processes.
+- `settings.concurrencyLevel` (`low` / `medium` / `high`, default `medium`) caps long
+  tasks at 1 / 2 / 4, with at most one active long task per artwork. Foreground work takes
+  a permit first, ties are FIFO, and the setting also drives outbox batches, idle
+  verification, and the backup copy buffer.
+- Runtime status is a task list with operation id, scope, artwork, task kind, progress,
+  and start time; cancellation targets one id, and only shutdown cancels everything. The
+  settings repository page gains the three-way concurrency control, separate from the
+  pin-board texture cache level.
+- Identification is artwork-independent again. Search reads the root `certification_index`
+  with titles joined from root projections, and identifier decoding opens the owning
+  artwork database only for the complete record; an unreadable database leaves a
+  detail-unavailable candidate. The identification page gains a cancellable "rebuild
+  index" action that skips unreadable artworks by name.
+- The main window reports the foreground artwork to the scheduler. Its long tasks are
+  admitted first at every level, and medium/high keep one permit free so background work
+  cannot occupy the whole pool. The history page lists other active tasks in an
+  expandable summary.
 
 ### Fixed
 
-- Repository-backup verification creates the temporary directory inside the copied
-  repository before resolving deltas. A v7 backup copy contains files only, so the missing
-  empty `temp/` directory previously made verification fail on the first chained node.
-- Publishing a certified output enqueues the out-of-repository cleanup intent in the root
-  queue and the repository-copy intent in the artwork queue. v7 artwork queues reject
-  `external_file`; the success path now removes the external intent after the record is
-  written, so a later cleanup cannot delete the user's published output.
-- Opening an emptied root database now reports that the repository data is missing and
-  should be restored, instead of exposing SQLite's "no such table: repository_meta".
-- The headless test fixture creates v7 repositories, and the integration suites now pass
-  the artwork scope for restore and use the v7 layout instead of single-database
-  assumptions.
+- The pin-board edit box enables font synthesis and uses the rasterizer's 0.06em underline
+  thickness, so editing and the rasterized canvas no longer disagree on weight or slant.
+- Cancellation observes only the matching operation ID, so yielding background work
+  cannot cancel an unrelated foreground command; repository switches and upgrades register
+  their task with the command ID. Texture cache keys include the artwork ID, and
+  authenticity lookup no longer writes the root projection.
+- Repository backups filter v6 history checks by artwork, exclude temporary data, retry
+  transient Windows publish errors while keeping failed staging, and report globally
+  monotonic progress. Startup and settings backups share one foreground task, barrier,
+  owner lock, and targeted cancellation; history, publication, library, pin-board, and
+  maintenance writes are disabled during repository maintenance.
+- Backup verification creates its temporary directory inside the copy before resolving
+  deltas, so a v7 copy without an empty `temp/` no longer fails on the first chained node.
+- Publishing a certified output now removes the out-of-repository cleanup intent after the
+  record is written, so later cleanup cannot delete the user's output; v7 artwork queues
+  reject `external_file`.
+- An emptied root database now reports missing repository data instead of leaking a
+  SQLite "no such table" error. Headless fixtures create v7 repositories and pass the
+  artwork scope for restore.
+- Frontend dependencies clear the npm audit gates: `vitest` 4.1.12, `vite` 6.4.6, and
+  transitive `ws` 8.23.1; the full CI audit now reports zero vulnerabilities.
 
 ## 0.4.0-alpha.1 - 2026-12-02
 
@@ -167,6 +128,12 @@ entries for the reader; they are not a template every entry has to fill.
   record queries, the publication target, and resetting an artwork's history failed with
   `no such table` on a v7 repository. Artwork title and trashed state now come from one
   root-side lookup, and the reset writes the root timestamps before its artwork transaction.
+
+### Known limitations
+
+- Identification search and decoding by identifier still query the root
+  `certification_records`, so both are unavailable on a v7 repository until they move to
+  the `certification_index` projection.
 
 ## 0.3.0 - 2026-12-01
 
