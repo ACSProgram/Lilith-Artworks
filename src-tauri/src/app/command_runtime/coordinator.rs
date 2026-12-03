@@ -247,6 +247,12 @@ impl OperationCoordinator {
             repository_key.as_deref().unwrap_or("")
         );
 
+        // 命令开始就算「在场」：长命令可能先排在长任务配额队列里，这段等待期
+        // 还没有任务可翻令牌，定向取消靠这条登记找到落点。守卫离开作用域时撤销。
+        let _presence = self
+            .inner
+            .backup_state
+            .begin_operation(operation_id.as_str());
         let result = operation(&context);
         let elapsed_ms = started.elapsed().as_millis();
         let revision = self.completion_revision();
@@ -411,6 +417,7 @@ impl OperationCoordinator {
                 task_kind,
                 Some(&mut waiting),
                 Some(context.cancel()),
+                None,
                 || {
                     let _maintenance_event =
                         RepositoryMaintenanceEventGuard::new(context, is_repository_maintenance);
@@ -467,6 +474,7 @@ impl OperationCoordinator {
                 task_kind,
                 Some(&mut waiting),
                 Some(context.cancel()),
+                None,
                 || {
                     let _maintenance_event =
                         RepositoryMaintenanceEventGuard::new(context, is_repository_maintenance);

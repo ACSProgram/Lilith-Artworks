@@ -383,7 +383,8 @@ fn rollback_removes_a_moved_artwork_database_even_without_a_moved_record() {
     drop(connection);
 
     let staging = state::find_staging(&fixture.root).unwrap().unwrap();
-    rollback_staging(&fixture.root, &staging, Some(&current)).unwrap();
+    let lease = MaintenanceLease::acquire(&fixture.root, "upgrade", "test-batch", false).unwrap();
+    rollback_staging(&fixture.root, &staging, Some(&current), &lease).unwrap();
     assert!(!destination.exists());
     assert!(state::find_staging(&fixture.root).unwrap().is_none());
 }

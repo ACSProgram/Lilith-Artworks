@@ -178,6 +178,129 @@ pub(crate) fn list_pending_verify_nodes(
     Ok(targets)
 }
 
+/// 有待查节点的作品，按各自最旧待查节点的 `created_ms` 排序（同刻按作品 ID）。
+///
+/// 空闲校验按作品轮转：批次大小按作品分配，不必为了决定「这一批查谁」而把整仓
+/// 的待查节点读进内存。离线或作品库不可用的作品不进入这个列表——它们本来就
+/// 取不到结论写入口。
+pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String> {
+    if storage::is_split_repository(root)? {
+        let mut works: Vec<(i64, String)> = Vec::new();
+        for artwork_id in crate::library::active_artwork_ids(root)? {
+            let handle = match ArtworkHandle::new(root, &artwork_id) {
+                Ok(handle) => handle,
+                Err(_) => continue,
+            };
+            let connection = match handle.open_data() {
+                Ok(connection) => connection,
+                Err(error) => {
+                    log::warn!("作品 {artwork_id} 的作品库不可用，跳过待校验作品统计：{error}");
+                    continue;
+                }
+            };
+            let oldest: Option<i64> = connection
+                .query_row(
+                    "SELECT MIN(created_ms) FROM history_nodes
+                     WHERE verified_ms IS NULL AND verify_error IS NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(storage::database_error)?;
+            if let Some(oldest) = oldest {
+                works.push((oldest, artwork_id));
+            }
+        }
+        works.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        return Ok(works
+            .into_iter()
+            .map(|(_, artwork_id)| artwork_id)
+            .collect());
+    }
+    let connection = storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT node.artwork_id, MIN(node.created_ms) AS oldest
+             FROM history_nodes node
+             JOIN library_nodes artwork ON artwork.id = node.artwork_id
+             WHERE artwork.trashed_ms IS NULL
+               AND node.verified_ms IS NULL
+               AND node.verify_error IS NULL
+             GROUP BY node.artwork_id
+             ORDER BY oldest, node.artwork_id",
+        )
+        .map_err(storage::database_error)?;
+    let mut works = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    works.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    Ok(works
+        .into_iter()
+        .map(|(artwork_id, _)| artwork_id)
+        .collect())
+}
+
+/// 单个作品的待查节点（最旧优先，最多 `limit` 条），口径与
+/// [`list_pending_verify_nodes`] 相同。
+pub(crate) fn list_pending_verify_nodes_for_artwork(
+    root: &Path,
+    artwork_id: &str,
+    limit: usize,
+) -> Result<Vec<VerifyNodeTarget>, String> {
+    let batch = limit.min(i64::MAX as usize) as i64;
+    if storage::is_split_repository(root)? {
+        let handle = ArtworkHandle::new(root, artwork_id)?;
+        let connection = handle.open_data()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT artwork_id, id FROM history_nodes
+                 WHERE verified_ms IS NULL AND verify_error IS NULL
+                 ORDER BY created_ms, id
+                 LIMIT ?1",
+            )
+            .map_err(storage::database_error)?;
+        let targets = statement
+            .query_map([batch], |row| {
+                Ok(VerifyNodeTarget {
+                    artwork_id: row.get(0)?,
+                    history_id: row.get(1)?,
+                })
+            })
+            .map_err(storage::database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage::database_error)?;
+        return Ok(targets);
+    }
+    let connection = storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT node.artwork_id, node.id
+             FROM history_nodes node
+             JOIN library_nodes artwork ON artwork.id = node.artwork_id
+             WHERE artwork.trashed_ms IS NULL
+               AND node.artwork_id = ?1
+               AND node.verified_ms IS NULL
+               AND node.verify_error IS NULL
+             ORDER BY node.created_ms, node.id
+             LIMIT ?2",
+        )
+        .map_err(storage::database_error)?;
+    let targets = statement
+        .query_map(params![artwork_id, batch], |row| {
+            Ok(VerifyNodeTarget {
+                artwork_id: row.get(0)?,
+                history_id: row.get(1)?,
+            })
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(targets)
+}
+
 /// 与 [`list_pending_verify_nodes`] 同一口径的只读计数，供设置页展示。
 pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
     if storage::is_split_repository(root)? {

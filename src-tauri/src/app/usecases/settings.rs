@@ -48,6 +48,14 @@ pub(crate) fn save(
     let next =
         context.run_repository_switch(target_repository.as_deref(), repository_changed, || {
             let current_repository = app_state.repository_path().map_err(CommandError::from)?;
+            // 仓库未变时这条路径不取 owner lock，也就没有维护租约检查；升级进行中
+            // 的保存必须在碰仓库（投影重放、temp 清扫）之前被拒绝。
+            if !repository_changed {
+                if let Some(root) = current_repository.as_deref() {
+                    crate::repository_lock::ensure_no_maintenance(root)
+                        .map_err(CommandError::busy)?;
+                }
+            }
             let prepared_repository = prepare_repository(
                 current_repository.as_deref(),
                 &requested_repository,
@@ -255,5 +263,67 @@ mod tests {
             state.repository_path().unwrap().as_deref(),
             Some(second.as_path())
         );
+    }
+
+    /// 仓库未变的保存路径不取 owner lock，但必须在接触仓库（投影重放、`temp/` 清扫）
+    /// 之前检查维护租约：升级进行中的保存要被拒绝，且不留任何副作用。
+    #[test]
+    fn saving_the_same_repository_is_rejected_while_an_upgrade_holds_the_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repository");
+        library::initialize(&repository).unwrap();
+        // 超期暂存残留：`temp/` 清扫本来会在 `prepare_repository` 里删掉它。
+        let temp = repository.join("temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let scratch = temp.join(".tmp-stale-backup");
+        std::fs::write(&scratch, b"stale").unwrap();
+        filetime::set_file_mtime(&scratch, filetime::FileTime::from_unix_time(0, 0)).unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.repository_path = repository.to_string_lossy().into_owned();
+        let state = AppState::new(
+            settings.clone(),
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+        let coordinator = OperationCoordinator::new(
+            state.clone(),
+            BackupState::default(),
+            Arc::new(NoopEventSink),
+        );
+
+        let lease = crate::repository_lock::MaintenanceLease::acquire(
+            &repository,
+            "upgrade",
+            "batch",
+            false,
+        )
+        .unwrap();
+        let before = snapshot_without_repository(&state).unwrap();
+        let error = match coordinator.execute(OperationDomain::Settings, |context| {
+            save(context, settings.clone(), false)
+        }) {
+            Err(error) => error,
+            Ok(_) => panic!("升级进行中的保存必须被拒绝"),
+        };
+        assert!(error.to_string().contains("正在进行升级"), "{error}");
+        assert!(
+            scratch.exists(),
+            "被拒绝的保存不得在接触仓库后清掉 temp/ 里的残留"
+        );
+        let after = snapshot_without_repository(&state).unwrap();
+        assert_eq!(
+            after.settings.revision, before.settings.revision,
+            "被拒绝的保存不得写入设置"
+        );
+        // 对照：租约释放后同一次保存照常落盘，清扫也正常发生。
+        drop(lease);
+        coordinator
+            .execute(OperationDomain::Settings, |context| {
+                save(context, settings.clone(), false)
+            })
+            .unwrap();
+        assert!(!scratch.exists(), "租约释放后 temp/ 清扫应当正常执行");
     }
 }

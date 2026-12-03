@@ -39,6 +39,24 @@ entries for the reader; they are not a template every entry has to fill.
   entry has already been dequeued.
 - An artwork root that exists but cannot be read (permission denied) is reported as a retryable I/O failure
   instead of `artwork_offline`; the reachability probe now separates "missing" from "unreadable".
+- Automatic backups and idle integrity checks now observe their own cancellation token, so cancelling a
+  foreground operation no longer aborts a background task working on another artwork. The repository-wide
+  "any task cancelled" flag no longer has a production reader; shutdown cancels each task token directly.
+- A targeted cancel now also reaches a long task that is still queued for a concurrency permit: the command
+  is registered when it starts, the queue wait reads that registration, and the pending cancel is honoured
+  again when the task actually registers, so a cancel is no longer lost because the task had not started.
+- The maintenance-lease heartbeat measures its interval on the monotonic clock and only refreshes while the
+  record still names its own batch. When another process takes the lease over after a wall-clock jump, the
+  upgrade stops at the next checkpoint — before moving another artwork database, replacing the root database,
+  discarding the staging area, or rolling back — instead of continuing to rewrite the repository.
+- Saving settings without changing the repository now checks the maintenance lease before touching the
+  repository, so a save during an upgrade is rejected before any projection replay or `temp/` sweep runs.
+- An external artwork whose root is unreachable is skipped by the scheduler for that round instead of being
+  retried as a branch failure: no failure is recorded, no retry backoff is advanced, and no completion event
+  is emitted, so a folder on an unmounted disk no longer counts against the branch's health.
+- The idle integrity check now advances per artwork — shared barrier plus per-artwork gate and lock, rotating
+  by oldest pending node — so a write to one artwork no longer waits for a batch verifying another. An
+  artwork that is offline or being written in this process is skipped while the rest of the batch continues.
 
 ## 0.4.0-alpha.3 - 2026-12-03
 

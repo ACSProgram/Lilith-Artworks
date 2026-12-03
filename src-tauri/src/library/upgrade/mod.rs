@@ -205,7 +205,7 @@ pub(crate) fn run(
         .as_ref()
         .map(|staging| staging.batch_id.clone())
         .unwrap_or_else(storage::new_id);
-    let _lease =
+    let lease =
         MaintenanceLease::acquire(root, "upgrade", &batch_id, request.take_over_expired_lease)
             .map_err(|error| error.user_message())?;
 
@@ -235,11 +235,11 @@ pub(crate) fn run(
             );
             // 提交已开始时暂存里记着已移进 `artworks/` 的作品库：丢弃暂存前先清掉它们，
             // 否则重建后的提交会撞上残留的作品库，而线索随暂存一起消失。
-            discard_staging(root, &staging, &current)?;
+            discard_staging(root, &staging, &current, &lease)?;
         } else {
             match current.phase {
                 UpgradePhase::Building => {
-                    discard_staging(root, &staging, &current)?;
+                    discard_staging(root, &staging, &current, &lease)?;
                 }
                 UpgradePhase::AwaitingDecision => {
                     if request.action == UpgradeAction::Build {
@@ -253,7 +253,7 @@ pub(crate) fn run(
                     current.phase = UpgradePhase::ReadyToCommit;
                     current.touch(storage::now_ms()?);
                     state::save_state(&staging.directory, &current)?;
-                    return commit(root, staging, current, request, progress);
+                    return commit(root, staging, current, request, progress, &lease);
                 }
                 UpgradePhase::ReadyToCommit => {
                     if request.action == UpgradeAction::Continue {
@@ -265,13 +265,13 @@ pub(crate) fn run(
                     if current.authorization.is_none() {
                         return Err("升级暂存没有提交授权；请回退后重新升级".into());
                     }
-                    return commit(root, staging, current, request, progress);
+                    return commit(root, staging, current, request, progress, &lease);
                 }
                 UpgradePhase::CommitStarted | UpgradePhase::Committed => {
                     if current.authorization.is_some() {
-                        return commit(root, staging, current, request, progress);
+                        return commit(root, staging, current, request, progress, &lease);
                     }
-                    rollback_staging(root, &staging, Some(&current))?;
+                    rollback_staging(root, &staging, Some(&current), &lease)?;
                     let mut report = UpgradeReport::new(UpgradeStatus::RolledBack);
                     report.batch_id = Some(staging.batch_id.clone());
                     report.source_version = current.source_version;
@@ -351,12 +351,12 @@ pub(crate) fn run(
                 current.phase = UpgradePhase::ReadyToCommit;
                 current.touch(storage::now_ms()?);
                 state::save_state(&staging.directory, &current)?;
-                return commit(root, staging, current, request, progress);
+                return commit(root, staging, current, request, progress, &lease);
             }
             _ => unreachable!(),
         }
     }
-    commit(root, staging, current, request, progress)
+    commit(root, staging, current, request, progress, &lease)
 }
 
 /// 只读探测入口：报告当前版本、暂存阶段与需要决策的失败作品，不写任何东西。
@@ -529,14 +529,14 @@ fn rollback(root: &Path, request: &UpgradeRequest) -> Result<UpgradeReport, Stri
         return Ok(UpgradeReport::new(UpgradeStatus::NothingToRollBack));
     };
     let batch_id = staging.batch_id.clone();
-    let _lease =
+    let lease =
         MaintenanceLease::acquire(root, "upgrade", &batch_id, request.take_over_expired_lease)
             .map_err(|error| error.user_message())?;
     let Some(staging) = state::find_staging(root)? else {
         return Ok(UpgradeReport::new(UpgradeStatus::NothingToRollBack));
     };
     let current = staging.state.clone();
-    rollback_staging(root, &staging, current.as_ref())?;
+    rollback_staging(root, &staging, current.as_ref(), &lease)?;
     let mut report = UpgradeReport::new(UpgradeStatus::RolledBack);
     report.batch_id = Some(batch_id);
     if let Some(current) = current {
@@ -552,7 +552,10 @@ fn rollback_staging(
     root: &Path,
     staging: &Staging,
     current: Option<&UpgradeState>,
+    lease: &MaintenanceLease,
 ) -> Result<(), String> {
+    // 删除已移动的作品库同样是破坏性步骤：租约被别人接管时必须先停手。
+    lease.checkpoint()?;
     if let Some(current) = current {
         for artwork_id in moved_artwork_candidates(current) {
             remove_moved_artwork_database(root, artwork_id)?;
@@ -584,7 +587,16 @@ fn moved_artwork_candidates(current: &UpgradeState) -> &[String] {
 /// 因为没有暂存返回 `NothingToRollBack`，那些库会永远留在旧仓库的 `artworks/<id>/`
 /// 下。删除失败不阻止丢弃（暂存已经不可信），但残留必须写进调用方的错误里，不能让
 /// 失败文案继续说「旧仓库未变」而把文件留在那里。
-fn discard_staging(root: &Path, staging: &Staging, current: &UpgradeState) -> Result<(), String> {
+///
+/// 删已移动的作品库同样是破坏性步骤：租约已被别人接管时先停手，把暂存留给新持约人
+/// 处理，不出现两个执行器同时清同一批文件。
+fn discard_staging(
+    root: &Path,
+    staging: &Staging,
+    current: &UpgradeState,
+    lease: &MaintenanceLease,
+) -> Result<(), String> {
+    lease.checkpoint()?;
     let mut problems = Vec::new();
     for artwork_id in moved_artwork_candidates(current) {
         if let Err(error) = remove_moved_artwork_database(root, artwork_id) {
@@ -696,6 +708,7 @@ fn commit(
     mut current: UpgradeState,
     request: &UpgradeRequest,
     progress: &dyn Fn(&str, u64, u64),
+    lease: &MaintenanceLease,
 ) -> Result<UpgradeReport, String> {
     if current.authorization.is_none() {
         return Err("升级暂存没有提交授权；请回退后重新升级".into());
@@ -704,7 +717,7 @@ fn commit(
     progress("核对源仓库", 0, 1);
     let source_root = DatabaseFingerprint::capture(&storage::database_path(root))?;
     if source_root != current.source_root {
-        let residue = discard_staging(root, &staging, &current)
+        let residue = discard_staging(root, &staging, &current, lease)
             .err()
             .map(|error| format!("；{error}"))
             .unwrap_or_default();
@@ -718,7 +731,7 @@ fn commit(
     let payload = PayloadFingerprint::capture(root)?;
     let changed = current.payload.changed_artworks(&payload);
     if !changed.is_empty() {
-        let residue = discard_staging(root, &staging, &current)
+        let residue = discard_staging(root, &staging, &current, lease)
             .err()
             .map(|error| format!("；{error}"))
             .unwrap_or_default();
@@ -746,6 +759,9 @@ fn commit(
 
     progress("移动作品库", 0, current.migrated.len() as u64);
     for (index, artwork_id) in current.migrated.clone().into_iter().enumerate() {
+        // 每一步移动前确认租约仍属于本次升级：墙钟前跳让别人误判过期并接管时，
+        // 这里会立刻停手，不会出现两个执行器同时改写仓库。
+        lease.checkpoint()?;
         let recorded = current.moved.iter().any(|moved| moved == &artwork_id);
         let destination = storage::artwork_database_path(root, &artwork_id)?;
         // 已记录但目标文件不在（例如被外部删除）时重新移动；已记录且文件在则跳过。
@@ -767,6 +783,8 @@ fn commit(
 
     // 唯一提交点：先移作品库、后换根库。反过来会出现「新根库 + 缺作品库」。
     progress("替换根库", 0, 1);
+    // 换根库是最后一道不可逆门槛：租约已不属于本次升级时绝不替换。
+    lease.checkpoint()?;
     fault::hit(fault::BEFORE_REPLACE)?;
     let target = storage::database_path(root);
     let replacement = staging.database_path();

@@ -55,7 +55,7 @@ zeroize = "1.8"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.14"
 
-# 仅测试使用：仓库临时目录清扫的单测需要把会话目录的修改时间拨回宽限期之前。
+# 仅测试使用：仓库临时目录清扫与「升级中保存设置被拒」的单测需要把文件时间拨回宽限期之前。
 [dev-dependencies]
 filetime = "0.2"
 

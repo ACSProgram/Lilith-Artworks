@@ -97,8 +97,9 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
         // 跨进程 owner lock。
         let candidates_owner = match acquire_owner(&app_state, "backup:candidates", None) {
             Ok(OwnerAttempt::Owned(owner)) => owner,
-            // 本进程有前台/交互写者：让位，不写分支失败、不推进退避。
-            Ok(OwnerAttempt::Skipped(root)) => {
+            // 本进程有前台/交互写者：让位，不写分支失败、不推进退避。`Unavailable`
+            // 只在传了作品 ID 时才会出现，这里按同样的让位处理。
+            Ok(OwnerAttempt::Skipped(root) | OwnerAttempt::Unavailable(root)) => {
                 log::debug!("scheduler yields the candidate scan to an in-process writer");
                 if !wait_for_write_gate(&state, &root, None) {
                     break;
@@ -160,7 +161,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
         let (due, next_due, due_count) = select_due_branch(branches, now, &state);
         let selection = if idle_integrity_enabled {
             // 锁外只判断「有没有待查节点」与仓库静默时长；具体校验哪些节点由
-            // `run_verify_batch_locked` 在锁内重新读取。
+            // `run_verify_batch` 在锁内按作品重新读取。
             let candidates = app_state.with_repository_read(|root| {
                 Ok((
                     !history::list_pending_verify_nodes(root, 1)?.is_empty(),
@@ -195,7 +196,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
             // 有到期备份却仍插队（aging）时，本批不再把「备份已到期」当作中途让位
             // 条件——否则 aging 永远走不完第一批；新到达的前台与手动提交仍然让位。
             let had_due_backup = due.is_some();
-            let outcome = run_verify_batch(&app_state, &state, &events, had_due_backup);
+            let outcome = run_verify_batch(&app_state, &state, had_due_backup);
             // 一次尝试无论完成、失败还是被抢占，都消耗该空闲窗口的名额。
             idle_window.mark_batch_attempted(window_generation);
             match outcome {
@@ -213,12 +214,6 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     );
                 }
                 Err(VerifyBatchError::ShuttingDown) => break,
-                Err(VerifyBatchError::InProcessWriter(root)) => {
-                    log::debug!("idle integrity check yielded to an in-process writer");
-                    if !wait_for_write_gate(&state, &root, None) {
-                        break;
-                    }
-                }
                 Err(VerifyBatchError::CrossProcessBusy(error)) => {
                     // 跨进程占用等不到本进程信号，直接短退避，不空转抢锁。
                     log::debug!("idle integrity check yielded to another process: {error}");
@@ -259,6 +254,18 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     }
                     continue;
                 }
+                // 作品根不可达（外置盘没挂、库文件缺失、权限不足）：本轮跳过，
+                // 不写分支失败、不推进失败退避，等盘插回来按正常周期恢复。
+                // 这里也不发完成事件——没有任何备份真正发生。
+                Ok(OwnerAttempt::Unavailable(_root)) => {
+                    log::debug!(
+                        "automatic backup skipped branch {branch_id}: artwork root is unavailable"
+                    );
+                    if !state.wait_scheduler(ERROR_RETRY) {
+                        break;
+                    }
+                    continue;
+                }
                 Err(error) => {
                     log::warn!(
                         "automatic backup could not take the repository owner lock for branch {branch_id}: {error}"
@@ -269,14 +276,12 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     continue;
                 }
             };
-            let result = state.run_long_task_typed(
+            let result = state.run_background_task_typed(
                 Some(&branch_id),
                 artwork_id.as_deref(),
                 BackupTaskKind::AutomaticBackup,
                 TaskKind::AutomaticBackup,
-                None,
-                None,
-                || {
+                |cancel| {
                     let _maintenance = artwork_id
                         .is_none()
                         .then(|| SchedulerMaintenanceEventGuard::new(&events, &app_state));
@@ -288,6 +293,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                             due_count,
                             app_state.last_user_activity_ms(),
                             app_state.chunk_write_options(),
+                            &cancel,
                         )
                     };
                     let result = match artwork_id.as_deref() {
@@ -482,6 +488,7 @@ fn run_scheduled_backup(
     due_branches: usize,
     last_user_activity_ms: Option<i64>,
     options: ChunkWriteOptions,
+    task_cancel: &CancelToken,
 ) -> Result<BackupCommitResult, AutomaticBackupError> {
     let now = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
     let branch = history::load_scheduled(root, branch_id)
@@ -563,17 +570,16 @@ fn run_scheduled_backup(
         }
         check_mode = CheckMode::Fallback;
     }
-    let cancel = CancelToken::with_source({
-        let state = state.clone();
-        move || state.cancelled()
-    });
+    // 自动备份只观察自己的任务令牌：前台命令到达时由 `cancel_background` 翻它，
+    // 任务自己的 `request_cancel` 也直接落在它上面；不再读「全仓是否有任务被取消」
+    // （那会把另一个作品的取消当成自己的）。
     match worker::run_backup(
         root,
         &branch.artwork_id,
         branch_id,
         "",
         "automatic",
-        &cancel,
+        task_cancel,
         options,
     ) {
         Ok(result) => {
@@ -680,10 +686,16 @@ fn record_check_result(
 /// `Skipped` 表示**本进程**已有前台/交互写者占住闸门，或跨作品屏障正被相反的作用域
 /// 占用：后台任务永不排队，本轮直接让位，既不算失败也不推进分支退避。真实跨进程
 /// 冲突仍走 `Err`。
+///
+/// `Unavailable` 表示这个作品的根目录或作品库现在不可达（外置盘没挂、权限不足、
+/// 库文件缺失）。它不是这条分支的失败：本轮跳过、不写分支退避，等下一个周期再试，
+/// 盘插回来就按正常周期恢复。
 enum OwnerAttempt {
     Owned(OwnerGuard),
     /// 本进程有前台/交互写者占位，或屏障不可用。携带仓库根目录，供等待写门释放使用。
     Skipped(PathBuf),
+    /// 作品根不可达。携带仓库根目录，仅用于日志与测试断言。
+    Unavailable(PathBuf),
 }
 
 /// 调度器持有的写入门票，按固定锁序保存三层。
@@ -744,13 +756,21 @@ fn acquire_owner(
     ) {
         Ok(lock) => {
             let artwork_lock = match artwork_id {
-                Some(artwork_id) => repository_lock::ArtworkLock::for_artwork(
+                Some(artwork_id) => match repository_lock::ArtworkLock::for_artwork(
                     &root,
                     artwork_id,
                     app_state.process_role(),
                     operation,
-                )
-                .map_err(|error| error.user_message())?,
+                ) {
+                    Ok(lock) => lock,
+                    // 作品根不可达：这一轮不动它。owner lock 随局部变量释放，
+                    // 不写分支失败，也不把盘没挂当成「自动备份失败」。
+                    Err(OwnerLockError::ArtworkOffline(_)) => {
+                        return Ok(OwnerAttempt::Unavailable(root));
+                    }
+                    // 同一个作品根被另一个仓库持有：这是需要用户知道的冲突，照旧上抛。
+                    Err(error) => return Err(error.user_message()),
+                },
                 None => None,
             };
             Ok(OwnerAttempt::Owned(OwnerGuard {
@@ -763,7 +783,7 @@ fn acquire_owner(
         Err(OwnerLockError::ArtworkBusy(_)) => {
             Err(repository_lock::ARTWORK_BUSY_MESSAGE.to_owned())
         }
-        Err(OwnerLockError::ArtworkOffline(_)) => Ok(OwnerAttempt::Skipped(root)),
+        Err(OwnerLockError::ArtworkOffline(_)) => Ok(OwnerAttempt::Unavailable(root)),
         Err(error) => Err(error.user_message()),
     }
 }
@@ -780,6 +800,26 @@ mod tests {
         app::settings::AppSettings,
         repository_lock::{acquire_write_gate, WaitPolicy, WritePriority},
     };
+
+    /// 测试入口：不关心任务令牌的单次自动备份。
+    fn run_scheduled_backup(
+        root: &Path,
+        state: &BackupState,
+        branch_id: &str,
+        due_branches: usize,
+        last_user_activity_ms: Option<i64>,
+        options: ChunkWriteOptions,
+    ) -> Result<BackupCommitResult, AutomaticBackupError> {
+        super::run_scheduled_backup(
+            root,
+            state,
+            branch_id,
+            due_branches,
+            last_user_activity_ms,
+            options,
+            &CancelToken::standalone(),
+        )
+    }
 
     /// 构造一个指向 fixture 仓库的 AppState，供调度器取锁用例使用。
     fn app_state_for(root: &Path, directory: &Path) -> AppState {
@@ -1778,18 +1818,23 @@ mod tests {
         let state = BackupState::default();
         let operation_state = state.clone();
 
-        let result = state.run_exclusive_typed(
+        // 取消走后台让位通道（`cancel_background`：前台命令到达时调度器做的事），
+        // 而不是全仓取消：自动备份只观察自己的任务令牌。
+        let result = state.run_background_task_typed(
             Some(&artwork.branch_id),
+            Some(&artwork.artwork_id),
             BackupTaskKind::AutomaticBackup,
-            || {
-                assert!(operation_state.request_cancel(None).unwrap());
-                run_scheduled_backup(
+            TaskKind::AutomaticBackup,
+            |cancel| {
+                assert!(operation_state.cancel_background().unwrap());
+                super::run_scheduled_backup(
                     &root,
                     &operation_state,
                     &artwork.branch_id,
                     1,
                     None,
                     ChunkWriteOptions::V1,
+                    &cancel,
                 )
             },
         );
@@ -2113,9 +2158,7 @@ mod tests {
         had_due_backup: bool,
     ) -> Result<(), VerifyBatchError> {
         let app_state = app_state_for_idle_verify(root, directory);
-        let events: SharedEventSink =
-            std::sync::Arc::new(crate::app::command_runtime::NoopEventSink);
-        run_verify_batch(&app_state, state, &events, had_due_backup)
+        run_verify_batch(&app_state, state, had_due_backup)
     }
 
     #[test]
@@ -2229,9 +2272,7 @@ mod tests {
         // 窗口空闲但设置关闭时同样不运行。
         let app_state = app_state_for(&root, directory.path());
         state.set_window_idle(true);
-        let events: SharedEventSink =
-            std::sync::Arc::new(crate::app::command_runtime::NoopEventSink);
-        run_verify_batch(&app_state, &state, &events, false).unwrap();
+        run_verify_batch(&app_state, &state, false).unwrap();
         assert_eq!(pending_verify_count(&root), 2);
     }
 
@@ -2628,5 +2669,78 @@ mod tests {
                 matches!(other, Ok(OwnerAttempt::Owned(_)))
             ),
         }
+    }
+
+    /// 空闲校验按作品取共享屏障：它在一个作品上运行时，另一个作品的写者不必等
+    /// 这一批校验结束（旧的全仓独占屏障会让对方一直排到批次跑完）。
+    #[test]
+    fn an_idle_verify_on_one_artwork_does_not_block_another_artworks_writer() {
+        let (directory, root, source, artwork_a, _branch_a) = fixture();
+        let artwork_b =
+            crate::library::create_artwork(&root, None, "Another artwork", "Main", &source, true)
+                .unwrap();
+        let app_state = app_state_for_idle_verify(&root, directory.path());
+
+        // 对应「批次正在作品 A 上跑」：作品级 owner lock + 共享屏障都由这一份守卫持有。
+        let verify_guard = match acquire_owner(&app_state, "backup:idleVerify", Some(&artwork_a)) {
+            Ok(OwnerAttempt::Owned(owner)) => owner,
+            other => panic!(
+                "校验开始前应能取到作品 A 的锁（is_owned={}）",
+                matches!(other, Ok(OwnerAttempt::Owned(_)))
+            ),
+        };
+        match acquire_owner(&app_state, "pinBoard:save", Some(&artwork_b.artwork_id)) {
+            Ok(OwnerAttempt::Owned(owner)) => drop(owner),
+            other => panic!(
+                "作品 B 的写不得等待作品 A 的空闲校验（is_owned={}）",
+                matches!(other, Ok(OwnerAttempt::Owned(_)))
+            ),
+        }
+        drop(verify_guard);
+    }
+
+    /// 外置作品离线（盘没挂、作品库不在）时调度器本轮跳过：归为 `Unavailable`，
+    /// 不取锁、不开库，因此也不会写任何分支失败退避。
+    #[test]
+    fn an_offline_artwork_is_skipped_without_recording_a_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        crate::library::initialize_v7(&root).unwrap();
+        let artwork = crate::library::create_artwork(
+            &root,
+            None,
+            "External artwork",
+            "Main",
+            Path::new(""),
+            false,
+        )
+        .unwrap();
+        // 作品根指向一个还没有作品库的目录：外置盘未挂载的典型形状。
+        let unmounted = directory.path().join("unmounted-artwork");
+        fs::create_dir_all(&unmounted).unwrap();
+        crate::storage::open_repository(&root)
+            .unwrap()
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                rusqlite::params![unmounted.to_string_lossy().into_owned(), artwork.artwork_id],
+            )
+            .unwrap();
+        crate::storage::invalidate_artwork_roots(&root);
+
+        let app_state = app_state_for(&root, directory.path());
+        match acquire_owner(&app_state, "backup:automatic", Some(&artwork.artwork_id)) {
+            Ok(OwnerAttempt::Unavailable(reported)) => assert_eq!(reported, root),
+            other => panic!(
+                "离线作品必须归为 Unavailable（is_owned={}, is_skipped={}）",
+                matches!(other, Ok(OwnerAttempt::Owned(_))),
+                matches!(other, Ok(OwnerAttempt::Skipped(_)))
+            ),
+        }
+        // 离线不取锁、不开库：作品根目录里不得留下运行时文件或分支库。
+        assert_eq!(
+            fs::read_dir(&unmounted).unwrap().count(),
+            0,
+            "离线作品根不得被写入任何文件"
+        );
     }
 }

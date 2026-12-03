@@ -36,7 +36,8 @@ pub(crate) use schedule_repository::{
 };
 pub(crate) use verification_repository::{
     artwork_verification_inventory, branch_verification_inventory, clear_branch_verify_errors,
-    count_pending_verify_nodes, list_pending_verify_nodes, VerificationWriter,
+    count_pending_verify_nodes, list_pending_verify_nodes, list_pending_verify_nodes_for_artwork,
+    pending_verify_artworks, VerificationWriter,
 };
 // 单节点校验写入只由测试直接使用；生产路径走 `VerificationWriter`。
 #[cfg(test)]

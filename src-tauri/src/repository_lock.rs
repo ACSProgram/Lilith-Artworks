@@ -58,10 +58,16 @@ pub(crate) const MAINTENANCE_BUSY_MESSAGE: &str = "仓库正在进行升级，�
 /// 维护租约心跳过期时的提示：上一次升级可能已中断，需要用户确认后接管。
 pub(crate) const MAINTENANCE_STALE_MESSAGE: &str =
     "检测到已中断的升级（维护租约已过期）；确认没有其它程序在升级后可接管";
+/// 维护租约在本次升级期间被别人接管时的中止文案：本进程必须立即停手。
+pub(crate) const MAINTENANCE_TAKEN_OVER_MESSAGE: &str =
+    "本次升级的维护租约已被另一个进程接管，已中止以避免同时改写仓库";
 /// 心跳间隔。仅用于诊断元数据；锁的存活不依赖它。
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// 维护租约心跳间隔：升级执行器持有期间按这个频率刷新。
 const MAINTENANCE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+/// 单调时钟与名义心跳间隔的偏差超过这个倍数时记一条警告：进程被挂起或调度饥饿
+/// 会让墙钟心跳的真实间隔远大于名义值，而这正是「租约看起来过期」的前兆。
+const MAINTENANCE_HEARTBEAT_DELAY_FACTOR: u32 = 4;
 /// 超过这个时长没有心跳即视为上一次升级已中断。
 pub(crate) const MAINTENANCE_STALE_AFTER_MS: i64 = 30_000;
 /// 进程内排队的最短轮询间隔：等待者每隔这么久复查一次取消位与截止时间，不必完全
@@ -70,11 +76,21 @@ const GATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 static PROCESS_STARTED_MS: OnceLock<i64> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    /// 只在测试构建生效的墙钟偏移（毫秒），用来模拟系统时钟前跳或进程长时间挂起。
+    /// 线程局部而不是全局静态：测试并行跑时不互相污染。
+    static TEST_WALL_CLOCK_OFFSET_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
 fn now_ms() -> i64 {
-    SystemTime::now()
+    let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+        .unwrap_or(0);
+    #[cfg(test)]
+    let wall = wall.saturating_add(TEST_WALL_CLOCK_OFFSET_MS.with(std::cell::Cell::get));
+    wall
 }
 
 /// 在进程启动的最早时机记录墙钟时间，供 owner 元数据使用。未调用时回退为首次
@@ -1360,6 +1376,18 @@ pub(crate) struct MaintenanceLease {
     batch_id: String,
     heartbeat_stop: Option<mpsc::Sender<()>>,
     heartbeat_thread: Option<thread::JoinHandle<()>>,
+    signal: Arc<MaintenanceSignal>,
+}
+
+/// 维护租约在本进程内的存活信号，由心跳线程与 `checkpoint` 读写。
+///
+/// 租约的**存活判定**始终在锁库里（其它进程只能看到墙钟心跳）；这里的信号只回答
+/// 「我还是不是那个持约人」：心跳刷新发现记录已不属于本批次，就置位，升级执行器
+/// 在下一个破坏性步骤检查点立刻停手——即使墙钟前跳让别人误判过期并接管，也不会
+/// 变成两个进程同时改写仓库。
+#[derive(Debug, Default)]
+struct MaintenanceSignal {
+    taken_over: AtomicBool,
 }
 
 impl MaintenanceLease {
@@ -1472,15 +1500,33 @@ impl MaintenanceLease {
 
         let heartbeat_root = root.to_path_buf();
         let heartbeat_batch = batch_id.to_owned();
+        let signal = Arc::new(MaintenanceSignal {
+            taken_over: AtomicBool::new(false),
+        });
+        let heartbeat_signal = signal.clone();
         let (stop_tx, stop_rx) = mpsc::channel();
-        let heartbeat_thread = thread::spawn(move || loop {
-            match stop_rx.recv_timeout(MAINTENANCE_HEARTBEAT_INTERVAL) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Err(error) =
-                        refresh_maintenance_heartbeat(&heartbeat_root, &heartbeat_batch)
-                    {
-                        log::warn!("[maintenance] failed to refresh heartbeat: {error}");
+        let heartbeat_thread = thread::spawn(move || {
+            // 间隔用单调时钟量：墙钟前跳或系统休眠不会让「真实经过了多久」失真。
+            let mut last_tick = Instant::now();
+            loop {
+                match stop_rx.recv_timeout(MAINTENANCE_HEARTBEAT_INTERVAL) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let elapsed = last_tick.elapsed();
+                        last_tick = Instant::now();
+                        if elapsed
+                            > MAINTENANCE_HEARTBEAT_INTERVAL
+                                .saturating_mul(MAINTENANCE_HEARTBEAT_DELAY_FACTOR)
+                        {
+                            log::warn!(
+                                "[maintenance] heartbeat tick delayed by {elapsed:?} (process suspended or starved); another process may judge the lease stale"
+                            );
+                        }
+                        if !refresh_lease(&heartbeat_root, &heartbeat_batch, &heartbeat_signal) {
+                            // 记录已不属于本批次：别人接管了这次升级，停止刷新并
+                            // 让 `checkpoint` 把执行器拦在下一个破坏性步骤之前。
+                            break;
+                        }
                     }
                 }
             }
@@ -1491,7 +1537,44 @@ impl MaintenanceLease {
             batch_id: batch_id.to_owned(),
             heartbeat_stop: Some(stop_tx),
             heartbeat_thread: Some(heartbeat_thread),
+            signal,
         })
+    }
+
+    /// 破坏性步骤前的检查点：确认本次升级仍然持有维护租约。
+    ///
+    /// 只有两种情况会让它失败：心跳线程已经发现记录不属于本批次（别的进程接管，
+    /// 或用户清掉了过期租约），以及此刻直接读到记录被替换或消失。心跳过期本身
+    /// **不**是失败条件——记录仍写着本批次，就说明还没有人接管，本进程可以继续。
+    pub(crate) fn checkpoint(&self) -> Result<(), String> {
+        if self.taken_over() {
+            return Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned());
+        }
+        match read_maintenance(&self.root)? {
+            Some(record) if record.batch_id == self.batch_id => Ok(()),
+            Some(record) => {
+                self.signal.taken_over.store(true, Ordering::SeqCst);
+                log::warn!(
+                    "[maintenance] lease was replaced while holding it: ours={}, current={}",
+                    self.batch_id,
+                    record.batch_id
+                );
+                Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned())
+            }
+            None => {
+                self.signal.taken_over.store(true, Ordering::SeqCst);
+                log::warn!(
+                    "[maintenance] lease record disappeared while holding it: batch_id={}",
+                    self.batch_id
+                );
+                Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned())
+            }
+        }
+    }
+
+    /// 心跳线程是否已经判定租约被接管。只读内存标志，不碰锁库。
+    pub(crate) fn taken_over(&self) -> bool {
+        self.signal.taken_over.load(Ordering::SeqCst)
     }
 }
 
@@ -1519,18 +1602,46 @@ impl Drop for MaintenanceLease {
     }
 }
 
-fn refresh_maintenance_heartbeat(root: &Path, batch_id: &str) -> Result<(), String> {
-    let connection = open_lock_database(root)?;
-    let updated = connection
-        .execute(
-            "UPDATE maintenance SET heartbeat_ms = ?1 WHERE id = 1 AND batch_id = ?2",
-            rusqlite::params![now_ms(), batch_id],
-        )
-        .map_err(|error| format!("无法刷新维护租约心跳：{error}"))?;
-    if updated == 0 {
-        return Err("维护租约记录已不存在".to_owned());
+/// 刷新一次维护租约心跳。返回 `false` 表示记录已不属于本批次（被接管或被清除），
+/// 之后的刷新与破坏性步骤都必须停止。
+///
+/// 刷新用 `batch_id` 做条件更新：SQLite 的单条 `UPDATE` 是原子的，因此「记录还在
+/// 属于我」与「心跳时间被写进记录」不会分开成立。
+fn refresh_lease(root: &Path, batch_id: &str, signal: &MaintenanceSignal) -> bool {
+    let refreshed_at = now_ms();
+    let outcome = (|| -> Result<bool, String> {
+        let connection = open_lock_database(root)?;
+        let updated = connection
+            .execute(
+                "UPDATE maintenance SET heartbeat_ms = ?1 WHERE id = 1 AND batch_id = ?2",
+                rusqlite::params![refreshed_at, batch_id],
+            )
+            .map_err(|error| format!("无法刷新维护租约心跳：{error}"))?;
+        Ok(updated > 0)
+    })();
+    match outcome {
+        Ok(true) => true,
+        Ok(false) => {
+            signal.taken_over.store(true, Ordering::SeqCst);
+            match read_maintenance(root).ok().flatten() {
+                Some(record) => log::warn!(
+                    "[maintenance] our lease was taken over: ours={}, current={}",
+                    batch_id,
+                    record.describe()
+                ),
+                None => {
+                    log::warn!("[maintenance] our lease record disappeared: batch_id={batch_id}")
+                }
+            }
+            false
+        }
+        Err(error) => {
+            // 写不进锁库（文件被占用、磁盘故障）只是这一拍心跳失败；租约仍可能
+            // 属于本进程，不能据此中止升级，继续下一拍。
+            log::warn!("[maintenance] failed to refresh heartbeat: {error}");
+            true
+        }
     }
-    Ok(())
 }
 
 fn clear_maintenance(root: &Path, batch_id: &str) -> Result<(), String> {
@@ -2382,6 +2493,54 @@ mod tests {
         assert!(ensure_no_maintenance(root).is_err());
         drop(lease);
         assert!(maintenance_status(root).unwrap().is_none());
+    }
+
+    /// 墙钟前跳让另一个进程把心跳判成过期并接管：原持约人必须在下一个检查点
+    /// 立刻退出，不能继续移动作品库或替换根库。
+    #[test]
+    fn a_lease_taken_over_after_a_wall_clock_jump_stops_the_holder_at_the_next_checkpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let lease = MaintenanceLease::acquire(root, "upgrade", "mine", false).unwrap();
+        lease.checkpoint().expect("刚取得的租约必须通过检查点");
+
+        // 时钟前跳 40 秒（超过 30 秒过期阈值）：别的进程看到的是一份过期租约。
+        TEST_WALL_CLOCK_OFFSET_MS.with(|offset| offset.set(40_000));
+        let intruder = MaintenanceLease::acquire(root, "upgrade", "other", true).unwrap();
+        assert_eq!(
+            maintenance_status(root).unwrap().unwrap().record.batch_id,
+            "other"
+        );
+
+        let error = lease.checkpoint().expect_err("租约被接管后不得继续");
+        assert_eq!(error, MAINTENANCE_TAKEN_OVER_MESSAGE);
+        assert!(lease.taken_over(), "检查点必须把信号置位，后续步骤一律停手");
+
+        drop(intruder);
+        drop(lease);
+        TEST_WALL_CLOCK_OFFSET_MS.with(|offset| offset.set(0));
+        assert!(maintenance_status(root).unwrap().is_none());
+    }
+
+    /// 心跳刷新用 `batch_id` 做条件更新：记录被换掉时刷新失败并置位被接管。
+    #[test]
+    fn a_heartbeat_refresh_detects_that_another_batch_took_the_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let lease = MaintenanceLease::acquire(root, "upgrade", "mine", false).unwrap();
+
+        write_stale_maintenance(root, "other");
+        assert!(
+            !refresh_lease(root, "mine", &lease.signal),
+            "记录不再属于本批次时刷新必须失败"
+        );
+        assert!(lease.taken_over());
+        assert_eq!(
+            lease
+                .checkpoint()
+                .expect_err("刷新失败后检查点必须拒绝继续"),
+            MAINTENANCE_TAKEN_OVER_MESSAGE
+        );
     }
 
     #[test]

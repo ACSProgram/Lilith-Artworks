@@ -82,6 +82,9 @@ struct Inner {
     /// 当前活跃的任务。每个任务拥有独立 OperationId 与取消令牌；
     /// `cancel_background` 只取消其中的后台任务，不会误伤前台操作。
     active_tasks: Mutex<Vec<ActiveTask>>,
+    /// 已开始执行、可能还挂在长任务配额队列里的命令。长任务的配额等待发生在任务
+    /// 登记之前，定向取消必须先落在这些 ID 上，登记时再兑现。
+    operations: Mutex<OperationRegistry>,
     /// 有界长任务池：并发上限由并发档位决定，每个作品同一时刻最多一个活动长任务。
     long_pool: Mutex<LongPoolState>,
     long_wake: Condvar,
@@ -107,6 +110,9 @@ struct Inner {
     /// `max(设置的间隔, 2 × 上次耗时)`，避免一次检查比间隔还长时连续满负荷。
     /// 只存在内存里：重启后第一轮按名义间隔跑。
     check_elapsed: Mutex<HashMap<String, Duration>>,
+    /// 空闲校验按作品轮转的游标：上一批最后处理过的作品 ID。只存在内存里，
+    /// 重启后从排序最靠前的作品开始，不影响正确性。
+    idle_verify_cursor: Mutex<Option<String>>,
     scheduler_signal: Mutex<SchedulerSignal>,
     scheduler_wake: Condvar,
     scheduler_handle: Mutex<Option<JoinHandle<()>>>,
@@ -150,6 +156,38 @@ struct LongPoolState {
     active_scopes: HashSet<String>,
     waiters: BinaryHeap<PoolWaiter>,
     next_ticket: u64,
+}
+
+/// 已开始执行的命令与它们在任务登记之前收到的定向取消。
+///
+/// 长命令的锁序是「配额 → 作品/仓库锁 → 登记任务」，而按 ID 的取消只能翻已登记
+/// 任务的令牌。队列里的取消请求先记在这里：配额等待读它（排队期间即可退出），
+/// 任务登记时再落到该任务自己的令牌上，避免前后两个窗口都丢掉取消。
+#[derive(Default)]
+struct OperationRegistry {
+    /// 已经开始、尚未结束的命令 ID。
+    opening: HashSet<String>,
+    /// 在任务登记之前到达的定向取消。
+    pending_cancels: HashSet<String>,
+}
+
+/// 命令在场的 RAII 登记：命令开始即登记，离开作用域时撤销——正常结束、提前返回
+/// 与 panic 都覆盖，不会把 ID 留在 `opening` 里。
+///
+/// 长命令可能先排在长任务配额队列里，这段等待期还没有任务可翻令牌，定向取消靠
+/// 这条登记找到落点；未兑现的排队期取消随登记一起清掉，不留给可能复用的 ID。
+pub(crate) struct OperationPresence {
+    state: BackupState,
+    operation_id: String,
+}
+
+impl Drop for OperationPresence {
+    fn drop(&mut self) {
+        if let Ok(mut operations) = self.state.inner.operations.lock() {
+            operations.opening.remove(&self.operation_id);
+            operations.pending_cancels.remove(&self.operation_id);
+        }
+    }
 }
 
 const GLOBAL_LONG_SCOPE: &str = "__global__";
@@ -231,6 +269,34 @@ impl BackupState {
             .lock()
             .map(|pending| pending.contains(branch_id))
             .unwrap_or(false)
+    }
+
+    /// 登记一条刚开始执行的命令。它让定向取消在任务登记之前也有落点：长命令可能
+    /// 还在长任务配额队列里，此时 `operation_cancelled` 只能靠这里的记录作答。
+    /// 返回的守卫在命令结束时撤销登记。
+    pub(crate) fn begin_operation(&self, operation_id: &str) -> OperationPresence {
+        if let Ok(mut operations) = self.inner.operations.lock() {
+            operations.opening.insert(operation_id.to_owned());
+        }
+        OperationPresence {
+            state: self.clone(),
+            operation_id: operation_id.to_owned(),
+        }
+    }
+
+    /// 空闲校验按作品轮转的游标：上一批最后处理过的作品。
+    pub(crate) fn idle_verify_cursor(&self) -> Option<String> {
+        self.inner
+            .idle_verify_cursor
+            .lock()
+            .ok()
+            .and_then(|cursor| cursor.clone())
+    }
+
+    pub(crate) fn set_idle_verify_cursor(&self, artwork_id: Option<&str>) {
+        if let Ok(mut cursor) = self.inner.idle_verify_cursor.lock() {
+            *cursor = artwork_id.map(str::to_owned);
+        }
     }
 
     /// 是否存在任意分支待处理的手动提交。空闲校验据此整体让位：用户正在主动
@@ -363,9 +429,11 @@ impl BackupState {
             branch_id,
             None,
             None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // 任务身份、作用域与令牌按登记单元分组。
     fn register_task(
         &self,
         kind: BackupTaskKind,
@@ -374,11 +442,25 @@ impl BackupState {
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         operation_id: Option<&str>,
+        task_cancel: Option<CancelToken>,
     ) -> BackgroundTaskGuard {
         let operation_id = operation_id
             .map(str::to_owned)
             .unwrap_or_else(|| OperationId::new().as_str().to_owned());
-        let cancel = CancelToken::standalone();
+        // 后台任务（自动备份、空闲校验）登记自己的令牌：它们的取消只来自
+        // `cancel_background` 与 `request_cancel(Some(id))`，不读全局「有没有任何
+        // 任务被取消」，因此取消一个前台操作不会连带中止另一个作品的后台任务。
+        let cancel = task_cancel.unwrap_or_else(CancelToken::standalone);
+        // 排队期间收到的定向取消在这里兑现：登记与取消之间不再有丢窗口。
+        let pending = self
+            .inner
+            .operations
+            .lock()
+            .map(|mut operations| operations.pending_cancels.remove(&operation_id))
+            .unwrap_or(false);
+        if pending {
+            cancel.cancel();
+        }
         if let Ok(mut active) = self.inner.active_tasks.lock() {
             active.push(ActiveTask {
                 operation_id: operation_id.clone(),
@@ -537,12 +619,17 @@ impl BackupState {
             Some(waiting),
             None,
             operation_id,
+            None,
             operation,
         )
     }
 
     /// 作品级长任务（恢复、精简、检查点、发布签名等）。`artwork_id` 为 `None`
     /// 时按全仓/跨作品长任务处理。`wait_cancel` 让排队中的长任务也能被用户取消。
+    ///
+    /// 生产调用方都带 operation id（[`Self::run_long_task_typed_with_operation_id`]）；
+    /// 这个入口留给测试与不需要 ID 的调用。
+    #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_long_task_typed<T, E>(
         &self,
@@ -562,6 +649,7 @@ impl BackupState {
             task_kind,
             waiting,
             wait_cancel,
+            None,
             operation,
         )
     }
@@ -576,6 +664,7 @@ impl BackupState {
         task_kind: TaskKind,
         waiting: Option<&mut ForegroundWait>,
         wait_cancel: Option<&CancelToken>,
+        task_cancel: Option<CancelToken>,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
         self.run_task_typed(
@@ -586,7 +675,33 @@ impl BackupState {
             waiting,
             wait_cancel,
             operation_id,
+            task_cancel,
             operation,
+        )
+    }
+
+    /// 后台任务入口（自动备份、空闲校验）：登记时使用调用方自己的令牌，闭包也拿到
+    /// 同一个令牌。后台任务因此只观察「自己是否被要求让位」，不读全仓的取消状态。
+    pub(crate) fn run_background_task_typed<T, E>(
+        &self,
+        branch_id: Option<&str>,
+        artwork_id: Option<&str>,
+        kind: BackupTaskKind,
+        task_kind: TaskKind,
+        operation: impl FnOnce(CancelToken) -> Result<T, E>,
+    ) -> Result<T, ExclusiveRunError<E>> {
+        let cancel = CancelToken::standalone();
+        let observed = cancel.clone();
+        self.run_task_typed(
+            branch_id,
+            artwork_id,
+            kind,
+            task_kind,
+            None,
+            None,
+            None,
+            Some(cancel),
+            move || operation(observed),
         )
     }
 
@@ -627,6 +742,7 @@ impl BackupState {
             None,
             None,
             operation_id,
+            None,
             operation,
         )
     }
@@ -649,6 +765,7 @@ impl BackupState {
             None,
             None,
             operation_id,
+            None,
             operation,
         )
     }
@@ -663,6 +780,7 @@ impl BackupState {
         foreground_wait: Option<&mut ForegroundWait>,
         wait_cancel: Option<&CancelToken>,
         operation_id: Option<&str>,
+        task_cancel: Option<CancelToken>,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, ExclusiveRunError<E>> {
         if self.inner.shutting_down.load(Ordering::SeqCst) {
@@ -745,7 +863,15 @@ impl BackupState {
         if let Some(waiting) = foreground_wait {
             waiting.release();
         }
-        let task = self.register_task(kind, task_kind, scope, branch_id, artwork_id, operation_id);
+        let task = self.register_task(
+            kind,
+            task_kind,
+            scope,
+            branch_id,
+            artwork_id,
+            operation_id,
+            task_cancel,
+        );
         let result = operation().map_err(ExclusiveRunError::Operation);
         task.complete();
         result
@@ -870,7 +996,37 @@ impl BackupState {
     }
 
     /// 定向取消：`Some(id)` 只取消该任务；`None` 取消全部（仅退出流程使用）。
+    ///
+    /// `Some(id)` 覆盖两个窗口：任务已登记则直接翻它的令牌；命令还挂在长任务配额
+    /// 队列里（尚未登记）则先记下这次取消，配额等待与登记时各兑现一次。两个窗口
+    /// 都不认识这个 ID 时返回 `false`（命令已经结束或 ID 不认识）。
     pub(crate) fn request_cancel(&self, operation_id: Option<&str>) -> Result<bool, String> {
+        let cancelled_active = self.cancel_active_tasks(operation_id)?;
+        let Some(id) = operation_id else {
+            return Ok(cancelled_active);
+        };
+        if cancelled_active {
+            return Ok(true);
+        }
+        {
+            let mut operations = self.inner.operations.lock().map_err(|_| "备份状态已损坏")?;
+            if !operations.opening.contains(id) {
+                return Ok(false);
+            }
+            operations.pending_cancels.insert(id.to_owned());
+        }
+        // 任务登记可能恰好落在上面两次检查之间：再翻一次已登记任务的令牌。命中
+        // 说明取消已经落到任务上，把待兑现记录收掉；没命中则由登记路径兑现。
+        if self.cancel_active_tasks(Some(id))? {
+            if let Ok(mut operations) = self.inner.operations.lock() {
+                operations.pending_cancels.remove(id);
+            }
+        }
+        Ok(true)
+    }
+
+    /// 翻掉匹配的已登记任务的令牌，返回是否命中。`None` 表示全部。
+    fn cancel_active_tasks(&self, operation_id: Option<&str>) -> Result<bool, String> {
         let active = self
             .inner
             .active_tasks
@@ -886,7 +1042,10 @@ impl BackupState {
         Ok(cancelled)
     }
 
-    /// 当前串行任务是否已被请求取消。
+    /// 全仓「是否有任务被取消」。只在测试里用：生产路径一律观察任务自己的令牌
+    /// （后台任务用 [`Self::run_background_task_typed`]，前台命令用
+    /// `operation_cancelled`），读这个值会把别的命令的取消当成自己的。
+    #[cfg(test)]
     pub(crate) fn cancelled(&self) -> bool {
         self.inner
             .active_tasks
@@ -895,8 +1054,11 @@ impl BackupState {
             .unwrap_or(false)
     }
 
+    /// 某条命令是否已被要求取消。任务登记之前也能作答：排队期间收到的定向取消
+    /// 记在 `pending_cancels` 里，长任务的配额等待读的就是这里。
     pub(crate) fn operation_cancelled(&self, operation_id: &str) -> bool {
-        self.inner
+        let active_cancelled = self
+            .inner
             .active_tasks
             .lock()
             .map(|active| {
@@ -904,6 +1066,14 @@ impl BackupState {
                     .iter()
                     .any(|task| task.operation_id == operation_id && task.cancel.is_cancelled())
             })
+            .unwrap_or(false);
+        if active_cancelled {
+            return true;
+        }
+        self.inner
+            .operations
+            .lock()
+            .map(|operations| operations.pending_cancels.contains(operation_id))
             .unwrap_or(false)
     }
 
@@ -1174,6 +1344,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let ordinary_status = state.status().unwrap();
         assert_eq!(ordinary_status.tasks.len(), 1);
@@ -1192,6 +1363,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             );
             assert!(state.status().unwrap().tasks[0].repository_maintenance);
             task.complete();
@@ -1204,6 +1376,7 @@ mod tests {
                 None,
                 BackupTaskKind::UserOperation,
                 TaskKind::RepositoryBackup,
+                None,
                 None,
                 None,
                 || {
@@ -1226,6 +1399,7 @@ mod tests {
             None,
             Some("a"),
             Some("operation-a"),
+            None,
         );
         let second = state.register_task(
             BackupTaskKind::UserOperation,
@@ -1234,6 +1408,7 @@ mod tests {
             None,
             Some("b"),
             Some("operation-b"),
+            None,
         );
         let first_token =
             crate::cancel::CancelToken::for_backup(state.clone(), "operation-a".to_owned());
@@ -1648,5 +1823,162 @@ mod tests {
         let idle = state.status().unwrap();
         assert!(idle.tasks.is_empty());
         assert!(!idle.busy);
+    }
+
+    /// 取消一个前台操作不得连带中止另一个作品的后台任务：后台任务只观察自己的
+    /// 令牌，不读全仓「有没有任务被取消」。
+    #[test]
+    fn a_cancelled_foreground_operation_does_not_cancel_a_background_task() {
+        let state = BackupState::default();
+        let (foreground_started_tx, foreground_started_rx) = mpsc::channel();
+        let (background_started_tx, background_started_rx) = mpsc::channel();
+        let (background_cancelled_tx, background_cancelled_rx) = mpsc::channel();
+
+        let foreground_state = state.clone();
+        let foreground = thread::spawn(move || {
+            foreground_state.run_foreground_typed_with_operation_id(
+                Some("foreground-operation"),
+                None,
+                || {
+                    let token = crate::cancel::CancelToken::for_backup(
+                        foreground_state.clone(),
+                        "foreground-operation".to_owned(),
+                    );
+                    foreground_started_tx.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !token.observed() && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    Ok::<_, String>(())
+                },
+            )
+        });
+
+        let background_state = state.clone();
+        let background_observer = background_state.clone();
+        let background = thread::spawn(move || {
+            background_state
+                .run_background_task_typed(
+                    Some("branch-a"),
+                    Some("artwork-a"),
+                    BackupTaskKind::AutomaticBackup,
+                    TaskKind::Generic,
+                    |cancel| {
+                        background_started_tx.send(()).unwrap();
+                        // 等前台那条命令确实被取消，再读自己的令牌。
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while !background_observer.operation_cancelled("foreground-operation")
+                            && Instant::now() < deadline
+                        {
+                            thread::yield_now();
+                        }
+                        background_cancelled_tx.send(cancel.is_cancelled()).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+
+        foreground_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        background_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert!(state.request_cancel(Some("foreground-operation")).unwrap());
+
+        assert!(
+            !background_cancelled_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            "取消前台任务不得把另一个作品的后台任务判成取消"
+        );
+        foreground.join().unwrap().unwrap();
+        background.join().unwrap();
+    }
+
+    /// 长任务还挂在配额队列里就收到定向取消：取消在配额放行前生效，不再等到
+    /// 取得配额才登记。
+    #[test]
+    fn a_queued_long_task_observes_its_targeted_cancel_before_the_permit_frees() {
+        let state = BackupState::default();
+        state.set_concurrency_level(ConcurrencyLevel::Low);
+        let (release_tx, release_rx) = mpsc::channel();
+        let (holder_started_tx, holder_started_rx) = mpsc::channel();
+
+        let holder_state = state.clone();
+        let holder = thread::spawn(move || {
+            holder_state
+                .run_long_task_typed_with_operation_id(
+                    Some("holder-operation"),
+                    None,
+                    Some("artwork-a"),
+                    BackupTaskKind::UserOperation,
+                    TaskKind::Restore,
+                    None,
+                    None,
+                    None,
+                    || {
+                        holder_started_tx.send(()).unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                        Ok::<_, String>(())
+                    },
+                )
+                .unwrap();
+        });
+        holder_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+
+        // 命令开始就算「在场」：排队期的定向取消靠这条登记找到落点。
+        let presence = state.begin_operation("queued-operation");
+        let queued_state = state.clone();
+        let queued = thread::spawn(move || {
+            let token = crate::cancel::CancelToken::for_backup(
+                queued_state.clone(),
+                "queued-operation".to_owned(),
+            );
+            queued_state.run_long_task_typed_with_operation_id(
+                Some("queued-operation"),
+                None,
+                Some("artwork-b"),
+                BackupTaskKind::UserOperation,
+                TaskKind::Restore,
+                None,
+                Some(&token),
+                None,
+                || Ok::<_, String>(()),
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.long_task_queue_length() == 0 && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(
+            state.long_task_queue_length(),
+            1,
+            "第二个长任务应当已在排队"
+        );
+
+        assert!(
+            state.request_cancel(Some("queued-operation")).unwrap(),
+            "排队中的命令 ID 必须认得，否则取消请求会被丢掉"
+        );
+        let queued_result = queued.join().unwrap();
+        assert!(
+            matches!(queued_result, Err(ExclusiveRunError::Cancelled)),
+            "排队期的定向取消必须在配额放行前生效，实际：{queued_result:?}"
+        );
+        assert_eq!(
+            state.long_task_queue_length(),
+            0,
+            "被取消的排队项必须从队列里移除"
+        );
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        drop(presence);
+        assert!(!state.operation_cancelled("queued-operation"));
     }
 }

@@ -214,8 +214,8 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 
 0.4 批 7 已在同一个 `OperationCoordinator` 上落地作品作用域、跨作品屏障与有界长任务池，
 没有另建任务系统：作品级写命令与长任务只锁当前作品，整仓备份/扫描/升级等跨作品操作取屏障
-独占；`TaskBudget` 与并发档位见 `src-tauri/src/app/scheduling.rs`。空闲完整性检查目前仍
-以全仓批次运行（屏障独占语义），按作品轮转留待后续收紧。
+独占；`TaskBudget` 与并发档位见 `src-tauri/src/app/scheduling.rs`。空闲完整性检查也按作品
+推进：每个作品单独取共享屏障、作品闸门与作品锁并按最旧待查节点轮转，别的作品写不必等这一批。
 
 ## 前端模块契约与事件消费
 

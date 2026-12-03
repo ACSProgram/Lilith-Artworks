@@ -52,10 +52,10 @@
 - **v7 双库 DDL**：`schema/v7.rs` 分组保存根库（`repository_meta`、`library_nodes`、`artworks`、`branch_index`、`certification_index`、根清理队列、`repository_backup_runs`）与作品库（`artwork_meta`、`branches`、`history_nodes`、`history_edges`、`final_artifacts`、认证配置与记录、素材板全部表、作品内清理队列、`pending_projection`）的建表 SQL。`TABLE_OWNERSHIP` 登记每张表的数据库与领域归属，建表测试断言实际表集合与清单逐项一致；`pending_file_cleanup` 在两库各有一份，按「数据库 + 表名」判定归属。作品库删除了原先指向根库 `artworks(id)` 的外键，身份改由 `artwork_meta` 校验；`pin_board_texts` 的 `bold` / `italic` / `underline` 三列属于 v7 初始形状。根库 `artworks.migration_failed_reason` 为拆库升级的失败标记（空表示已迁移）。根库 `artworks.storage_root` 是外置作品的绝对根（`NULL` 表示库内 `artworks/<id>/`）：批 10 起由导入写入、由所有作品级路径读取，v7 表结构不变，不需要 v8 迁移。`branch_index` 还保存调度候选需要的 `source_path_key`、`created_ms`、快速检查计数、上次耗时与工作文件大小，以及 `final_artifact_locked`；这些列只服务跨作品热路径，不复制完整分支状态。作品库的 `branches`、`final_artifacts` 与 `certification_records` 触发器在业务写事务内把待投影行写入 `pending_projection`（同一键只留最新一条）。根库清理队列的 `path_kind` 除 `repository_file` / `repository_directory` / `external_file` 外还放开了 `external_directory`（外置作品的作品根，库外绝对路径）：前两个按仓库根解析、`external_file` 是「用户导出物」语义，都表达不了库外目录。批 11 起它有了写入方（勾选“清理数据”）与执行入口（只删受管条目、空则移除目录），自动重放仍只处理两种仓库内取值；作品库队列仍只接受两种仓库内取值。DDL 在基础版本落地时冻结，功能版本不补列。拆库迁移由升级执行器调用；GUI 由开始界面显式升级并在提交后按 v7 打开仓库，新建仓库也直接建 v7。
 - **拆库迁移（由升级执行器调用）**：`schema/probe.rs` 是只读探测通道，用普通 `READ_WRITE`（不带 `CREATE`、不用 `immutable=1`）读取源版本与作品清单，允许 SQLite 生成 `-wal` / `-shm` 或做恢复整理，但不迁移、不改内容。`schema/source.rs` 把 v1–v5 旧库用 SQLite 在线备份 API 复制成工作副本，并在副本上跑冻结的 `v1 → v6` 链；v6 直接使用原根库。`schema/split.rs` 从 v6 源库在暂存目录构建 v7 根库与每作品库（`<staging>/lilith-artworks.sqlite3`、`<staging>/artworks/<id>.sqlite3`）：复制作品树、历史、认证、素材板、整仓备份记录与清理队列，直接由源数据初建 `branch_index` / `certification_index`，`pending_projection` 留空；单作品失败时删除半成品库、在根库作品行写入失败原因并继续，根库或投影失败才中止整次迁移。载荷不动，也不写提交授权——暂存收缩、原子替换与回退属于升级执行器。
 - **升级执行器**：`library/upgrade/` 把探测、源库准备、拆库与校验编排成一次可恢复的升级，供 headless 的 `upgrade-repository` 与开始界面共用。
-  - **维护租约**：`repository_lock` 在 owner 锁库中维护一条 `maintenance` 记录（pid、角色、批次 ID、心跳）。心跳每 5 秒刷新，超过 30 秒无心跳视为中断，必须显式接管。租约有效期间，`AppState` 的仓库就绪检查、headless 预检与 owner lock 都拒绝打开或写入；它拒绝的是「打开」，不只是「写」。
+  - **维护租约**：`repository_lock` 在 owner 锁库中维护一条 `maintenance` 记录（pid、角色、批次 ID、心跳）。心跳每 5 秒刷新，超过 30 秒无心跳视为中断，必须显式接管。租约有效期间，`AppState` 的仓库就绪检查、headless 预检与 owner lock 都拒绝打开或写入；它拒绝的是「打开」，不只是「写」。仓库未变时的设置保存也在这条拒绝线上：它在碰仓库（投影重放、`temp/` 清扫）之前调用 `ensure_no_maintenance`，以可重试的 busy 错误退出。心跳间隔按单调时钟度量（系统时钟前跳或进程被挂起只记一条警告，不影响心跳节奏），刷新用 `batch_id` 做条件更新——记录已被别的进程替换或清除时刷新返回失败，本进程随即把这次升级标记为「被接管」；`MaintenanceLease::checkpoint()` 在每次移动作品库、替换根库、丢弃暂存与回退开始前复查，命中被接管即中止，不会出现两个进程同时改写仓库。
   - **暂存与状态**：`<仓库>/.upgrade/<uuid>/` 保存新根库、平铺作品库、v1–v5 工作副本、`state.json`、`done.json` 与提交后的 `old-root.sqlite3`。状态文件记录阶段、源根库指纹、载荷指纹、失败作品、提交授权与已移动作品库；**是否已激活只认新根库 `repository_meta.upgrade_batch_id`**，状态文件不单独授权一次可能过期的提交。
   - **指纹**：源根库指纹覆盖主文件与 `-wal` 的大小/修改时间，用来发现暂存后被旧版软件写过的仓库；载荷指纹只统计 `artworks/` 下非 `*.sqlite3*` 文件的数量、总字节与最新 mtime，按作品分组。构建前各记一次，提交前复检；载荷变化直接中止提交，源根库变化则废弃暂存并重建。丢弃暂存（复检失败、源根库指纹变化、构建阶段残留）前先按与回退同一口径（提交已开始时用「已迁移作品」，否则只认 `moved`）清掉已移进 `artworks/<id>/` 的作品库；清不掉时把残留路径写进返回错误——`moved` 只记在暂存里，暂存一删就再没有线索，之后 `rollback` 只会返回「没有可回退的暂存」。
-  - **提交**：先对旧根库做 `wal_checkpoint(TRUNCATE)` 并清理 sidecar，再 checkpoint 新根库与作品库；按作品把暂存库移入 `artworks/<id>/artwork.sqlite3`，最后调用平台带备份的原子替换把新根库换入、旧根库落到暂存目录，写 `done.json` 后跑自检。提交点只有这一处；提交前旧仓库始终可用。
+  - **提交**：先对旧根库做 `wal_checkpoint(TRUNCATE)` 并清理 sidecar，再 checkpoint 新根库与作品库；按作品把暂存库移入 `artworks/<id>/artwork.sqlite3`，最后调用平台带备份的原子替换把新根库换入、旧根库落到暂存目录，写 `done.json` 后跑自检。提交点只有这一处；提交前旧仓库始终可用。每次移动作品库之前、替换根库之前与丢弃暂存之前都过一次租约检查点（回退开始同样过一次），因此租约在提交途中被别人接管时，执行器会带着「已被接管」的原因停在还来得及解释的位置。
   - **失败与决策**：全部作品成功时自动提交；有作品失败时停在待决策状态，不自动回退、不自动删除。`continue` 会提交带失败标记的新版本并放弃旧版数据，必须显式确认；连新版本都无法构建的致命失败只提供重试/回退。失败作品的目录与载荷仍是受管数据，不进入未引用扫描。
   - **中断恢复**：状态文件记录授权与已移动作品库。重启后根库仍是旧版本时，授权与源指纹成立则重试提交，否则视为提交从未开始并清理残留；根库已替换但缺少 `done.json` 时按 `upgrade_batch_id` 补写标记，状态停在 `CommitStarted` 与 `Committed` 两档都补写——`save_done` 失败只记日志，漏掉 `Committed` 会让暂存与旧根库备份永远等不到正常退出的清理。启动时只自动删除没有状态文件或停在构建阶段的暂存，等待决策与已完成暂存的旧根库保持原样。
   - **自检与清理**：首次打开 v7 后校验根库与全部作品库、列出作品树并全量重放根库投影；开始界面在 `oldRootKept` 时自动跑自检，通过后由 `confirm_app_shutdown` 调用 `cleanup_committed` 删除完成暂存（旧根库）。headless 默认保留旧根库作为恢复窗口，传 `--cleanup-old-root` 才会在自检通过后立即删除。
@@ -109,8 +109,8 @@
   历史/发布 scrub 指名作品失败，画板扫描跳过该作品。
 - **调度候选与空闲校验**：`list_scheduled` / `load_scheduled` / 「已启用工作文件数」只读根库
   `branch_index`；最近历史写入时间与待校验节点逐个作品库统计并在内存合并。自动备份执行时
-  按作品取闸门与作品操作锁，不同作品可并行到并发档位；空闲校验仍以全仓批次运行（屏障独占
-  语义），按作品轮转留待后续收紧。
+  按作品取闸门与作品操作锁，不同作品可并行到并发档位；空闲校验也按作品推进——每个作品单独
+  取共享屏障、作品闸门与作品锁，并按「最旧待查节点」轮转，因此其它作品的写照常进行。
 
 ## 外置作品与作品根
 
