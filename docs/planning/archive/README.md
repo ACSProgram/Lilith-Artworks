@@ -60,7 +60,7 @@
 | [2026-10-21-pin-board-copy-eraser-export.md](plans/2026-10-21-pin-board-copy-eraser-export.md) | 画板内复制、橡皮擦与导出收敛，含整画布导出的离屏渲染通道。 |
 | [2026-10-21-pin-board-structural-cleanup.md](plans/2026-10-21-pin-board-structural-cleanup.md) | 素材板结构收尾三批：行为保持的整理，外加两个正确性修复。 |
 | [2026-10-22-0.3-closeout-and-authenticity-refactor.md](plans/2026-10-22-0.3-closeout-and-authenticity-refactor.md) | 0.3 收尾与认证模块结构整改七批的正文与逐批实施记录。 |
-| [2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md](plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md) | 0.4 的 12 批计划正文：v7 每作品一库、显式升级与回退、按作品并行与识别独立化、外置作品（批 10–12）的范围与验收口径；已实施，验收缺口见 `../../todo.md`。 |
+| [2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md](plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md) | 0.4 的 12 批计划正文：v7 每作品一库、显式升级与回退、按作品并行与识别独立化、外置作品（批 10–12）的范围与验收口径；批 1–12 均已实施，缺陷残留与 alpha.3–4 排期由 2026-12-03 整改计划承接，验收缺口见 `../../todo.md`。 |
 | [2026-10-24-pin-board-text-inline-editing.md](plans/2026-10-24-pin-board-text-inline-editing.md) | 素材板文字就地编辑两批：保存契约、撤销粒度与放置模式。 |
 | [2026-11-03-0.3-final-ui-fixes.md](plans/2026-11-03-0.3-final-ui-fixes.md) | 检查点取消文案、历史页进度条、空间页 busy 与草稿输入分级禁用。 |
 | [2026-11-03-0.3-release-blocker-fix.md](plans/2026-11-03-0.3-release-blocker-fix.md) | 正式版前单批修复：垃圾扫描补 `scan_candidates`，zstd 升级清 RUSTSEC 公告。 |
@@ -79,6 +79,8 @@
 | [2026-10-22-0.4-artwork-database-improvement-recommendations.md](reviews/2026-10-22-0.4-artwork-database-improvement-recommendations.md) | 0.4 拆库计划的第一轮架构审阅意见，采纳结论并入草案 §0.1。 |
 | [2026-11-03-architecture-review-remediation-review.md](reviews/2026-11-03-architecture-review-remediation-review.md) | 对整改计划的复核意见；采纳与部分采纳的结论见该计划第 2 节。 |
 | [2026-12-01-0.4-alpha1-acceptance.md](reviews/2026-12-01-0.4-alpha1-acceptance.md) | 0.4.0-alpha.1 的验收核查：自动检查结果、已核实实现、五处 v7 跨库缺陷、§11 验收用例缺口与文档同步项；结论为未通过、未切版本。 |
+| [2026-12-03-0.4-alpha3-code-review.md](reviews/2026-12-03-0.4-alpha3-code-review.md) | 0.4.0-alpha.3（批 10–12 外置作品）的只读代码审查：未发现 P0，1 条 P1（`external_directory` 清理不核对作品身份）与 13 条 P2（回滚诚实性、Windows junction、错误分类、升级测试断言、回收站代次守卫），附已核对正常的点与未覆盖范围。 |
+| [2026-12-03-0.4-alpha1-2-code-review.md](reviews/2026-12-03-0.4-alpha1-2-code-review.md) | 0.4.0-alpha.1–alpha.2 基础部分（批 1–9）的只读代码审查：未发现 P0，1 条 P1（升级事件仓库 key 两端不同源）与 11 条 P2；逐项核实作品隔离审计 A1/A2/A6 只落一半、B1/B3 完整落实，附已核对正常的点与未覆盖范围。 |
 
 ## records
 
