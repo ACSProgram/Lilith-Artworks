@@ -15,7 +15,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::{
     cleanup,
-    storage::{database_error, now_ms},
+    storage::{self, database_error, now_ms},
 };
 
 use super::super::model::{LibraryTrashEntry, LibraryTree};
@@ -298,19 +298,33 @@ fn enqueue_artwork_cleanup(
     artwork_id: &str,
     clean_data: &HashSet<&str>,
 ) -> Result<Vec<String>, String> {
-    let storage_root: Option<String> = transaction
+    let row: Option<(String, Option<String>)> = transaction
         .query_row(
-            "SELECT storage_root FROM artworks WHERE id = ?1",
+            "SELECT n.title, a.storage_root
+               FROM artworks a
+               JOIN library_nodes n ON n.id = a.id
+              WHERE a.id = ?1",
             [artwork_id],
-            |row| row.get::<_, Option<String>>(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(database_error)?
-        .flatten();
+        .map_err(database_error)?;
+    // 作品行缺失时按库内处理：库内目录总是随元数据一起删，这里只是登记动作。
+    let (title, storage_root) = row.unwrap_or_else(|| (artwork_id.to_owned(), None));
     match storage_root {
         Some(storage_root) => {
             if !clean_data.contains(artwork_id) {
                 return Ok(Vec::new());
+            }
+            // 与勾选列表同一口径（`list_trash_external_artworks` 的 `reachable`）：
+            // 只读受管条目，不打开作品库。前端把离线行禁用了，但后端不能原样采信——
+            // 直接调命令把离线作品塞进勾选集合时，先删元数据、再让文件侧失败，界面
+            // 会报“删除成功”而数据仍在另一块盘上。拒绝发生在任何副作用之前。
+            if storage::managed_usage(Path::new(&storage_root)).is_none() {
+                return Err(format!(
+                    "作品「{title}」的文件夹当前不可达（盘可能未连接），\
+                     无法清理它的受管数据；请连接后重试，本次没有删除任何作品"
+                ));
             }
             Ok(vec![cleanup::enqueue_external_directory(
                 transaction,
@@ -886,6 +900,82 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM artworks", [], |row| row.get(0))
             .unwrap();
         assert_eq!(remaining, 1, "只有 fixture 自带的库内作品还在");
+    }
+
+    /// 离线作品不能靠后端直连勾选「清理数据」：勾选列表把离线行禁用了，但后端不能
+    /// 原样采信。入队前按同一口径复核可达，拒绝发生在任何副作用之前——元数据仍在
+    /// 回收站里，清理队列里也没有留下一条删不掉的条目。
+    #[test]
+    fn an_offline_artwork_is_refused_for_clean_data() {
+        let fixture = SplitFixture::new();
+        let (artwork_id, directory) = external_artwork(&fixture, "unplugged artwork");
+        fs::create_dir_all(directory.join("snapshots")).unwrap();
+        fs::write(directory.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        // 盘没插：整个作品根读不到。
+        fs::remove_dir_all(&directory).unwrap();
+
+        let error = permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            std::slice::from_ref(&artwork_id),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("不可达"), "{error}");
+        assert!(error.contains("本次没有删除任何作品"), "{error}");
+        let still_trashed: bool = fixture
+            .root_connection()
+            .query_row(
+                "SELECT trashed_ms IS NOT NULL FROM library_nodes WHERE id = ?1",
+                [&artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(still_trashed, "被拒绝的清理不能先删掉回收站行");
+        assert!(crate::cleanup::list_pending(&fixture.root)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// 入队时可达、执行前拔盘：条目必须留队并写下原因，盘挂回来后还能从队列里重试。
+    /// 按成功出队会丢掉删除意图，界面上这一轮还显示删除成功。
+    #[test]
+    fn an_external_cleanup_entry_survives_an_unplugged_disk() {
+        let fixture = SplitFixture::new();
+        let (artwork_id, directory) = external_artwork(&fixture, "unplugged later");
+        fs::create_dir_all(directory.join("snapshots")).unwrap();
+        fs::write(directory.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        let cleanup_ids = permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            std::slice::from_ref(&artwork_id),
+        )
+        .unwrap();
+        assert_eq!(cleanup_ids.len(), 1);
+
+        let unplugged = fixture._directory.path().join("unplugged-snapshot");
+        fs::rename(&directory, &unplugged).unwrap();
+        let failed = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+        assert_eq!(failed.failures.len(), 1, "{failed:?}");
+        assert!(failed.failures[0].error.contains("不可达"), "{failed:?}");
+        let pending = crate::cleanup::list_pending(&fixture.root).unwrap();
+        assert_eq!(pending.len(), 1, "不可达不能按成功出队");
+        assert!(pending[0]
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("不可达")));
+
+        fs::rename(&unplugged, &directory).unwrap();
+        let retried = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
+        assert!(retried.failures.is_empty(), "{retried:?}");
+        assert!(crate::cleanup::list_pending(&fixture.root)
+            .unwrap()
+            .is_empty());
+        assert!(!directory
+            .join(crate::storage::ARTWORK_DATABASE_NAME)
+            .exists());
     }
 
     fn external_artwork(

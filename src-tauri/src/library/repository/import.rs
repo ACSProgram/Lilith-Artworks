@@ -169,8 +169,7 @@ fn create_artwork_in_place(
     })();
     if let Err(error) = created {
         // 目录原本是空的：这里只清理本次写出的作品库文件。
-        let _ = storage::remove_database_files(&database, "新建的作品库");
-        return Err(error);
+        return Err(discard_half_built_database(error, &database));
     }
 
     let root_result = write_root_rows(
@@ -182,8 +181,7 @@ fn create_artwork_in_place(
         now,
     );
     if let Err(error) = root_result {
-        let _ = storage::remove_database_files(&database, "新建的作品库");
-        return Err(error);
+        return Err(discard_half_built_database(error, &database));
     }
 
     if let Err(error) = projection::rebuild_branch_index(root, &artwork_id) {
@@ -191,6 +189,21 @@ fn create_artwork_in_place(
         log::warn!("导入作品 {artwork_id} 后投影重建失败，待重放：{error}");
     }
     Ok(artwork_id)
+}
+
+/// 空目录新建中途失败：删掉本次写出的作品库，把删除结果并进返回错误。
+///
+/// 删不掉时不能在用户的文件夹里留下半建作品库、却只返回原始原因——下一次选中同一个
+/// 文件夹会走认领分支而不是空目录新建，用户还看不到是谁留在那里。残留路径写进错误里，
+/// 提示手动删除后重试。
+fn discard_half_built_database(error: String, database: &Path) -> String {
+    match storage::remove_database_files(database, "新建的作品库") {
+        Ok(()) => error,
+        Err(cleanup) => {
+            log::warn!("{cleanup}");
+            format!("{error}；{cleanup}；请手动删除该文件夹里的作品库文件后重试")
+        }
+    }
 }
 
 /// 已有作品库：校验身份与版本后认领，按作品库分支重建根库投影。
@@ -719,6 +732,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!(indexed, 1, "认领后认证搜索必须能找到这个作品的记录");
+    }
+
+    /// 半建作品库删不掉时不能只返回原始原因：文件夹里会留下作品库文件，下一次选中
+    /// 同一文件夹会走认领分支而不是空目录新建，而失败文案让用户以为那里什么都没有。
+    ///
+    /// 用不共享删除的句柄占住作品库来构造「删不掉」，与杀软或索引器占用同属一条失败
+    /// 路径；Unix 允许删除仍被打开的文件，造不出同样的失败。
+    #[test]
+    fn a_half_built_database_that_cannot_be_removed_is_reported() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "hard to clean");
+        let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+        fs::write(&database, b"half built").unwrap();
+        let Ok(_blocker) = crate::platform::test_support::open_blocking_deletion(&database) else {
+            return;
+        };
+
+        let error = discard_half_built_database("新建作品库失败".into(), &database);
+
+        assert!(error.contains("新建作品库失败"), "{error}");
+        assert!(error.contains("无法清理新建的作品库"), "{error}");
+        assert!(error.contains("请手动删除"), "{error}");
     }
 
     #[test]

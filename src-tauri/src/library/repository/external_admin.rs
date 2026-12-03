@@ -486,10 +486,11 @@ pub(crate) fn move_external_artwork_to_internal(
         Ok(cleanup_id) => cleanup_id,
         Err(error) => {
             // 目标目录在复制前已确认为空（或由本次创建），失败时整体移除，
-            // 不把半份作品留在库内。
-            let _ = fs::remove_dir_all(&target);
+            // 不把半份作品留在库内。移除失败必须如实报出残留：下一次重试会被
+            // 非空检查挡住，这时再说「已移除」就是把用户引向一个不存在的结论。
             return Err(format!(
-                "{error}；库内目标目录已移除，{UNCHANGED_RECORD_NOTE}。"
+                "{error}；{}，{UNCHANGED_RECORD_NOTE}。",
+                remove_internal_target(&target)
             ));
         }
     };
@@ -533,6 +534,32 @@ pub(crate) fn move_external_artwork_to_internal(
 /// 早先这里写的是“未做任何改动”，而重放删除与清空队列都发生在复制之前，
 /// 取消或复制失败时那句话是假的。
 const UNCHANGED_RECORD_NOTE: &str = "作品记录未改动，源文件夹里已登记的待清理文件已在复制前处理";
+
+/// 失败回滚：删掉本次写出的库内目标目录，返回可拼进错误文案的实情。
+///
+/// 正常情况目录是本次创建的、里面只有本次复制的半份作品；删除失败（文件被杀软或
+/// 索引器占用、目录权限在建库后变化）时会留下这半份副本，而记录仍指向外部——用户
+/// 重试会碰到「库内作品位置已有内容」。所以失败要把残留路径写进错误，不能固定说
+/// 「库内目标目录已移除」。
+fn remove_internal_target(target: &Path) -> String {
+    match fs::remove_dir_all(target) {
+        Ok(()) => "库内目标目录已移除".to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // 复制前就失败（预检、重放）时目录还没创建：没有残留可报。
+            "库内目标目录已移除".to_owned()
+        }
+        Err(error) => {
+            log::warn!(
+                "转到库内失败后未能移除库内目标目录 {}：{error}",
+                display_path(target)
+            );
+            format!(
+                "库内目标目录未能移除（残留 {}：{error}），请手动删除后重试",
+                display_path(target)
+            )
+        }
+    }
+}
 
 fn cleanup_entry_pending(root: &Path, cleanup_id: &str) -> bool {
     storage::open_repository(root)
@@ -965,7 +992,7 @@ fn pending_cleanup_ids(artwork_root: &Path) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{cell::RefCell, fs};
 
     use super::*;
     use crate::library::test_support::SplitFixture;
@@ -1245,6 +1272,48 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining, 1, "拒绝时不能清空另一个作品的清理队列");
+    }
+
+    /// 回滚删不掉目标目录时不能再说「库内目标目录已移除」：残留会挡住下一次重试
+    /// （`artworks/<id>/` 非空），用户按原话去查会找不到任何东西。
+    #[test]
+    fn move_to_internal_reports_a_target_it_could_not_remove() {
+        let fixture = SplitFixture::new();
+        let external = fixture._directory.path().join("usb").join("Blocked");
+        fs::create_dir_all(&external).unwrap();
+        let artwork_id = import_external(&fixture.root, &external);
+        // Unix 允许删除仍被打开的文件，造不出同样的失败。
+        let probe = fixture._directory.path().join("blocking-probe");
+        fs::write(&probe, b"probe").unwrap();
+        let Ok(_probe_handle) = crate::platform::test_support::open_blocking_deletion(&probe)
+        else {
+            return;
+        };
+
+        let target = fixture.root.join("artworks").join(&artwork_id);
+        let blocker = RefCell::new(None);
+        let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || {
+            if blocker.borrow().is_none() {
+                // 目标目录在复制开始前已经创建：放一个占住的文件，回滚必然删不掉它。
+                let stuck = target.join("blocked-by-another-process.tmp");
+                fs::write(&stuck, b"busy").unwrap();
+                *blocker.borrow_mut() =
+                    crate::platform::test_support::open_blocking_deletion(&stuck).ok();
+            }
+            true
+        })
+        .expect_err("取消后不应继续改记录");
+
+        assert!(error.contains("已取消"), "{error}");
+        assert!(error.contains("库内目标目录未能移除"), "{error}");
+        assert!(error.contains("残留"), "{error}");
+        assert!(
+            !error.contains("库内目标目录已移除"),
+            "删不掉时不能再说已移除：{error}"
+        );
+        assert!(error.contains("作品记录未改动"), "{error}");
+        assert!(target.is_dir(), "删不掉的目录必须如实留在库内");
+        drop(blocker);
     }
 
     /// 受管条目部分删不掉时不能报成功：作品库是最后删的条目，它删掉不等于全部删掉。

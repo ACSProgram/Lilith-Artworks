@@ -993,6 +993,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path)
             .map_err(|error| format!("无法读取仓库目录项属性：{error}"))?;
+        // 符号链接（含 junction：`symlink_metadata` 对它同样报 `is_symlink`）都不
+        // 跟随：备份要么复制“本来就在仓库里的字节”，要么明确失败，不能把目标目录
+        // 的内容收进备份包。
         if metadata.file_type().is_symlink() {
             return Err(format!(
                 "仓库包含不受支持的符号链接：{}",
@@ -1376,6 +1379,43 @@ mod tests {
             .map(|path| path.strip_prefix(temp.path()).unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(relative, [PathBuf::from("artworks/a/artwork.db")]);
+    }
+
+    /// 备份侧按后缀跳过 sidecar，与 `storage` 的受管名单是两份实现：加新后缀时两处都要改，
+    /// 这条把漂移变成红灯。
+    #[test]
+    fn backup_sidecar_suffixes_cover_the_managed_artwork_list() {
+        for name in crate::storage::ARTWORK_DATABASE_SIDECARS {
+            assert!(
+                is_database_sidecar(Path::new(name)),
+                "{name} 必须被备份跳过"
+            );
+        }
+    }
+
+    /// 仓库里的 junction 与符号链接同口径拒绝：备份要么复制仓库自己的字节，要么
+    /// 明确失败，不能把库外目录的内容收进备份包。没有 junction 能力的平台跳过。
+    #[test]
+    fn repository_backup_inventory_rejects_directory_junctions() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside payload");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("payload.bin"), b"outside").unwrap();
+        let junction = temp.path().join("linked");
+        if let Err(error) =
+            crate::platform::test_support::junction_to_directory(&outside, &junction)
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+            return;
+        }
+
+        let error = collect_repository_files(temp.path()).unwrap_err();
+
+        assert!(error.contains("符号链接"), "{error}");
+        assert!(
+            error.contains("linked"),
+            "拒绝时必须点名是哪个条目：{error}"
+        );
     }
 
     #[test]

@@ -15,6 +15,31 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Fixed
+
+- Importing an empty folder and moving an artwork into the library no longer claim the leftover is gone
+  when the rollback cannot delete it: a half-built `artwork.sqlite3` left in the chosen folder, or a
+  half-copied `artworks/<id>/`, is named in the error with its path instead of disappearing behind a
+  message that still says the directory was removed.
+- Deleting an external artwork with "clean data" checked re-checks reachability on the backend and refuses
+  the whole deletion before any side effect when the folder cannot be read; a cleanup entry whose folder
+  disappears before it runs stays queued with its error instead of being dequeued as a success.
+- Discarding an upgrade staging — before the commit recheck, or because the source root changed under it —
+  deletes the artwork databases already moved into `artworks/<id>/` and reports anything it could not
+  delete, so an old repository is no longer left with per-artwork databases that nothing would clean up.
+- A missing `done.json` is also backfilled when the staging state already reached `Committed`, so a failed
+  completion-marker write no longer keeps the staging directory and the old-root backup forever.
+- `storage_root` validation compares real locations instead of path strings, so a junction or symlink that
+  lands in `artworks/<id>/` is rejected at open, and short and long spellings of the same folder no longer
+  count as two different external artworks. Regression tests now pin the older behaviour as well: usage
+  summaries, the repository disk scan, the backup inventory and payload collection treat junctions as the
+  symlinks Rust reports them to be, instead of following them into the target directory.
+- `artwork.sqlite3-journal` joined the managed database sidecars: cleanup deletes it with the database and
+  usage counts it, so a crash residue no longer leaves a folder that reads as non-empty while its queue
+  entry has already been dequeued.
+- An artwork root that exists but cannot be read (permission denied) is reported as a retryable I/O failure
+  instead of `artwork_offline`; the reachability probe now separates "missing" from "unreadable".
+
 ## 0.4.0-alpha.3 - 2026-12-03
 
 ### Added

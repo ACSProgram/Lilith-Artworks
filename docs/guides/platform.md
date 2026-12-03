@@ -20,14 +20,16 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 | `clipboard.rs` | 剪贴板文件路径 | `file_paths` |
 | `process.rs` | 进程内存信息 | `peak_memory_bytes` |
 | `file.rs` | 文件与卷能力 | `replace_file_with_backup`、`available_bytes` |
-| `test_support.rs`（`#[cfg(test)]`） | 测试专用探针：给业务模块的单元测试造平台专属场景 | `symlink_to_file`、`open_blocking_deletion` |
+| `test_support.rs`（`#[cfg(test)]`） | 测试专用探针：给业务模块的单元测试造平台专属场景 | `symlink_to_file`、`junction_to_directory`、`open_blocking_deletion`、`deny_directory_traversal` |
 
 `test_support.rs` 不参与产品行为：它由 `#[cfg(test)]` 门控，只随库的单元测试
 构建编译（`src-tauri/tests/` 的集成测试链接的库不带它），用于那些「测试本身就要
 平台能力」的用例（例如 Unix 上无需额外权限就能造出的文件符号链接、只在 Windows
-造得出的独占删除失败）。造不出场景的平台返回 `ErrorKind::Unsupported`，由调用方
-跳过对应用例——业务测试因此不必自己写 `cfg` 分支，也让 `cleanup.rs`
-这类业务文件保持零平台分支。
+造得出的 junction 与独占删除失败、Windows 上拒绝遍历的目录 ACL）。造不出场景的
+平台返回 `ErrorKind::Unsupported`，由调用方跳过对应用例——业务测试因此不必自己写
+`cfg` 分支，也让 `cleanup.rs` 这类业务文件保持零平台分支。ACL 探针用 `icacls`
+给当前账户加 `RX` deny ACE，`DirectoryAclGuard` 在 Drop 时撤销；受限令牌下读属性
+不受 DACL 约束时调用方跳过真实权限用例。
 
 业务文件里出现 `cfg(target_os)`、`cfg(windows)`、`cfg!(windows)`、`cfg(unix)` 或
 `cfg_attr(...)` 即违规；由 Windows CI 的 grep 检查把关（见「规则 3」末尾）。
@@ -104,3 +106,9 @@ checkpoint 并关闭，三个路径位于同一卷。`available_bytes` 只用于
 返回 `None` 时调用方跳过强制检查并留下告警，不伪造数字。
 
 注：macOS/Linux 列写的是「当前实现的行为」与「移植时待补的点」，不是承诺。
+
+**junction 不单列接口**：Windows 的目录 junction 是 name-surrogate 重解析点，Rust 的
+`FileType::is_symlink()` 对它同样返回 `true`，`symlink_metadata` 也不跟随它，
+`remove_dir_all` 只删链接本身（实测目标目录完好）。因此「不跟随链接」一律用
+`is_symlink()` 判定，不要另写重解析点探针；会递归的遍历必须在 `symlink_metadata`
+（而非 `Path::is_dir()` / `fs::metadata`）的结果上判定，否则跟随语义会把链接目标算进来。

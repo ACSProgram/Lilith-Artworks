@@ -202,6 +202,20 @@ impl OwnerLockError {
     }
 }
 
+/// 作品根探针失败到锁错误的映射：不可达才是离线，读不到如实报 `Io`。
+///
+/// 把 `PermissionDenied` 报成「盘未连接」会让用户去检查硬盘，而问题在文件夹的访问
+/// 权限。命令层据此得到可重试的 `io_failed`，不会落到不可重试的 `artwork_offline`。
+fn artwork_root_lock_error(artwork_root: &Path, error: std::io::Error) -> OwnerLockError {
+    if crate::storage::artwork_root_unreachable(&error) {
+        return OwnerLockError::ArtworkOffline(artwork_root.to_string_lossy().into_owned());
+    }
+    OwnerLockError::Io(format!(
+        "无法访问作品文件夹 {}：{error}",
+        crate::platform::path::display_path(artwork_root)
+    ))
+}
+
 /// 进程内写入优先级。声明顺序即优先级顺序（越小越紧急），闸门队列按它排序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WritePriority {
@@ -855,17 +869,15 @@ impl ArtworkLock {
     /// 判据与备份、空间页、管理页的“可达”同一处：文件夹在但 `artwork.sqlite3` 不在
     /// 也算离线。只看到文件夹不能说明数据还在——挂错盘时同一个路径下可能是另一个
     /// 文件夹，在那里写锁库等于把运行时文件放进别人的目录，也违反“离线不取锁”。
+    /// 区分“不存在”与“读不到”：文件夹在读不到（权限）时按读取失败回报，不冒充离线。
     pub(crate) fn acquire(
         artwork_root: &Path,
         repository_root: &Path,
         role: &str,
         operation: &str,
     ) -> Result<Self, OwnerLockError> {
-        if !crate::storage::artwork_root_has_database(artwork_root) {
-            return Err(OwnerLockError::ArtworkOffline(
-                artwork_root.to_string_lossy().into_owned(),
-            ));
-        }
+        crate::storage::probe_artwork_root(artwork_root)
+            .map_err(|error| artwork_root_lock_error(artwork_root, error))?;
         Self::acquire_loose(artwork_root, repository_root, role, operation)
     }
 
@@ -880,11 +892,8 @@ impl ArtworkLock {
         role: &str,
         operation: &str,
     ) -> Result<Self, OwnerLockError> {
-        if !artwork_root.is_dir() {
-            return Err(OwnerLockError::ArtworkOffline(
-                artwork_root.to_string_lossy().into_owned(),
-            ));
-        }
+        crate::storage::probe_artwork_directory(artwork_root)
+            .map_err(|error| artwork_root_lock_error(artwork_root, error))?;
         let key = artwork_root
             .canonicalize()
             .unwrap_or_else(|_| artwork_root.to_path_buf());
@@ -2463,6 +2472,69 @@ mod tests {
             "离线不能创建锁库"
         );
         assert!(!artwork.join(ARTWORK_OWNER_FILE_NAME).exists());
+    }
+
+    /// 读不到（权限）不是不可达：映射成 `Io`，命令层给出可重试的 `io_failed`，不能
+    /// 落到不可重试的 `artwork_offline`（那会让用户去检查硬盘而不是权限）。
+    #[test]
+    fn artwork_lock_maps_unreadable_root_to_io() {
+        use crate::app::command_runtime::{CommandError, CommandErrorKind};
+
+        let directory = tempfile::tempdir().unwrap();
+        let artwork = directory.path().join("restricted artwork");
+        fs::create_dir(&artwork).unwrap();
+
+        let error = artwork_root_lock_error(
+            &artwork,
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+
+        assert!(matches!(error, OwnerLockError::Io(_)), "{error:?}");
+        assert_ne!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
+        let mapped = CommandError::from_legacy(error.user_message());
+        assert_eq!(mapped.kind, CommandErrorKind::Io);
+        assert_ne!(mapped.code, "artwork_offline");
+    }
+
+    /// 真实 ACL 场景：拒绝遍历的文件夹让探查本身以 `PermissionDenied` 失败时，取锁
+    /// 必须报 `Io` 而不是离线。
+    ///
+    /// 受限令牌（沙箱、AppContainer）下 Windows 对“读属性”不检查 DACL，探查不会
+    /// 失败；这时跳过这个用例——映射本身由 `artwork_lock_maps_unreadable_root_to_io`
+    /// 钉住，不靠伪造的场景凑数。
+    #[test]
+    fn artwork_lock_reports_permission_denied_as_io_not_offline() {
+        use crate::app::command_runtime::{CommandError, CommandErrorKind};
+
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repository");
+        let artwork = directory.path().join("restricted artwork");
+        fs::create_dir_all(&repository).unwrap();
+        fs::create_dir_all(&artwork).unwrap();
+        fs::write(artwork.join(crate::storage::ARTWORK_DATABASE_NAME), b"").unwrap();
+        let guard = match crate::platform::test_support::deny_directory_traversal(&artwork) {
+            Ok(guard) => guard,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return,
+            Err(error) => panic!("无法造出拒绝遍历的目录：{error}"),
+        };
+        if crate::storage::probe_artwork_root(&artwork).is_ok() {
+            // 当前进程令牌下 ACL 不影响读属性：跳过真实权限场景。
+            drop(guard);
+            return;
+        }
+
+        let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
+            .expect_err("读不到的作品根不能取锁");
+        assert!(matches!(error, OwnerLockError::Io(_)), "{error:?}");
+        assert_ne!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
+        let mapped = CommandError::from_legacy(error.user_message());
+        assert_eq!(mapped.kind, CommandErrorKind::Io);
+        assert_ne!(mapped.code, "artwork_offline");
+        drop(guard);
+        // 权限恢复后同一路径可以正常取锁：证明失败来自权限，而不是数据缺失。
+        let lock = ArtworkLock::acquire(&artwork, &repository, "test", "write")
+            .expect("权限恢复后应能取锁");
+        drop(lock);
     }
 
     #[test]

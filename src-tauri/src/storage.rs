@@ -26,8 +26,7 @@ pub(crate) const SPLIT_SCHEMA_VERSION: i64 = 7;
 /// 作品根下的受管条目（唯一一处定义）。
 ///
 /// 扫描、清理、空间统计与备份共读这份清单；作品根下其它一切不是作品数据，不读、
-/// 不报、不删、不进备份。`-wal` / `-shm` 是作品库主文件的 sidecar，按主文件同源
-/// 处理，因此与主文件共用一条判定。
+/// 不报、不删、不进备份。作品库的 sidecar 见 [`ARTWORK_DATABASE_SIDECARS`]。
 pub(crate) const ARTWORK_MANAGED_ENTRIES: [&str; 6] = [
     "artwork.sqlite3",
     "snapshots",
@@ -35,6 +34,18 @@ pub(crate) const ARTWORK_MANAGED_ENTRIES: [&str; 6] = [
     "temp",
     "artifacts",
     "boards",
+];
+
+/// 作品库主文件的 SQLite sidecar：与主文件同源，同进受管判定、占用统计、清理与
+/// 备份跳过口径。
+///
+/// `-journal` 也在这里：WAL 模式正常关闭不留它，但强杀、断电或切换 journal mode
+/// 之前崩溃会留下。它属于主文件的残留而不是“孤儿文件”——清理时随主文件一起删，
+/// 否则删完受管条目目录仍判非空、条目却已出队，文件再没有清理动作。
+pub(crate) const ARTWORK_DATABASE_SIDECARS: [&str; 3] = [
+    "artwork.sqlite3-wal",
+    "artwork.sqlite3-shm",
+    "artwork.sqlite3-journal",
 ];
 
 /// 判空与导入时忽略的系统文件。
@@ -45,9 +56,7 @@ pub(crate) const IGNORED_SYSTEM_FILES: [&str; 3] = ["desktop.ini", "thumbs.db", 
 
 /// 名字是否属于作品根下的受管条目（含作品库 sidecar）。
 pub(crate) fn is_managed_artwork_entry(name: &str) -> bool {
-    ARTWORK_MANAGED_ENTRIES.contains(&name)
-        || name == "artwork.sqlite3-wal"
-        || name == "artwork.sqlite3-shm"
+    ARTWORK_MANAGED_ENTRIES.contains(&name) || ARTWORK_DATABASE_SIDECARS.contains(&name)
 }
 
 /// 名字是否是判空时忽略的系统文件（大小写不敏感）。
@@ -71,8 +80,8 @@ pub(crate) struct ManagedUsage {
 
 /// 统计一个作品根的受管占用；作品根不可读时返回 `None`。
 ///
-/// 逐层遍历受管目录、跳过符号链接，单个条目读不到只跳过不失败：这是给界面显示
-/// 「这个作品占多少」用的，不该因为一个没有权限的子目录让整页报错。
+/// 逐层遍历受管目录、跳过符号链接（含 junction），单个条目读不到只跳过不失败：这是给
+/// 界面显示「这个作品占多少」用的，不该因为一个没有权限的子目录让整页报错。
 pub(crate) fn managed_usage(artwork_root: &Path) -> Option<ManagedUsage> {
     let entries = fs::read_dir(artwork_root).ok()?;
     let mut usage = ManagedUsage::default();
@@ -97,6 +106,11 @@ pub(crate) fn managed_usage(artwork_root: &Path) -> Option<ManagedUsage> {
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
+        // 指向别处的条目不属于这个作品：`symlink_metadata` 不跟随，junction 与符号
+        // 链接一样在这里被跳过，目标目录里的文件不会算进“这个作品占多少”。
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
         if metadata.is_dir() {
             accumulate_managed_directory(&entry.path(), &mut usage);
         } else if metadata.is_file() {
@@ -115,6 +129,9 @@ fn accumulate_managed_directory(directory: &Path, usage: &mut ManagedUsage) {
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
         if metadata.is_dir() {
             accumulate_managed_directory(&entry.path(), usage);
         } else if metadata.is_file() {
@@ -128,7 +145,10 @@ fn accumulate_managed_directory(directory: &Path, usage: &mut ManagedUsage) {
 ///
 /// 只走除 `temp/` 外的受管条目，`.tmp*`、预览文件、作品库 sidecar 一律跳过：
 /// 这些是暂存或运行时产物，不属于要带走的作品数据。符号链接直接拒绝——复制与
-/// 备份都不跟随链接，留着会让副本与源不一致。
+/// 备份都不跟随链接，留着会让副本与源不一致（目标可能根本不在这个作品根里）。
+///
+/// junction 不需要单独判定：它是 name-surrogate 重解析点，Rust 的
+/// `FileType::is_symlink()` 对它同样为真，`symlink_metadata` 也不跟随它。
 pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>, String> {
     let database = artwork_root.join(ARTWORK_DATABASE_NAME);
     let metadata =
@@ -199,9 +219,7 @@ fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(
 }
 
 fn is_database_sidecar_name(name: &str) -> bool {
-    name.ends_with(".sqlite3-wal")
-        || name.ends_with(".sqlite3-shm")
-        || name.ends_with(".sqlite3-journal")
+    ARTWORK_DATABASE_SIDECARS.contains(&name)
 }
 
 /// 目录是否为空：忽略系统文件与作品级锁的运行时文件，除此之外任何条目（含空子目录）
@@ -470,9 +488,48 @@ pub(crate) fn resolve_managed_artwork_path(
 /// 作品根是否同时具备目录与作品库文件。只做 `stat`，不打开作品库。
 ///
 /// 这是“离线”的统一判据：作品根或作品库不在都算不可达，不能被备份选中、
-/// 也不该进批量重新定位的在线列表。
+/// 也不该进批量重新定位的在线列表。需要把“不存在”与“读不到”分开的调用方（作品根
+/// 锁）用 [`probe_artwork_root`]，不要在这里判断再猜原因。
 pub(crate) fn artwork_root_has_database(artwork_root: &Path) -> bool {
-    artwork_root.is_dir() && artwork_root.join(ARTWORK_DATABASE_NAME).is_file()
+    probe_artwork_root(artwork_root).is_ok()
+}
+
+/// 作品根可达性的三态探针：把「不存在」与「读不到」分开。
+///
+/// [`artwork_root_has_database`] 只回答布尔值，而 `Path::is_dir` / `Path::is_file`
+/// 把所有 `io::Error`（含 `PermissionDenied`）折叠成 `false`——需要区分的地方因此
+/// 只能把「没有访问权限」报成「离线」。`Ok(())` 表示目录与作品库都在；`Err` 里
+/// [`artwork_root_unreachable`] 为真的才是离线，其余错误保留原始语义（权限问题由
+/// 调用方按读取失败回报）。
+pub(crate) fn probe_artwork_root(artwork_root: &Path) -> Result<(), std::io::Error> {
+    probe_artwork_directory(artwork_root)?;
+    let database = artwork_root.join(ARTWORK_DATABASE_NAME);
+    // 跟随链接取属性：作品根或作品库本身是指到别处的链接时，原来的 `is_dir` /
+    // `is_file` 也是跟随的，可达口径不能因为这次区分错误类别而收紧。
+    let metadata = fs::metadata(&database)?;
+    if !metadata.is_file() {
+        return Err(probe_unreachable("作品库不是普通文件"));
+    }
+    Ok(())
+}
+
+/// 只要求作品文件夹本身在（作品库尚未创建时的合法场景）。
+pub(crate) fn probe_artwork_directory(artwork_root: &Path) -> Result<(), std::io::Error> {
+    // 跟随链接：外置作品根经符号链接或 junction 指到别的目录是允许的。
+    let metadata = fs::metadata(artwork_root)?;
+    if !metadata.is_dir() {
+        return Err(probe_unreachable("作品文件夹不再是文件夹"));
+    }
+    Ok(())
+}
+
+/// 探针错误是否表示「作品根不可达」（离线），而不是「读不到」。
+pub(crate) fn artwork_root_unreachable(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+}
+
+fn probe_unreachable(reason: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::NotFound, reason)
 }
 
 /// 作品根是否可判定为“作品库与载荷都在”。只做 `stat`，不打开作品库。
@@ -539,10 +596,13 @@ pub(crate) fn is_split_repository(root: &Path) -> Result<bool, String> {
     Ok(repository_schema_version(root)? == SPLIT_SCHEMA_VERSION)
 }
 
-/// 数据库主文件与它的 SQLite sidecar（`-wal` / `-shm`）。
+/// 数据库主文件与它的 SQLite sidecar（`-wal` / `-shm` / `-journal`）。
+///
+/// 三者都是主文件的同一类残留：清理要一并删掉，占用统计与备份跳过口径也共读同
+/// 一份名单（备份侧按后缀跳过，见 `repository_backup::is_database_sidecar`）。
 pub(crate) fn database_files(database: &Path) -> Vec<PathBuf> {
     let mut paths = vec![database.to_path_buf()];
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let mut value = database.as_os_str().to_os_string();
         value.push(suffix);
         paths.push(PathBuf::from(value));
@@ -917,16 +977,40 @@ pub(crate) fn validate_branch_source_path(
 /// 词法判断 `value` 是否落在仓库目录内。不解析符号链接、不做 canonicalize：
 /// 目标文件可能不存在，而读取侧校验必须在任何磁盘状态下都能给出结论。
 ///
-/// 库外路径的清理与导入都用它挡住“把仓库自己当成作品目录”的错误记录。
+/// 库外路径的清理与导入都用它挡住“把仓库自己当成作品目录”的错误记录。开库校验要按
+/// 真实位置判定，走 [`resolved_storage_root_key`] 再比。
 pub(crate) fn is_inside_repository(root: &Path, value: &str) -> bool {
-    let root = display_path(root);
-    let root_key = storage_root_key(&root);
-    if root_key.is_empty() {
-        return false;
+    let root_key = storage_root_key(&display_path(root));
+    key_is_within(&root_key, &equivalence_key(value))
+}
+
+/// 位置 key 是否等于或在 `ancestor_key` 之内（按路径分隔符判边界，避免 `a/bc`
+/// 被算进 `a/b`）。
+fn key_is_within(ancestor_key: &str, key: &str) -> bool {
+    !ancestor_key.is_empty()
+        && (key == ancestor_key
+            || key.starts_with(&format!("{ancestor_key}{}", std::path::MAIN_SEPARATOR)))
+}
+
+/// 作品根位置 key：能解析出真实位置时先归一，再按 [`storage_root_key`] 比较。
+///
+/// 词法 key 与真实位置会分家：一个指向仓库内部的 junction（或符号链接）在字符串上
+/// 看着在库外，实际写进去的却是库内作品根；短名（`PROGRA~1`）与长名的写法也是同一
+/// 个位置。校验必须按真实位置比较。路径尚未存在（盘未连接、文件夹还没创建）时，
+/// 把**已存在的祖先**规范化再拼回缺的那几段——短名与大小写仍能对上；连祖先都不可
+/// 解析时才退回纯词法 key，开库不能因为盘不在就失败。
+pub(crate) fn resolved_storage_root_key(path: &Path) -> String {
+    match canonicalize_existing_ancestor(path) {
+        Some(canonical) => storage_root_key(&display_path(&canonical)),
+        None => storage_root_key(&display_path(path)),
     }
-    let value_key = equivalence_key(value);
-    value_key == root_key
-        || value_key.starts_with(&format!("{root_key}{}", std::path::MAIN_SEPARATOR))
+}
+
+fn canonicalize_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let existing = path.ancestors().find(|candidate| candidate.exists())?;
+    let canonical = existing.canonicalize().ok()?;
+    let tail = path.strip_prefix(existing).ok()?;
+    Some(canonical.join(tail))
 }
 
 /// 打开 v7 仓库时校验作品根的语义（纯代码，不改表）。
@@ -954,6 +1038,7 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
         .map_err(database_error)?;
     drop(statement);
 
+    let root_key = resolved_storage_root_key(root);
     let mut seen: Vec<(String, String)> = Vec::new();
     for (artwork_id, storage_root, migration_failed_reason) in rows {
         let Some(value) = storage_root else {
@@ -976,19 +1061,19 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
         if path.parent().is_none() || path.file_name().is_none() {
             return Err(format!("作品 {artwork_id} 的外置位置不能是磁盘根目录"));
         }
-        if is_inside_repository(root, &value) {
+        // 路径存在时按真实位置判定：junction 或符号链接可以指向仓库内部，词法前缀
+        // 却看不出这一点，写进记录后再打开就变成了“库内作品挂在库外”。
+        let key = resolved_storage_root_key(path);
+        if key_is_within(&root_key, &key) {
             return Err(format!("作品 {artwork_id} 的外置位置不能位于仓库目录内"));
         }
-        let key = storage_root_key(&value);
         for (other_id, other_key) in &seen {
             if *other_key == key {
                 return Err(format!(
                     "作品 {artwork_id} 与 {other_id} 指向同一个外置位置"
                 ));
             }
-            let nested = key.starts_with(&format!("{other_key}{}", std::path::MAIN_SEPARATOR))
-                || other_key.starts_with(&format!("{key}{}", std::path::MAIN_SEPARATOR));
-            if nested {
+            if key_is_within(other_key, &key) || key_is_within(&key, other_key) {
                 return Err(format!(
                     "作品 {artwork_id} 与 {other_id} 的外置位置互相嵌套"
                 ));
@@ -1502,6 +1587,116 @@ mod tests {
             .unwrap();
         let inside = validate_storage_roots(&connection, &root).unwrap_err();
         assert!(inside.contains("仓库目录内"), "{inside}");
+    }
+
+    /// junction 与符号链接同口径：`symlink_metadata` 不跟随它，`is_symlink()` 对它
+    /// 同样为真（name-surrogate 重解析点），所以占用统计会跳过它、载荷收集会拒绝它。
+    /// 这条用例把口径钉住——改成跟随的 `is_dir()` / `metadata()` 会立刻红。
+    /// 没有 junction 能力的平台跳过并注明。
+    #[test]
+    fn managed_usage_and_payload_collection_do_not_follow_directory_junctions() {
+        let directory = tempfile::tempdir().unwrap();
+        let artwork_root = directory.path().join("artwork root");
+        std::fs::create_dir_all(artwork_root.join("snapshots")).unwrap();
+        std::fs::write(artwork_root.join(ARTWORK_DATABASE_NAME), b"database").unwrap();
+        // 作品根之外的目录：junction 指到这里，里面的字节不属于这个作品。
+        let outside = directory.path().join("outside payload");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("a.lbc"), vec![0_u8; 8192]).unwrap();
+        let junction = artwork_root.join("snapshots").join("linked");
+        if let Err(error) =
+            crate::platform::test_support::junction_to_directory(&outside, &junction)
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+            return; // 该平台没有 junction：跳过用例，不伪造通过。
+        }
+
+        let usage = managed_usage(&artwork_root).expect("作品根可读");
+        assert_eq!(
+            usage.bytes,
+            b"database".len() as u64,
+            "junction 目标里的字节不能计入作品占用"
+        );
+        assert_eq!(usage.files, 1);
+        assert_eq!(usage.other_entries, 0);
+
+        // 运行时的作品根通常来自 `canonicalize`（Windows 上带 `\\?\` 前缀）：
+        // 同一个判定在规范化路径上必须照样生效。
+        let canonical = artwork_root.canonicalize().unwrap();
+        let usage = managed_usage(&canonical).expect("规范化作品根可读");
+        assert_eq!(usage.bytes, b"database".len() as u64);
+        assert_eq!(usage.files, 1);
+
+        let error = managed_payload_files(&artwork_root).unwrap_err();
+        assert!(error.contains("符号链接"), "{error}");
+        assert!(
+            error.contains(&display_path(&junction)),
+            "拒绝时必须点名是哪个条目：{error}"
+        );
+    }
+
+    /// `storage_root` 词法上看着在库外、经 junction 实际指向库内时必须拒绝：
+    /// 应用自己写入前会 canonicalize，这条挡住的是手工改坏或导入后才出现的 junction。
+    #[test]
+    fn storage_root_validation_resolves_junctions_before_comparing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let inner = root.join("artworks").join(TEST_ARTWORK_ID);
+        std::fs::create_dir_all(&inner).unwrap();
+        let link = directory.path().join("library link");
+        if let Err(error) = crate::platform::test_support::junction_to_directory(&inner, &link) {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+            return;
+        }
+        split_root_with_artworks(&root, &[(TEST_ARTWORK_ID, Some(&display_path(&link)))]);
+        let connection = Connection::open(database_path(&root)).unwrap();
+
+        let error = validate_storage_roots(&connection, &root).unwrap_err();
+        assert!(error.contains("仓库目录内"), "{error}");
+    }
+
+    /// 作品库 sidecar 的名单必须包含 `-journal`：强杀或断电会留下它，清理按
+    /// [`database_files`] 删除，占用统计按 [`is_managed_artwork_entry`] 识别。
+    #[test]
+    fn database_sidecars_include_the_rollback_journal() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join(ARTWORK_DATABASE_NAME);
+        let files = database_files(&database);
+        let expected: Vec<PathBuf> = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|suffix| {
+                let mut value = database.as_os_str().to_os_string();
+                value.push(suffix);
+                PathBuf::from(value)
+            })
+            .collect();
+        assert_eq!(files, expected);
+        for name in ARTWORK_DATABASE_SIDECARS {
+            assert!(is_managed_artwork_entry(name), "{name} 必须是受管条目");
+        }
+    }
+
+    /// 探针把「不存在」与「读不到」分开：前者是离线，后者不是。
+    #[test]
+    fn probe_artwork_root_distinguishes_missing_from_unreadable() {
+        let directory = tempfile::tempdir().unwrap();
+        let artwork = directory.path().join("piece");
+        let missing = probe_artwork_root(&artwork).unwrap_err();
+        assert!(artwork_root_unreachable(&missing), "{missing}");
+
+        std::fs::create_dir(&artwork).unwrap();
+        let without_database = probe_artwork_root(&artwork).unwrap_err();
+        assert!(
+            artwork_root_unreachable(&without_database),
+            "文件夹在、作品库不在仍是离线：{without_database}"
+        );
+        assert!(
+            probe_artwork_directory(&artwork).is_ok(),
+            "只要求文件夹在的入口必须放行"
+        );
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!artwork_root_unreachable(&denied), "读不到不能按离线处理");
     }
 
     #[test]

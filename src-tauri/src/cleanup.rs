@@ -1541,7 +1541,15 @@ fn remove_external_artwork_directory(
         return Err("库外作品目录不能位于作品仓库内部".into());
     }
     if !directory.exists() {
-        return Ok(());
+        // 读不到目录不等于“已经删干净”：盘可能没插，文件夹也可能被移走，权限变化
+        // 同样让 `exists` 为假。按成功出队会丢掉删除意图——盘再挂回来时受管文件仍在，
+        // 却再没有清理动作，界面上这一轮还显示删除成功。留队并写下原因，用户处理完
+        // 之后仍能从队列里重试。
+        return Err(format!(
+            "作品文件夹当前不可达（盘未连接、文件夹已移走或没有访问权限）；\
+             清理条目保留，可处理后重试：{}",
+            display_path(directory)
+        ));
     }
     if !directory.is_dir() {
         return Err("库外作品目录不再是文件夹".into());
@@ -3002,6 +3010,43 @@ mod tests {
 
         assert!(report.failures.is_empty(), "{report:?}");
         assert_eq!(report.pending_count, 0);
+        assert!(!external.exists(), "受管条目删完后空目录要移除");
+    }
+
+    /// 强杀或断电留下的 `-journal` 属于受管残留：清理必须把它一起删掉，否则目录
+    /// 判为非空、条目却已出队，文件成了没有重试入口的孤儿。
+    #[test]
+    fn external_directory_removes_a_leftover_rollback_journal() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("crash residue");
+        std::fs::create_dir_all(external.join("snapshots")).unwrap();
+        std::fs::write(external.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        std::fs::copy(
+            storage::artwork_database_path(&fixture.root, &fixture.artwork_id).unwrap(),
+            external.join(storage::ARTWORK_DATABASE_NAME),
+        )
+        .unwrap();
+        let journal = external.join("artwork.sqlite3-journal");
+        std::fs::write(&journal, b"rollback journal residue").unwrap();
+        let id = {
+            let mut connection = storage::open_repository(&fixture.root).unwrap();
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_external_directory(
+                &transaction,
+                &display_path(&external),
+                &fixture.artwork_id,
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+
+        let report = run(&fixture.root, &[id]).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.pending_count, 0);
+        assert!(!journal.exists(), "`-journal` 必须随作品库一起删除");
         assert!(!external.exists(), "受管条目删完后空目录要移除");
     }
 

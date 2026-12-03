@@ -233,11 +233,13 @@ pub(crate) fn run(
                 "升级暂存已过期：源根库指纹在构建后被修改，废弃暂存并重新构建；batch={}",
                 staging.batch_id
             );
-            state::remove_staging(&staging.directory)?;
+            // 提交已开始时暂存里记着已移进 `artworks/` 的作品库：丢弃暂存前先清掉它们，
+            // 否则重建后的提交会撞上残留的作品库，而线索随暂存一起消失。
+            discard_staging(root, &staging, &current)?;
         } else {
             match current.phase {
                 UpgradePhase::Building => {
-                    state::remove_staging(&staging.directory)?;
+                    discard_staging(root, &staging, &current)?;
                 }
                 UpgradePhase::AwaitingDecision => {
                     if request.action == UpgradeAction::Build {
@@ -457,13 +459,18 @@ fn already_upgraded(
     let active = state::read_root_batch_id(root)?;
     let mut staging = state::find_staging(root)?;
     // 根库已经替换、但进程在写 done.json 之前中断：以根库批次标识为准补写标记。
+    // `Committed` 也必须算——状态写成 `Committed` 后 `save_done` 失败只记 warn，
+    // 漏掉这一档会让暂存（连同旧根库备份）永远等不到正常退出的清理。阶段在这里只
+    // 用来确认提交确实发生过：根库批次标识与暂存一致时，两档都意味着根库已替换。
     if let (Some(staging), Some(current)) = (staging.as_mut(), active.as_ref()) {
         if staging.done.is_none()
             && current == &staging.batch_id
-            && staging
-                .state
-                .as_ref()
-                .is_some_and(|state| state.phase == UpgradePhase::CommitStarted)
+            && staging.state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    UpgradePhase::CommitStarted | UpgradePhase::Committed
+                )
+            })
         {
             let done = DoneMarker {
                 batch_id: staging.batch_id.clone(),
@@ -547,23 +554,52 @@ fn rollback_staging(
     current: Option<&UpgradeState>,
 ) -> Result<(), String> {
     if let Some(current) = current {
-        // 提交已经开始时，以「已迁移作品」为清理范围：重命名与状态写入之间有一个
-        // 很短的中断窗口，这时目标文件已存在但还没记进 `moved`。未开始提交时只清理
-        // 明确记录过的文件，避免碰到不属于本次升级的内容。
-        let candidates: Vec<&String> = if matches!(
-            current.phase,
-            UpgradePhase::CommitStarted | UpgradePhase::Committed
-        ) {
-            current.migrated.iter().collect()
-        } else {
-            current.moved.iter().collect()
-        };
-        for artwork_id in candidates {
+        for artwork_id in moved_artwork_candidates(current) {
             remove_moved_artwork_database(root, artwork_id)?;
             fault::hit(fault::DURING_ROLLBACK)?;
         }
     }
     state::remove_staging(&staging.directory)
+}
+
+/// 已移进 `artworks/` 的作品库的清理范围。
+///
+/// 提交已经开始时以「已迁移作品」为准：重命名与状态写入之间有一个很短的中断窗口，
+/// 这时目标文件已存在但还没记进 `moved`。未开始提交时只清理明确记录过的文件，避免
+/// 碰到不属于本次升级的内容。
+fn moved_artwork_candidates(current: &UpgradeState) -> &[String] {
+    if matches!(
+        current.phase,
+        UpgradePhase::CommitStarted | UpgradePhase::Committed
+    ) {
+        &current.migrated
+    } else {
+        &current.moved
+    }
+}
+
+/// 丢弃一个不再可信的暂存：先清已移进 `artworks/` 的作品库，再删暂存目录。
+///
+/// 顺序是关键：`moved` 只记在暂存里，暂存一删就再没有线索，之后 `rollback` 也会
+/// 因为没有暂存返回 `NothingToRollBack`，那些库会永远留在旧仓库的 `artworks/<id>/`
+/// 下。删除失败不阻止丢弃（暂存已经不可信），但残留必须写进调用方的错误里，不能让
+/// 失败文案继续说「旧仓库未变」而把文件留在那里。
+fn discard_staging(root: &Path, staging: &Staging, current: &UpgradeState) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for artwork_id in moved_artwork_candidates(current) {
+        if let Err(error) = remove_moved_artwork_database(root, artwork_id) {
+            log::warn!("丢弃升级暂存时无法清理作品 {artwork_id} 的作品库：{error}");
+            problems.push(format!("作品 {artwork_id} 的作品库未清理（{error}）"));
+        }
+    }
+    if let Err(error) = state::remove_staging(&staging.directory) {
+        problems.push(error);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("升级残留未能全部清理：{}", problems.join("；")))
+    }
 }
 
 fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), String> {
@@ -668,10 +704,13 @@ fn commit(
     progress("核对源仓库", 0, 1);
     let source_root = DatabaseFingerprint::capture(&storage::database_path(root))?;
     if source_root != current.source_root {
-        state::remove_staging(&staging.directory)?;
-        return Err(
-            "旧仓库在暂存后被修改，升级暂存已废弃；请重新运行升级（不会用旧快照覆盖新写入）".into(),
-        );
+        let residue = discard_staging(root, &staging, &current)
+            .err()
+            .map(|error| format!("；{error}"))
+            .unwrap_or_default();
+        return Err(format!(
+            "旧仓库在暂存后被修改，升级暂存已废弃；请重新运行升级（不会用旧快照覆盖新写入）{residue}"
+        ));
     }
     progress("核对源仓库", 1, 1);
 
@@ -679,9 +718,12 @@ fn commit(
     let payload = PayloadFingerprint::capture(root)?;
     let changed = current.payload.changed_artworks(&payload);
     if !changed.is_empty() {
-        state::remove_staging(&staging.directory)?;
+        let residue = discard_staging(root, &staging, &current)
+            .err()
+            .map(|error| format!("；{error}"))
+            .unwrap_or_default();
         return Err(format!(
-            "升级期间检测到作品载荷发生变化（{}），已中止提交；旧仓库未变",
+            "升级期间检测到作品载荷发生变化（{}），已中止提交；旧仓库未变{residue}",
             changed.join("、")
         ));
     }

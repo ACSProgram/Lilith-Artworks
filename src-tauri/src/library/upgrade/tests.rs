@@ -733,6 +733,73 @@ fn a_hard_stop_after_the_root_replacement_is_recovered_on_the_next_start() {
     assert_eq!(cleanup_committed(&fixture.root).unwrap(), 1);
 }
 
+/// 状态已写成 `Committed`、`done.json` 落盘前中断（`save_done` 失败只记 warn）：
+/// 标记缺失也必须在下次打开时补写，否则暂存连同旧根库备份永远等不到正常退出的清理。
+#[test]
+fn a_missing_done_marker_after_a_committed_state_is_backfilled() {
+    let fixture = seed(6, 1, false);
+    run_action(&fixture.root, UpgradeAction::Build).unwrap();
+    let done_path = fixture.staging().directory.join(state::DONE_FILE_NAME);
+    assert!(done_path.is_file());
+    // 与「根库已替换、状态已写 `Committed`、完成标记没写进去」的现场等价。
+    fs::remove_file(&done_path).unwrap();
+
+    let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
+
+    assert_eq!(report.status, UpgradeStatus::AlreadyUpgraded);
+    assert!(fixture.staging().done.is_some(), "缺失的完成标记必须补写");
+    assert_eq!(cleanup_committed(&fixture.root).unwrap(), 1);
+    assert!(state::find_staging(&fixture.root).unwrap().is_none());
+}
+
+/// 提交前复检失败会丢弃暂存，此前已移进 `artworks/` 的作品库必须一起清掉：
+/// `moved` 只记在暂存里，暂存删掉之后 `rollback` 只会返回 `NothingToRollBack`，
+/// 那些库就再没有自动收敛路径。
+#[test]
+fn a_discarded_staging_cleans_the_artwork_databases_it_moved() {
+    let fixture = seed(6, 1, false);
+    let directory = state::create_staging(&fixture.root, "discarded-batch").unwrap();
+    let mut current = UpgradeState::new(
+        "discarded-batch".into(),
+        CURRENT_SOURCE_VERSION,
+        DatabaseFingerprint::capture(&storage::database_path(&fixture.root)).unwrap(),
+        PayloadFingerprint::capture(&fixture.root).unwrap(),
+        1,
+    );
+    current.phase = UpgradePhase::CommitStarted;
+    current.authorization = Some(CommitAuthorization::User);
+    current.migrated = vec![fixture.artworks[0].clone()];
+    current.moved = vec![fixture.artworks[0].clone()];
+    state::save_state(&directory, &current).unwrap();
+
+    // 预置「作品库已移入、状态已记录」的现场。
+    let destination = storage::artwork_database_path(&fixture.root, &fixture.artworks[0]).unwrap();
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    let connection = storage::create_database(&destination).unwrap();
+    crate::library::schema::create_v7_artwork(&connection, &fixture.artworks[0]).unwrap();
+    drop(connection);
+
+    // 载荷在构建后被改动：复检失败，暂存作废。
+    fs::write(&fixture.payload, b"changed after build").unwrap();
+
+    let mut request = request(UpgradeAction::Continue);
+    request.delete_old_version = true;
+    let error = run_request(&fixture.root, request).unwrap_err();
+
+    assert!(error.contains("载荷发生变化"), "{error}");
+    assert!(
+        !destination.exists(),
+        "丢弃暂存必须连已移动的作品库一起清理"
+    );
+    assert!(state::find_staging(&fixture.root).unwrap().is_none());
+    assert_eq!(
+        version_of(&storage::database_path(&fixture.root)),
+        CURRENT_SOURCE_VERSION,
+        "旧仓库未变"
+    );
+    assert_eq!(fs::read(&fixture.payload).unwrap(), b"changed after build");
+}
+
 #[test]
 fn a_failed_self_check_keeps_the_old_root_for_the_next_attempt() {
     let fixture = seed(6, 1, false);

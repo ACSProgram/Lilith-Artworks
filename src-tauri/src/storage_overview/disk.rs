@@ -392,7 +392,8 @@ fn plan_lookup<'a>(plan: &'a DiskPlan, key: &str) -> Option<(StorageKind, &'a st
 ///
 /// 与 `cleanup::scan_unreferenced` 的遍历职责不同：后者只看 `artworks/` 下符合受管理
 /// 命名模式的候选，这里要统计仓库目录里的全部普通文件（含 SQLite、`temp/` 与未识别
-/// 文件）。两者都跳过符号链接与本进程的运行期文件。
+/// 文件）。两者都跳过符号链接（含 junction，`DirEntry::file_type` 对它同样报
+/// `is_symlink`）与本进程的运行期文件，指向库外的链接不能把目标目录算进仓库占用。
 fn collect_repository_files(
     root: &Path,
     cancelled: &impl Fn() -> bool,
@@ -477,4 +478,40 @@ fn add_category(categories: &mut HashMap<StorageKind, (u64, u64)>, kind: Storage
 fn add_artwork(artworks: &mut HashMap<String, u64>, artwork_id: &str, bytes: u64) {
     let entry = artworks.entry(artwork_id.to_owned()).or_default();
     *entry = entry.saturating_add(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 仓库目录里的 junction 与符号链接同口径跳过：目标目录在库外时，它的文件
+    /// 不能算进仓库占用。没有 junction 能力的平台跳过并注明。
+    #[test]
+    fn repository_scan_does_not_follow_directory_junctions() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(storage::DATABASE_NAME), b"root database").unwrap();
+        let outside = directory.path().join("outside payload");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("payload.bin"), vec![1_u8; 16384]).unwrap();
+        let junction = root.join("linked");
+        if let Err(error) =
+            crate::platform::test_support::junction_to_directory(&outside, &junction)
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+            return;
+        }
+
+        let files = collect_repository_files(&root, &|| false).unwrap();
+
+        assert!(
+            files
+                .iter()
+                .all(|file| file.path.file_name().and_then(|name| name.to_str())
+                    != Some("payload.bin")),
+            "junction 目标里的文件不能进入扫描结果"
+        );
+        assert_eq!(files.len(), 1, "只应统计仓库自己的根库");
+    }
 }
