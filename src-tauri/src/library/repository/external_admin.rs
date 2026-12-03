@@ -474,6 +474,7 @@ pub(crate) fn move_external_artwork_to_internal(
         let cleanup_id = cleanup::enqueue_external_directory(
             &transaction,
             &old_root_value,
+            artwork_id,
             "move_to_internal_cleanup",
         )?;
         transaction.commit().map_err(storage::database_error)?;
@@ -1044,12 +1045,13 @@ mod tests {
         let fixture = SplitFixture::new();
         let external = fixture._directory.path().join("old disk").join("Piece");
         fs::create_dir_all(&external).unwrap();
-        let _artwork_id = import_external(&fixture.root, &external);
+        let artwork_id = import_external(&fixture.root, &external);
         let old_root = display_path(&external.canonicalize().unwrap());
         {
             let mut connection = storage::open_repository(&fixture.root).unwrap();
             let transaction = connection.transaction().unwrap();
-            cleanup::enqueue_external_directory(&transaction, &old_root, "test:stale").unwrap();
+            cleanup::enqueue_external_directory(&transaction, &old_root, &artwork_id, "test:stale")
+                .unwrap();
             transaction.commit().unwrap();
         }
 

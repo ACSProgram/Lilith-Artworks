@@ -82,6 +82,10 @@ pub(crate) struct ScanCandidate {
 /// 用户需要看到完整路径、所属作品与期望摘要，才能判断这条记录是不是自己预期的
 /// 那次清理。所属作品按导出路径回查认证记录，查不到时为空（例如发布在建记录之前
 /// 就失败）。
+///
+/// `external_directory` 条目把同一列用作**作品身份摘要**（作品 ID 的 SHA-256），
+/// 执行前重开目标作品库核对；它不是被删文件的摘要，界面也不展示。两种语义按
+/// `path_kind` 分开，不要按「文件摘要」的含义改写或清理这一列。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PendingCleanupEntry {
@@ -154,19 +158,38 @@ pub(crate) fn enqueue_external_file(
 
 /// 登记一次「清理这个外置作品的受管数据」的授权。
 ///
-/// 入参是作品根的绝对路径。条目只表达意图，不代表整个目录会被删掉：执行时只删
-/// 受管条目，目录本身按“空了才移除”处理。它属于库外取值，因此**不参与自动重放**，
-/// 必须由用户勾选后凭显式 id 执行。
+/// 入参是作品根的绝对路径与该作品 ID。条目只表达意图，不代表整个目录会被删掉：
+/// 执行时只删受管条目，目录本身按“空了才移除”处理。它属于库外取值，因此**不参与
+/// 自动重放**，必须由用户勾选后凭显式 id 执行。
+///
+/// 作品 ID 折成身份摘要写进条目已有的 `expected_sha256`：同一个路径在另一个仓库里
+/// 被认领成另一件作品后，陈旧条目不能凭路径就删掉那件作品的数据。执行端重开
+/// `artwork.sqlite3` 重算摘要比对，不一致就拒绝。
 pub(crate) fn enqueue_external_directory(
     transaction: &Transaction<'_>,
     path: &str,
+    artwork_id: &str,
     reason: &str,
 ) -> Result<String, String> {
     let trimmed = path.trim();
     if !Path::new(trimmed).is_absolute() {
         return Err("库外作品目录必须是绝对路径".into());
     }
-    enqueue(transaction, EXTERNAL_DIRECTORY, trimmed, None, reason)
+    let identity = external_directory_identity(artwork_id);
+    enqueue(
+        transaction,
+        EXTERNAL_DIRECTORY,
+        trimmed,
+        Some(&identity),
+        reason,
+    )
+}
+
+/// `external_directory` 条目里的作品身份摘要：由作品 ID 折算，执行端用同一函数复核。
+///
+/// 摘要只在这里定义，入队与执行两侧不会因为口径不同而互相判成「另一件作品」。
+fn external_directory_identity(artwork_id: &str) -> String {
+    crate::digest::sha256_bytes(artwork_id.as_bytes())
 }
 
 /// 在事务内为一批「已释放引用的仓库文件」登记提交后删除意图。
@@ -546,9 +569,10 @@ fn run_split(
     let mut root_connection = storage::open_repository(root)?;
     let root_entries = load_pending_entries(&root_connection, &requested, explicit)?;
     if !root_entries.is_empty() {
-        // 根队列的目录条目是用户的显式授权：`repository_directory` 按仓库根删掉
-        // 库内作品的整个目录，`external_directory` 按绝对作品根只删受管条目。
-        // 两者都不参与自动重放，能走到这里都带着显式 id。
+        // 根队列的目录条目：`repository_directory` 按仓库根删掉库内作品的整个目录，
+        // `external_directory` 按绝对作品根只删受管条目。库内目录条目参与自动重放
+        // （失败留队、下次启动重试），能走到这里通常带着显式 id；库外目录条目只在
+        // 显式 id 下执行。
         cancelled = run_scope(
             &mut root_connection,
             root,
@@ -1414,7 +1438,9 @@ fn remove_entry(
             remove_repository_directory(root, &entry.path)
         }
         EXTERNAL_FILE => remove_external_file(&entry.path, entry.expected_sha256.as_deref()),
-        EXTERNAL_DIRECTORY => remove_external_artwork_directory(root, &entry.path),
+        EXTERNAL_DIRECTORY => {
+            remove_external_artwork_directory(root, &entry.path, entry.expected_sha256.as_deref())
+        }
         _ => Err("待清理条目的路径类型无效".into()),
     }
 }
@@ -1497,7 +1523,16 @@ fn resolve_cleanup_file(root: &Path, logical: &str) -> Result<PathBuf, String> {
 /// 其它文件不读、不报、不删。删完之后目录若“空”（忽略系统文件）才移除目录本身，
 /// 且用非递归删除——判定之后又冒出来的文件会让删除失败，目录与用户文件都保留。
 /// 任何一条受管条目删不掉都返回错误，条目留在队列可重试。
-fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), String> {
+///
+/// 动文件之前先核对身份：条目登记的作品 ID 摘要与文件夹里 `artwork.sqlite3` 记录的
+/// 身份必须一致。同一路径在另一个仓库里被认领成另一件外置作品时，陈旧条目的路径
+/// 仍然对得上，但文件夹里已经是别人的作品库与载荷——这时拒绝，不删一个字节。核对
+/// 在作品根锁内进行，认领与导入取同一把锁，因此不存在「核对通过、取锁之前」的窗口。
+fn remove_external_artwork_directory(
+    root: &Path,
+    value: &str,
+    expected_identity: Option<&str>,
+) -> Result<(), String> {
     let directory = Path::new(value);
     if !directory.is_absolute() {
         return Err("库外作品目录必须是绝对路径".into());
@@ -1515,7 +1550,6 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
     if directory.join(storage::DATABASE_NAME).is_file() {
         return Err("库外作品目录指向一个作品仓库，已拒绝清理".into());
     }
-
     // 动别人盘上的作品文件前先取作品根锁：另一个仓库正在打开同一作品时宁可
     // 留队，也不能从这里删掉它正读写的载荷。作品行可能已随永久删除消失，
     // 因此按条目里的绝对路径取锁，而不是经作品句柄；这条路径本身要清理的可能
@@ -1528,6 +1562,11 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
     )
     .map_err(|error| error.user_message())?;
 
+    // 身份核对放在锁内：认领与导入同样取这把锁，核对之后再有人把路径换成另一件
+    // 作品就必须等我们释放。锁外核对会给「核对通过、取锁之前」留一个窗口，那里
+    // 换进来的新内容会被当成已授权的一方删掉。
+    verify_external_artwork_identity(directory, expected_identity)?;
+
     let mut removed = 0_usize;
     let mut failures = Vec::new();
     for name in storage::ARTWORK_MANAGED_ENTRIES {
@@ -1536,10 +1575,19 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
         }
         removed += remove_managed_entry(&directory.join(name), &mut failures);
     }
-    // 作品库最后删：中途失败时下一次重放仍能认出这是哪个作品的数据。
+    // 作品库最后删，且只在其它受管条目全部删掉之后：中途失败留队时，下一次重试
+    // 还要靠它认出这是哪个作品的数据（身份核对）。sidecar 先于主库，否则删掉主库
+    // 却留下 sidecar 的失败会让条目再也核对不了身份。
     let database = directory.join(storage::ARTWORK_DATABASE_NAME);
-    for path in storage::database_files(&database) {
-        removed += remove_managed_entry(&path, &mut failures);
+    let mut database_files = storage::database_files(&database);
+    let database_main = database_files.remove(0);
+    if failures.is_empty() {
+        for path in &database_files {
+            removed += remove_managed_entry(path, &mut failures);
+        }
+    }
+    if failures.is_empty() {
+        removed += remove_managed_entry(&database_main, &mut failures);
     }
     if let Some(error) = failures.first() {
         return Err(format!(
@@ -1550,6 +1598,57 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
     // 收尾要在释放作品锁之后：锁文件仍被本进程占用时删不掉，目录也就“不是空的”。
     drop(_lock);
     finalize_external_directory(root, directory)
+}
+
+/// 核对库外作品目录里作品库的身份与条目登记的身份摘要是否一致。
+///
+/// 目录里没有作品库时**留队**：没有身份就无法证明这些载荷属于入队那件作品，
+/// 删掉可能替另一件作品执行了删除。旧条目（alpha.3 之前入队）没有登记摘要，
+/// 没有可核对的对象，按原行为执行并记一条 warn——否则那些陈旧条目会永远删不掉。
+fn verify_external_artwork_identity(
+    directory: &Path,
+    expected_identity: Option<&str>,
+) -> Result<(), String> {
+    let Some(expected) = expected_identity else {
+        log::warn!(
+            "待清理条目没有登记作品身份，按原行为清理：{}",
+            display_path(directory)
+        );
+        return Ok(());
+    };
+    let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+    if !database.is_file() {
+        // 上一轮已经删掉作品库与其余受管条目、条目却因进程中断留在队列里时，
+        // 这里没有任何可删的数据：放行让收尾按“空则移除”处理，不把空目录永远
+        // 卡在队列里。还有任一受管条目在就不放行——那时删它就是替未知的作品执行删除。
+        if !external_directory_has_managed_entries(directory) {
+            return Ok(());
+        }
+        return Err("作品库文件不存在，无法核对作品身份".into());
+    }
+    let identity = storage::read_artwork_identity(&database)?;
+    let actual = external_directory_identity(&identity);
+    if actual.eq_ignore_ascii_case(expected) {
+        return Ok(());
+    }
+    Err(format!(
+        "库外作品目录已是另一件作品（{identity}）的作品根，已拒绝清理"
+    ))
+}
+
+/// 目录里是否还有本应用受管的条目（六项加作品库 sidecar）。
+///
+/// 只用元数据判定，不打开任何文件：身份核对失败时用它区分「已清空、只剩用户文件」
+/// 与「仍是某个作品的数据」。
+fn external_directory_has_managed_entries(directory: &Path) -> bool {
+    for name in storage::ARTWORK_MANAGED_ENTRIES {
+        if fs::symlink_metadata(directory.join(name)).is_ok() {
+            return true;
+        }
+    }
+    storage::database_files(&directory.join(storage::ARTWORK_DATABASE_NAME))
+        .iter()
+        .any(|path| fs::symlink_metadata(path).is_ok())
 }
 
 /// 删除一条受管条目：目录递归删除、文件与链接只删链接本身。不存在的视为已清理。
@@ -2857,6 +2956,169 @@ mod tests {
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(report.failures[0].error.contains("作品仓库"), "{report:?}");
         assert!(repository.join(storage::DATABASE_NAME).is_file());
+    }
+
+    /// 条目登记的身份与文件夹里作品库的身份一致时才删除：这是「转到库内」留下的
+    /// 源文件夹的正常路径，删干净后条目出队、目录随之移除。
+    #[test]
+    fn external_directory_deletes_when_the_recorded_identity_matches() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("moved piece");
+        std::fs::create_dir_all(external.join("snapshots")).unwrap();
+        std::fs::write(external.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        std::fs::copy(
+            storage::artwork_database_path(&fixture.root, &fixture.artwork_id).unwrap(),
+            external.join(storage::ARTWORK_DATABASE_NAME),
+        )
+        .unwrap();
+        let id = {
+            let mut connection = storage::open_repository(&fixture.root).unwrap();
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_external_directory(
+                &transaction,
+                &display_path(&external),
+                &fixture.artwork_id,
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+        let recorded: Option<String> = fixture
+            .root_connection()
+            .query_row(
+                "SELECT expected_sha256 FROM pending_file_cleanup WHERE id = ?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            recorded.as_deref(),
+            Some(external_directory_identity(&fixture.artwork_id).as_str()),
+            "入队时必须登记作品身份摘要"
+        );
+
+        let report = run(&fixture.root, &[id]).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.pending_count, 0);
+        assert!(!external.exists(), "受管条目删完后空目录要移除");
+    }
+
+    /// 同一路径在另一个仓库里被认领成另一件作品后，陈旧条目只按路径对得上：
+    /// 必须拒绝，一个字节都不删，条目留队。
+    #[test]
+    fn external_directory_refuses_a_path_held_by_another_artwork() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("reused path");
+        std::fs::create_dir_all(external.join("snapshots")).unwrap();
+        std::fs::write(external.join("snapshots").join("a.lbc"), b"payload").unwrap();
+        std::fs::copy(
+            storage::artwork_database_path(&fixture.root, &fixture.artwork_id).unwrap(),
+            external.join(storage::ARTWORK_DATABASE_NAME),
+        )
+        .unwrap();
+        // 条目登记的是另一件作品（模拟路径被另一件作品接管后留下的旧授权）。
+        let other_artwork_id = storage::new_id();
+        let id = {
+            let mut connection = storage::open_repository(&fixture.root).unwrap();
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_external_directory(
+                &transaction,
+                &display_path(&external),
+                &other_artwork_id,
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+
+        let report = run(&fixture.root, &[id.clone()]).unwrap();
+
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(
+            report.failures[0].error.contains("另一件作品"),
+            "{report:?}"
+        );
+        assert!(external.join("snapshots").join("a.lbc").is_file());
+        assert!(external.join(storage::ARTWORK_DATABASE_NAME).is_file());
+        assert_eq!(report.pending_count, 1, "拒绝后条目必须留队");
+        assert_eq!(list_pending(&fixture.root).unwrap()[0].id, id);
+    }
+
+    /// 作品库不见了或读不出来时无法核对身份：留队并写明原因，受管条目原样保留。
+    /// 旧条目（没有登记摘要）没有可核对的对象，按原行为清理。
+    #[test]
+    fn external_directory_stays_queued_when_the_artwork_database_is_unreadable() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let directory = fixture._directory.path().join("no database");
+        std::fs::create_dir_all(directory.join("snapshots")).unwrap();
+        let payload = directory.join("snapshots").join("a.lbc");
+        std::fs::write(&payload, b"payload").unwrap();
+
+        let missing = {
+            let mut connection = storage::open_repository(&fixture.root).unwrap();
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_external_directory(
+                &transaction,
+                &display_path(&directory),
+                &fixture.artwork_id,
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+        let report = run(&fixture.root, &[missing.clone()]).unwrap();
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(
+            report.failures[0].error.contains("无法核对作品身份"),
+            "{report:?}"
+        );
+        assert!(payload.is_file());
+        assert_eq!(report.pending_count, 1);
+
+        // 换成一份不是数据库的字节：同样核对不了，同样留队。
+        std::fs::write(
+            directory.join(storage::ARTWORK_DATABASE_NAME),
+            b"not a database",
+        )
+        .unwrap();
+        let report = run(&fixture.root, &[missing.clone()]).unwrap();
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(payload.is_file());
+        assert_eq!(report.pending_count, 1);
+    }
+
+    /// 上一轮把受管条目删干净却因中断把条目留在队列里：目录里只剩用户文件时不再
+    /// 卡在身份核对上，条目按收尾出队、文件夹与用户文件都保留。
+    #[test]
+    fn external_directory_dequeues_a_folder_without_managed_entries() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let directory = fixture._directory.path().join("cleaned leftover");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("notes.txt"), b"user file").unwrap();
+        let id = {
+            let mut connection = storage::open_repository(&fixture.root).unwrap();
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_external_directory(
+                &transaction,
+                &display_path(&directory),
+                &fixture.artwork_id,
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+
+        let report = run(&fixture.root, &[id]).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.pending_count, 0);
+        assert!(directory.join("notes.txt").is_file());
+        assert!(directory.is_dir(), "只剩用户文件时目录必须保留");
     }
 
     /// 外置作品的队列取不到作品根锁时整块跳过，但必须计数回报：用户点「全部重试」

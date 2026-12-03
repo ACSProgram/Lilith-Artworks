@@ -76,7 +76,18 @@ entries for the reader; they are not a template every entry has to fill.
   a repository, instead of falling back to the folder-picker title for both.
 - Choosing an older repository from the settings page while another repository is still
   configured now shows upgrade progress: the runtime event bridge follows the probed
-  candidate path instead of the configured one.
+  candidate path, and the upgrade command stamps its events with the same candidate path
+  it was given instead of the configured repository. Both entry paths — switching from
+  the settings page and picking an old repository on a first launch — now reach the
+  progress bar, keep the operation ID, and cancel the running upgrade.
+- Retrying a failed folder cleanup for an external artwork reopens `artwork.sqlite3` under
+  the artwork root lock and refuses to delete when the folder has since become another
+  artwork's root; the entry stays queued with the reason and files are untouched. A missing
+  or unreadable artwork database counts as unverifiable and also stays queued, and the
+  artwork database is now deleted only after every other managed entry succeeded, so a retry
+  can still verify whose data it is. Entries queued before this change carry no identity and
+  keep the
+  previous behavior with a logged warning.
 
 ## 0.4.0-alpha.2 - 2026-12-02
 

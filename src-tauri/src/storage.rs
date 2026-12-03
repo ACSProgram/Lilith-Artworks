@@ -725,6 +725,31 @@ impl ArtworkHandle {
     }
 }
 
+/// 核对一个作品库说的是哪个作品，只读身份、不改内容。
+///
+/// 用于在删改之前确认「这个作品根仍属于入队时那件作品」。连接以读写方式打开是
+/// 为了满足 WAL 恢复（只读打开在 `-wal` 残留时会直接失败），但不切换
+/// `journal_mode`：被核对的文件夹可能是另一件作品的根，核对本身不该改动它。
+pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, String> {
+    if !database.is_file() {
+        return Err("作品库文件不存在，无法核对作品身份".into());
+    }
+    let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(database_error)?;
+    connection
+        .execute_batch("PRAGMA busy_timeout = 5000;")
+        .map_err(database_error)?;
+    let identity: Option<String> = connection
+        .query_row(
+            "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    identity.ok_or_else(|| "作品数据库缺少 artwork_meta 身份记录，无法核对作品身份".into())
+}
+
 pub(crate) fn verify_artwork_meta(
     connection: &Connection,
     expected_artwork_id: &str,

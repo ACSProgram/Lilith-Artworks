@@ -143,7 +143,14 @@
   否则拒绝删除（`storage::resolve_managed_artwork_path`）。根队列有两种目录条目：库内作品的
   `artworks/<id>`（`repository_directory`）按仓库根递归删除整个目录；外置作品的
   `external_directory` 存作品根的绝对路径，只删六项受管条目，目录“空”才用非递归删除移除。
-  两者都是用户的显式授权、都不参与自动重放，只有显式 id 才执行。
+  `external_directory` 入队时把作品 ID 折成身份摘要写进 `expected_sha256`，执行前在作品根锁内
+  重开 `artwork.sqlite3` 核对 `artwork_meta` 身份，文件夹里已是另一件作品时拒绝、条目留队——
+  同一个路径在不同仓库里被认领成别的作品时不会按路径删掉那件作品的数据（认领与导入取同一把
+  锁，核对之后没有换内容的窗口）。作品库缺失或读不出
+  时按「无法核对」留队（目录里已没有任何受管条目时按已清理收尾，不把空目录卡在队列里）；
+  作品库排在最后删，失败留队后仍能核对身份。只有库外目录
+  （`external_directory`）不参与自动重放，必须凭显式 id 执行；库内文件与目录清理失败后
+  会在下次启动时自动重试，失败条目留在队列里可手动重试。
 - **判空口径**：`storage::directory_is_empty_ignoring_system_files` 忽略
   `desktop.ini` / `Thumbs.db` / `.DS_Store`（`storage::IGNORED_SYSTEM_FILES`，导入侧的
   “空目录”判定读同一份清单）与作品级锁的运行时文件，除此之外任何条目（含空子目录）都算
@@ -300,7 +307,11 @@ lock 管不到“另一个仓库正在同一目录里认领或新建”，并发
   `repository` 域；提交阶段开始后界面不再提供取消。升级跑在仓库前台任务上，取消位与整仓
   备份共用同一个任务令牌，因此界面复用 `cancel_backup_operation`。进度标签只保留阶段名，
   字节数、节点数与文件计数不拼进标签；前端统一用 `formatProgressPercent` 显示一位小数
-  百分比，原始的 `current / total` 只用于进度条比例和取消匹配。
+  百分比，原始的 `current / total` 只用于进度条比例和取消匹配。事件信封的仓库 key 按**命令
+  传入的候选路径**盖章（`spawn_for_repository`），不读设置里的仓库：主界面里换到旧版本仓库
+  或首启直接选旧仓库时，设置里仍是旧地址或为空，前端按候选路径过滤会把整段进度丢掉。界面
+  在 `upgrading` 阶段另按任务列表（全仓 `userOperation`）取一次 `operationId` 兜底，
+  避免单一事件丢失时取消静默无效。
 - **自检与清理**：`run_startup_self_check` 在 `oldRootKept` 时运行；通过后正常退出由
   `confirm_app_shutdown` 调 `cleanup_committed` 删除旧根库。失败时保留旧根库并允许重试。
 - **退出**：`quit_application` 直接结束进程，不经过「关闭窗口即隐藏到托盘」。

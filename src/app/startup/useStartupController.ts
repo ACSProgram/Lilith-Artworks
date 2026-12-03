@@ -65,6 +65,8 @@ export function useStartupController(): StartupController {
   const [backupOperationId, setBackupOperationId] = useState<string | null>(null);
   const [repositoryRevision, setRepositoryRevision] = useState(0);
   const mounted = useRef(true);
+  /** 本次升级命令发出的时刻；任务列表兜底只认这之后启动的全仓任务。 */
+  const upgradeStartedAt = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -139,6 +141,32 @@ export function useStartupController(): StartupController {
         if (!disposed && task) {
           setBackupOperationId((current) => current ?? task.operationId);
           setProgress({ label: task.progressLabel ?? "正在准备备份", current: task.progressCurrent, total: task.progressTotal });
+        }
+      } catch { /* Operation result remains authoritative. */ }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 500);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [phase]);
+
+  // 升级没有独立的运行任务种类：`operationStarted` 事件是 operationId 的主要来源，
+  // 任务列表只是兜底，避免单一事件丢失时取消按钮静默无效。兜底只取本次升级开始
+  // 之后启动的全仓 `userOperation` 任务，别的全局写不会被当成取消目标。
+  useEffect(() => {
+    if (phase !== "upgrading") return undefined;
+    let disposed = false;
+    const poll = async () => {
+      try {
+        const runtime = await appApi.getBackupRuntimeStatus();
+        const startedAt = upgradeStartedAt.current;
+        const task = runtime.tasks?.find(
+          (item) => item.taskKind === "userOperation"
+            && item.scope === "global"
+            && item.operationId
+            && item.startedMs >= startedAt,
+        );
+        if (!disposed && task) {
+          setBackupOperationId((current) => current ?? task.operationId);
         }
       } catch { /* Operation result remains authoritative. */ }
     };
@@ -228,6 +256,7 @@ export function useStartupController(): StartupController {
   ) => {
     const path = startup?.path ?? "";
     if (!path) return;
+    upgradeStartedAt.current = Date.now();
     setPhase("upgrading");
     setBackupOperationId(null);
     setError(null);
@@ -250,8 +279,9 @@ export function useStartupController(): StartupController {
     }
   }, [handleUpgradeReport, startup?.path]);
 
-  // 提交阶段开始后执行器不再检查取消，界面也不再显示这个按钮。operationStarted
-  // 事件是取消目标的唯一来源；升级没有独立的任务种类，猜任务列表会取消错对象。
+  // 提交阶段开始后执行器不再检查取消，界面也不再显示这个按钮。取消目标以
+  // `operationStarted` 事件为主，任务列表兜底为辅（见上方 `upgrading` 阶段的
+  // 轮询）；两者都没有时按钮不做任何事，不去猜一个 id。
   const cancelUpgrade = useCallback(async () => {
     if (!backupOperationId) return;
     try {

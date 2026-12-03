@@ -193,7 +193,9 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   headless 的 `upgrade-repository` 走同一执行器。开始界面探测到过期租约时要求用户显式清除
   （`clear_stale_startup_maintenance`）或接管后重试。
 - `CommandContext` 携带 `OperationId`、`OperationDomain`、当前运行分类、`CancelToken` 与仓库 key；
-  use-case 只能通过它取得已加锁的 `RepositorySession`，不再自行读取设置或拼锁。
+  use-case 只能通过它取得已加锁的 `RepositorySession`，不再自行读取设置或拼锁。仓库 key 一般
+  取自设置里的仓库；目标不是当前设置仓库的命令（升级到探测到的候选仓库）经
+  `spawn_for_repository` 按命令传入的路径盖章，前端按同一路径过滤事件。
 - typed `CommandError` 携带稳定 `code`、`kind`、用户文案、`retryable`、operation id 与可选结构化
   `data`（目前用于升级「需要决策」时随错误返回成功/失败作品清单）。Tauri 适配器
   仍把错误归一为字符串（保持 0.2 的 `invoke` 失败形态与文案）；结构化字段进入事件和日志。前端

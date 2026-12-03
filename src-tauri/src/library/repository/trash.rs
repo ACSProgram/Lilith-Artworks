@@ -315,6 +315,7 @@ fn enqueue_artwork_cleanup(
             Ok(vec![cleanup::enqueue_external_directory(
                 transaction,
                 &storage_root,
+                artwork_id,
                 "permanent_artwork_cleanup",
             )?])
         }

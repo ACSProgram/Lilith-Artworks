@@ -91,8 +91,12 @@ pub(crate) async fn run_startup_upgrade(
 ) -> Result<crate::library::upgrade::UpgradeReport, String> {
     let action = UpgradeAction::parse(&action).map_err(|error| error.to_string())?;
     let coordinator = coordinator.inner().clone();
+    // 事件信封按候选仓库盖章，不读设置：主界面里换到旧版本仓库、首启直接选旧仓库
+    // 时设置里仍是旧地址（或为空），前端按候选路径过滤就会丢掉整段进度与
+    // `operationId`。候选路径与 `StartupState.path` 是同一个字符串。
+    let repository = Path::new(path.trim()).to_path_buf();
     coordinator
-        .spawn(OperationDomain::Repository, move |context| {
+        .spawn_for_repository(OperationDomain::Repository, &repository, move |context| {
             usecases::startup::run_upgrade(
                 context,
                 &path,

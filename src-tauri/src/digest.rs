@@ -62,6 +62,16 @@ pub(crate) fn sha256_reader_without_cancel(reader: impl Read) -> io::Result<Stri
     })
 }
 
+/// 一段内存字节的 SHA-256（大写十六进制），与 [`sha256_reader`] 同一编码口径。
+///
+/// 供「没有文件、只有身份字符串」的场景使用：例如把作品 ID 折成待清理条目里的
+/// 身份摘要，执行前重算一次就能判断目标文件夹是否仍是同一件作品。
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode_upper(hasher.finalize())
+}
+
 /// 一次顺序读取同时累计完整 SHA-256 与首尾各 64 KiB 的抽样输入。
 pub(crate) struct SamplingDigest {
     full: Sha256,

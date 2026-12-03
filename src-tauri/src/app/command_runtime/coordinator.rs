@@ -137,6 +137,36 @@ impl OperationCoordinator {
         }
     }
 
+    /// 以显式仓库路径执行一个命令：事件信封的 `repositoryKey` 按这个路径盖章，
+    /// 不读设置里的仓库。
+    ///
+    /// 升级的目标是探测到的候选仓库，可能还不是设置里的仓库（主界面里换到旧版本
+    /// 仓库、首启直接选旧仓库）。前端事件桥按候选路径过滤，后端若仍按设置盖章，
+    /// `operationStarted` / `operationProgress` 会被整段丢掉：进度条不动、
+    /// `operationId` 记不到、取消静默无效。只有「目标不是当前设置仓库」的命令用
+    /// 这个入口，其余命令保持按设置盖章。
+    pub(crate) async fn spawn_for_repository<T, F>(
+        &self,
+        domain: OperationDomain,
+        repository: &Path,
+        operation: F,
+    ) -> Result<T, CommandError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&CommandContext) -> Result<T, CommandError> + Send + 'static,
+    {
+        let coordinator = self.clone();
+        let repository_key = Some(display_path(repository));
+        match tauri::async_runtime::spawn_blocking(move || {
+            coordinator.execute_with_key(domain, repository_key, operation)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(CommandError::internal(format!("任务异常结束：{error}"))),
+        }
+    }
+
     /// 同步执行入口。headless 与单元测试直接调用它；GUI 的命令线程也只经
     /// [`Self::spawn`] 进入这里。
     pub(crate) fn execute<T>(
@@ -144,12 +174,23 @@ impl OperationCoordinator {
         domain: OperationDomain,
         operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        let repository_key = self.repository_key();
+        self.execute_with_key(domain, repository_key, operation)
+    }
+
+    /// 以显式仓库 key 执行：事件信封与命令上下文都按传入的 key 盖章。
+    fn execute_with_key<T>(
+        &self,
+        domain: OperationDomain,
+        repository_key: Option<String>,
+        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         let operation_id = OperationId::new();
         let cancel = CancelToken::for_backup(
             self.inner.backup_state.clone(),
             operation_id.as_str().to_owned(),
         );
-        self.execute_with_operation_id(domain, operation_id, cancel, operation)
+        self.execute_with_operation_id(domain, operation_id, cancel, repository_key, operation)
     }
 
     /// 允许调用方提供取消来源（无头闸门）或测试用的独立令牌。
@@ -160,7 +201,14 @@ impl OperationCoordinator {
         cancel: CancelToken,
         operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.execute_with_operation_id(domain, OperationId::new(), cancel, operation)
+        let repository_key = self.repository_key();
+        self.execute_with_operation_id(
+            domain,
+            OperationId::new(),
+            cancel,
+            repository_key,
+            operation,
+        )
     }
 
     fn execute_with_operation_id<T>(
@@ -168,9 +216,9 @@ impl OperationCoordinator {
         domain: OperationDomain,
         operation_id: OperationId,
         cancel: CancelToken,
+        repository_key: Option<String>,
         operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        let repository_key = self.repository_key();
         let started = Instant::now();
         let context = CommandContext {
             coordinator: self.clone(),
@@ -1355,6 +1403,49 @@ mod tests {
         }));
         assert_eq!(events[0].version, 1);
         assert_eq!(events[0].operation_id, events[2].operation_id);
+    }
+
+    /// 升级的目标是探测到的候选仓库，可能还不是设置里的仓库。事件信封与命令上下文
+    /// 都必须按候选路径盖章，前端按候选路径过滤才收得到进度与取消目标。
+    #[test]
+    fn an_explicit_repository_key_overrides_the_settings_path_in_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings_root = directory.path().join("settings repository");
+        let candidate = directory.path().join("candidate repository");
+        let mut settings = crate::app::settings::AppSettings::default();
+        settings.repository_path = settings_root.to_string_lossy().into_owned();
+        let app_state = AppState::new(
+            settings,
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+        let sink = Arc::new(RecordingSink::default());
+        let coordinator =
+            OperationCoordinator::new(app_state, BackupState::default(), sink.clone());
+        let expected = display_path(&candidate);
+        let settings_key = display_path(&settings_root);
+
+        coordinator
+            .execute_with_key(
+                OperationDomain::Repository,
+                Some(expected.clone()),
+                |context| {
+                    assert_eq!(context.repository_key.as_deref(), Some(expected.as_str()));
+                    Ok::<_, CommandError>(())
+                },
+            )
+            .unwrap();
+
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.repository_key.as_deref() == Some(expected.as_str())),
+            "{events:?}"
+        );
+        assert_ne!(expected, settings_key);
     }
 
     #[test]
