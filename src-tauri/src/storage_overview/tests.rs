@@ -847,6 +847,53 @@ fn split_overview_reports_an_unavailable_artwork_database() {
     assert_eq!(overview.unavailable_artworks, vec![fixture.artwork_id]);
 }
 
+/// 作品记录里的身份不是合法 UUID 时，`ArtworkHandle::new` 就已经失败。这条路径
+/// 也必须列入 `unavailable_artworks`：记录口径照常显示它、磁盘口径把它的载荷记进
+/// 总账，跳过它只会让两个页签的数字对不上，用户还看不出是哪件作品。
+#[test]
+fn split_overview_reports_an_artwork_with_an_unreadable_identity() {
+    const BROKEN_ID: &str = "broken-artwork";
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let now = storage::now_ms().unwrap();
+    let connection = fixture.root_connection();
+    connection
+        .execute(
+            "INSERT INTO library_nodes
+               (id, parent_id, kind, title, position, created_ms, updated_ms)
+             VALUES (?1, NULL, 'artwork', 'Broken', 1, ?2, ?2)",
+            params![BROKEN_ID, now],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO artworks (id, created_ms, updated_ms) VALUES (?1, ?2, ?2)",
+            params![BROKEN_ID, now],
+        )
+        .unwrap();
+    drop(connection);
+    let artwork_root = storage::artwork_directory(&fixture.root, BROKEN_ID).unwrap();
+    fs::create_dir_all(artwork_root.join("snapshots")).unwrap();
+    fs::write(artwork_root.join("snapshots/node.lbc"), vec![0_u8; 64]).unwrap();
+
+    let overview = overview(&fixture.root).unwrap();
+    assert_eq!(
+        overview.unavailable_artworks,
+        vec![BROKEN_ID.to_owned()],
+        "身份坏掉的作品不能从记录口径里静默消失"
+    );
+    let scan = scan_disk(&fixture.root, || false, |_, _| {}).unwrap();
+    assert_eq!(
+        scan.unavailable_artworks,
+        vec![BROKEN_ID.to_owned()],
+        "磁盘口径同样读不到这件作品的作品库，两个页签要指向同一个原因"
+    );
+    assert!(
+        scan.other_breakdown.unrecognized_bytes >= 64,
+        "它的载荷仍在盘上，只是读不出归属：{:?}",
+        scan.other_breakdown
+    );
+}
+
 /// 空间页分两栏：库内作品的载荷在仓库目录里走磁盘口径，外置作品只报记录口径与
 /// 可达性。外置作品的受管文件不能被误报成「记录了但磁盘上没找到」。
 #[test]

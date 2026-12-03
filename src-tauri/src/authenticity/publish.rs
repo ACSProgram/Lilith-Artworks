@@ -147,8 +147,8 @@ pub(crate) fn publish(
         // 库外输出清理意图只能进根队列（v7 作品库队列拒绝 external_file），
         // 作品库内副本清理意图进所属作品库。两个库无法共用事务，先提交根队列，
         // 作品库入队失败时回滚根队列意图再返回。
-        let mut root_connection =
-            storage::open_repository(root).map_err(AuthenticityError::Task)?;
+        let mut root_connection = storage::open_repository(root)
+            .map_err(|error| AuthenticityError::Task(error.into()))?;
         let root_transaction = root_connection
             .transaction()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
@@ -163,7 +163,9 @@ pub(crate) fn publish(
             .commit()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
         let stored_id = (|| {
-            let mut connection = handle.open_data().map_err(AuthenticityError::Task)?;
+            let mut connection = handle
+                .open_data()
+                .map_err(|error| AuthenticityError::Task(error.into()))?;
             let transaction = connection
                 .transaction()
                 .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;

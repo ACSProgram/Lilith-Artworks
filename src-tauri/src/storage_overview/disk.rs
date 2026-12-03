@@ -103,8 +103,9 @@ fn split_disk_plan(
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
-            Err(_) => {
+            Err(error) => {
                 // 根库里出现无法解析的 id（空串）与作品库不可读同类：跳过并计入。
+                log::warn!("作品 {artwork_id} 的作品句柄不可用，跳过磁盘计划：{error}");
                 unavailable_artworks.push(artwork_id);
                 continue;
             }

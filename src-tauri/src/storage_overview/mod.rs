@@ -438,7 +438,13 @@ fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
-            Err(_) => continue,
+            Err(error) => {
+                // 身份记录坏了同样算这件作品不可用：静默跳过会让它在记录口径里
+                // 照常显示、在磁盘口径里却消失，两个页签的数字就再也对不上。
+                log::warn!("作品 {artwork_id} 的作品句柄不可用，跳过空间统计：{error}");
+                unavailable_artworks.push(artwork_id);
+                continue;
+            }
         };
         let connection = match handle.open_data() {
             Ok(connection) => connection,

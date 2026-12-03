@@ -53,10 +53,27 @@ entries for the reader; they are not a template every entry has to fill.
   repository, so a save during an upgrade is rejected before any projection replay or `temp/` sweep runs.
 - An external artwork whose root is unreachable is skipped by the scheduler for that round instead of being
   retried as a branch failure: no failure is recorded, no retry backoff is advanced, and no completion event
-  is emitted, so a folder on an unmounted disk no longer counts against the branch's health.
+  is emitted, so a folder on an unmounted disk no longer counts against the branch's health. The skipped
+  branch also gets an in-process five-minute backoff: its due time no longer moves, so without it every round
+  picked the same branch and starved the other due branches until the disk came back.
 - The idle integrity check now advances per artwork — shared barrier plus per-artwork gate and lock, rotating
   by oldest pending node — so a write to one artwork no longer waits for a batch verifying another. An
   artwork that is offline or being written in this process is skipped while the rest of the batch continues.
+- Repository-format rejections, artwork-version mismatches, duplicate artwork IDs, and folders already used
+  or nested by another artwork now carry a typed class, so the command layer reports `conflict` /
+  `repository_invalid` instead of whatever a Chinese keyword table guessed from the message; a transient
+  `database is locked` while opening the source artwork for move-to-library is retryable `repository_busy`.
+  The wording table stays only as the fallback for errors that still cross layers as strings.
+- Batch relocation no longer drops folders it cannot read: a corrupt `artwork.sqlite3`, or one without an
+  artwork identity, is reported with its path and reason, so "did not match" and "broken database" are
+  distinguishable instead of both shrinking the candidate count.
+- The space overview counts an artwork whose handle cannot be built (its identity is not a valid id) as
+  unavailable, so the record column no longer drops a row whose payload the disk column still accounts for
+  under unrecognized files.
+- Artwork-id enumeration applies `migration_failed_reason` only on a split repository: a v6 single-database
+  repository no longer fails `no such column` when listing artworks, active artworks or backup scope.
+- The pin-board DDS scrub treats a migration-failed artwork as skipped, so its DDS files are no longer
+  reported as orphans to be cleaned up.
 
 ## 0.4.0-alpha.3 - 2026-12-03
 

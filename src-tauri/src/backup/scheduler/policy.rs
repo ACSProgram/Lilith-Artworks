@@ -21,6 +21,12 @@ pub(super) const USER_ACTIVITY_SILENCE_MS: i64 = 10 * 1000;
 pub(super) const WRITE_GATE_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 用户取消后台任务后的短暂退避：不把整支队列一起停 60 秒，也避免立刻重跑。
 pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(5);
+/// 作品根不可达（外置盘没插、库文件缺失）时的进程内退避。
+///
+/// 它只改「这一轮选哪条分支」：不写分支失败、不推进 `retry_at`，盘插回来后按正常
+/// 周期恢复。没有它时，这类分支的 `due_at` 停在过去，会一直占住最早到期位置，
+/// 其它到期分支永远拿不到执行机会——调度器每轮选中它、空转一次，再重新选中它。
+pub(super) const UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// 空闲完整性检查前，仓库最近一次历史写入至少需要静默的时长（10 分钟）。
 /// 这是防抖而不是频率：连续提交会让窗口永不就绪，因此从 0.2 的「head 静默」
 /// 放宽为「仓库静默」。
@@ -93,7 +99,12 @@ pub(super) fn select_due_branch(
         if storage::unattended_source_path_rejection(&branch.source_path).is_some() {
             continue;
         }
-        let due_at = due_at_ms(&branch, now, state);
+        let mut due_at = due_at_ms(&branch, now, state);
+        // 作品根不可达的分支按进程内退避推迟：它的 `due_at` 本身不会前进（不写
+        // 失败、不推进 retry_at），必须在这里挪开，否则它会永远压在队首。
+        if let Some(until) = state.unavailable_until(&branch.id, now) {
+            due_at = due_at.max(until);
+        }
         heap.push(DeadlineEntry {
             due_at,
             last_check_ms: branch.last_check_ms.unwrap_or(0),

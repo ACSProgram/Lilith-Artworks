@@ -43,8 +43,8 @@ use self::idle::{
 };
 use self::policy::{
     audit_threshold, due_at_ms, select_due_branch, verify_precedes_backup, CANCEL_RETRY,
-    ERROR_RETRY, FOREGROUND_YIELD_BACKOFF, IDLE_RECHECK, USER_ACTIVITY_SILENCE_MS,
-    WRITE_GATE_RELEASE_TIMEOUT,
+    ERROR_RETRY, FOREGROUND_YIELD_BACKOFF, IDLE_RECHECK, UNAVAILABLE_BACKOFF,
+    USER_ACTIVITY_SILENCE_MS, WRITE_GATE_RELEASE_TIMEOUT,
 };
 
 pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
@@ -254,16 +254,21 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                     }
                     continue;
                 }
-                // 作品根不可达（外置盘没挂、库文件缺失、权限不足）：本轮跳过，
-                // 不写分支失败、不推进失败退避，等盘插回来按正常周期恢复。
-                // 这里也不发完成事件——没有任何备份真正发生。
+                // 作品根不可达（外置盘没挂、库文件缺失、权限不足）：不写分支失败、
+                // 不推进失败退避，等盘插回来按正常周期恢复。这里也不发完成事件——
+                // 没有任何备份真正发生。
+                //
+                // 但也不能只是每轮重选它：它的 `due_at` 停在过去，会一直占住最早
+                // 到期位置，其它到期分支永远拿不到机会。给一份带期限的进程内退避，
+                // 让本轮重新选中别的到期分支；没有别的任务时按这个截止时刻等待。
                 Ok(OwnerAttempt::Unavailable(_root)) => {
+                    let until = now.saturating_add(
+                        i64::try_from(UNAVAILABLE_BACKOFF.as_millis()).unwrap_or(i64::MAX),
+                    );
+                    state.defer_unavailable_branch(&branch_id, until);
                     log::debug!(
                         "automatic backup skipped branch {branch_id}: artwork root is unavailable"
                     );
-                    if !state.wait_scheduler(ERROR_RETRY) {
-                        break;
-                    }
                     continue;
                 }
                 Err(error) => {
@@ -2062,6 +2067,45 @@ mod tests {
         assert!(due.is_none());
         assert_eq!(next_due, Some(now + 30_000));
         assert_eq!(due_count, 0);
+    }
+
+    #[test]
+    fn an_unavailable_branch_backoff_lets_another_due_branch_run() {
+        use super::policy::UNAVAILABLE_BACKOFF;
+
+        let now = 10_000_000;
+        let state = BackupState::default();
+        // offline 分支的 due_at 停在过去（盘拔出后既不写失败也不推进退避）：
+        // 没有进程内退避时它每轮都被选中，healthy 永远轮不到。
+        state.defer_unavailable_branch(
+            "offline",
+            now + i64::try_from(UNAVAILABLE_BACKOFF.as_millis()).unwrap(),
+        );
+        let branches = vec![
+            scheduled_branch("offline", Some(1), Some(now - 10_000)),
+            scheduled_branch("healthy", Some(1), Some(now - 1)),
+        ];
+        let (due, next_due, due_count) = select_due_branch(branches, now, &state);
+        assert_eq!(due.as_deref(), Some("healthy"));
+        assert_eq!(next_due, Some(now - 1));
+        assert_eq!(due_count, 1);
+
+        // 只剩离线分支时等待点落在退避截止：不空转，也不把它当成到期任务。
+        let branches = vec![scheduled_branch("offline", Some(1), Some(now - 10_000))];
+        let (due, next_due, due_count) = select_due_branch(branches, now, &state);
+        assert!(due.is_none());
+        assert_eq!(next_due, Some(now + UNAVAILABLE_BACKOFF.as_millis() as i64));
+        assert_eq!(due_count, 0);
+
+        // 退避到期后重新成为候选：盘插回来就按正常周期恢复。
+        let branches = vec![scheduled_branch("offline", Some(1), Some(now - 10_000))];
+        let (due, _, due_count) = select_due_branch(
+            branches,
+            now + UNAVAILABLE_BACKOFF.as_millis() as i64,
+            &state,
+        );
+        assert_eq!(due.as_deref(), Some("offline"));
+        assert_eq!(due_count, 1);
     }
 
     #[test]

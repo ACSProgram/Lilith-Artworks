@@ -202,6 +202,11 @@ export function ExternalArtworkSettingsPage({
           {lastExternalRelocation.unmatchedCandidates.map((path) => (
             <small key={path}>未匹配的文件夹：{path}</small>
           ))}
+          {lastExternalRelocation.unreadableCandidates.map((candidate) => (
+            <small key={candidate.path} className="is-danger-text">
+              读不出来的文件夹：{candidate.path}（{candidate.reason}）
+            </small>
+          ))}
         </div>
       )}
       {lastExternalMove && (

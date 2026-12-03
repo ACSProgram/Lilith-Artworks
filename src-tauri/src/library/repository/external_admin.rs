@@ -82,6 +82,17 @@ pub(crate) struct RelocationFailure {
     pub(crate) reason: String,
 }
 
+/// 新目录里「像作品、却读不出来」的文件夹：作品库打不开，或里面没有可识别的身份。
+///
+/// 它与 [`RelocationFailure`] 分开：那是「这件作品没配上文件夹」，这是「这个文件夹
+/// 配不上任何作品」，两者对用户的下一步完全不同。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UnreadableCandidate {
+    pub(crate) path: String,
+    pub(crate) reason: String,
+}
+
 /// 批量重新定位的结果：配对上并改完的、离线但没配上的、以及新目录里多出来的作品库。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +103,9 @@ pub(crate) struct ExternalRelocationReport {
     pub(crate) failed: Vec<RelocationFailure>,
     /// 新目录里能打开、但没有对应到任何离线作品的作品文件夹。
     pub(crate) unmatched_candidates: Vec<String>,
+    /// 新目录里有作品库、却打不开或没有身份的文件夹。跳过它们不能再是静默的：
+    /// 用户否则只看到 `candidate_count` 变小，分不清「配不上」与「坏库」。
+    pub(crate) unreadable_candidates: Vec<UnreadableCandidate>,
 }
 
 /// 转到库内的结果。
@@ -249,7 +263,7 @@ pub(crate) fn relocate_external_artworks_by_directory(
     // 写进记录的却是仓库内的规范路径，下次开库被 validate_storage_roots 拒绝。
     let directory = canonical_candidate_directory(directory)?;
     validate_candidate_directory_root(root, &directory)?;
-    let candidates = scan_candidate_directories(Path::new(&directory))?;
+    let (candidates, unreadable_candidates) = scan_candidate_directories(Path::new(&directory))?;
     let expected_version = storage::repository_schema_version(root)?;
     let connection = storage::open_repository(root)?;
     let mut statement = connection
@@ -344,6 +358,7 @@ pub(crate) fn relocate_external_artworks_by_directory(
         relocated,
         failed,
         unmatched_candidates,
+        unreadable_candidates,
     })
 }
 
@@ -353,7 +368,7 @@ pub(crate) fn move_external_artwork_to_internal(
     root: &Path,
     artwork_id: &str,
     cancelled: impl Fn() -> bool,
-) -> Result<ExternalMoveReport, String> {
+) -> Result<ExternalMoveReport, storage::ClassifiedError> {
     let (title, old_root) = load_external_artwork(root, artwork_id)?;
     let old_path = PathBuf::from(&old_root);
     if !storage::artwork_root_has_database(&old_path) {
@@ -372,7 +387,6 @@ pub(crate) fn move_external_artwork_to_internal(
         "move-to-internal",
     )
     .map_err(|error| error.user_message())?;
-
     // 动源文件之前先按作品库里的身份确认这个文件夹仍是这个作品：盘插错或文件夹被
     // 换掉时，同一个路径下可能是另一个作品的数据，先按待清理条目删源文件、清空
     // 队列就是替它执行删除，而源侧删除不可逆。校验在锁内做，与后续 checkpoint、
@@ -381,7 +395,15 @@ pub(crate) fn move_external_artwork_to_internal(
     {
         let handle = storage::ArtworkHandle::new(root, artwork_id)?;
         handle.open().map_err(|error| {
-            format!("转到库内前必须能按这个作品打开作品库：{error}（未做任何改动）")
+            // 保留打开失败的分类：作品库被短暂占用仍是可重试的 `repository_busy`，
+            // 版本/身份不符属于仓库失效；不能因为这句话里有「必须」被当成输入错误。
+            storage::ClassifiedError::new(
+                error.class(),
+                format!(
+                    "转到库内前必须能按这个作品打开作品库：{}（未做任何改动）",
+                    error.message()
+                ),
+            )
         })?;
     }
 
@@ -409,7 +431,8 @@ pub(crate) fn move_external_artwork_to_internal(
         if available < estimated_bytes {
             return Err(format!(
                 "作品仓库所在磁盘空间不足：需要 {estimated_bytes} 字节，可用 {available} 字节"
-            ));
+            )
+            .into());
         }
     }
 
@@ -429,7 +452,8 @@ pub(crate) fn move_external_artwork_to_internal(
             return Err(format!(
                 "作品仓库所在磁盘空间不足：需要 {bytes} 字节，可用 {available} 字节；\
                  {UNCHANGED_RECORD_NOTE}。"
-            ));
+            )
+            .into());
         }
     }
 
@@ -491,7 +515,8 @@ pub(crate) fn move_external_artwork_to_internal(
             return Err(format!(
                 "{error}；{}，{UNCHANGED_RECORD_NOTE}。",
                 remove_internal_target(&target)
-            ));
+            )
+            .into());
         }
     };
 
@@ -735,8 +760,11 @@ fn read_candidate_schema_version(connection: &Connection) -> Option<i64> {
         .ok()
 }
 
-fn scan_candidate_directories(directory: &Path) -> Result<Vec<CandidateArtwork>, String> {
+fn scan_candidate_directories(
+    directory: &Path,
+) -> Result<(Vec<CandidateArtwork>, Vec<UnreadableCandidate>), String> {
     let mut candidates = Vec::new();
+    let mut unreadable = Vec::new();
     let entries = fs::read_dir(directory)
         .map_err(|error| format!("无法读取所选文件夹：{error}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -753,19 +781,33 @@ fn scan_candidate_directories(directory: &Path) -> Result<Vec<CandidateArtwork>,
             continue;
         }
         // 每个候选只开一次连接：身份与版本都从这同一个连接里读。
-        let Ok(connection) = storage::open_database(&database) else {
-            log::warn!(
-                "批量重新定位跳过无法打开的作品库：{}",
-                display_path(&database)
-            );
-            continue;
+        let connection = match storage::open_database(&database) {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!(
+                    "批量重新定位跳过无法打开的作品库：{}：{error}",
+                    display_path(&database)
+                );
+                unreadable.push(UnreadableCandidate {
+                    path: display_path(&path),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
         };
-        let Ok(artwork_id) = read_candidate_artwork_id(&connection) else {
-            log::warn!(
-                "批量重新定位跳过无法识别身份的作品库：{}",
-                display_path(&database)
-            );
-            continue;
+        let artwork_id = match read_candidate_artwork_id(&connection) {
+            Ok(artwork_id) => artwork_id,
+            Err(error) => {
+                log::warn!(
+                    "批量重新定位跳过无法识别身份的作品库：{}：{error}",
+                    display_path(&database)
+                );
+                unreadable.push(UnreadableCandidate {
+                    path: display_path(&path),
+                    reason: format!("作品库缺少可识别的身份：{error}"),
+                });
+                continue;
+            }
         };
         let version = read_candidate_schema_version(&connection);
         candidates.push(CandidateArtwork {
@@ -774,7 +816,7 @@ fn scan_candidate_directories(directory: &Path) -> Result<Vec<CandidateArtwork>,
             version,
         });
     }
-    Ok(candidates)
+    Ok((candidates, unreadable))
 }
 
 /// 统计候选目录与显示路径时保持与导入侧同一套校验：绝对、非设备、非盘根、
@@ -995,7 +1037,21 @@ mod tests {
     use std::{cell::RefCell, fs};
 
     use super::*;
+    use crate::app::command_runtime::{CommandError, CommandErrorKind};
     use crate::library::test_support::SplitFixture;
+
+    /// 打开作品库失败时保留原始分类：临时占用可重试，版本不符是仓库失效；
+    /// 不能被「转到库内前必须……」里的「必须」判成输入错误。
+    fn assert_move_error_class(
+        error: storage::ClassifiedError,
+        kind: CommandErrorKind,
+        code: &str,
+    ) {
+        let message = error.message().to_owned();
+        let error = CommandError::from(error);
+        assert_eq!(error.kind, kind, "{message}");
+        assert_eq!(error.code, code, "{message}");
+    }
 
     fn import_external(root: &Path, directory: &Path) -> String {
         let title = directory
@@ -1507,5 +1563,132 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining, 1, "候选作品库的待清理条目不能被丢弃");
+    }
+
+    /// 批量重新定位不能静默跳过读不出来的候选：坏库与无身份库要单独列出来，
+    /// 与「配不上」和「无关目录」区分开，否则用户只看到 `candidate_count` 变小。
+    #[test]
+    fn batch_relocation_reports_unreadable_candidates() {
+        let fixture = SplitFixture::new();
+        let external = fixture._directory.path().join("offline disk").join("Piece");
+        fs::create_dir_all(&external).unwrap();
+        import_external(&fixture.root, &external);
+        fs::remove_dir_all(&external).unwrap();
+
+        let parent = fixture._directory.path().join("backup");
+        fs::create_dir_all(&parent).unwrap();
+        let corrupt = parent.join("corrupt");
+        fs::create_dir_all(&corrupt).unwrap();
+        fs::write(
+            corrupt.join(storage::ARTWORK_DATABASE_NAME),
+            b"not a database",
+        )
+        .unwrap();
+        let anonymous = parent.join("anonymous");
+        fs::create_dir_all(&anonymous).unwrap();
+        {
+            let connection =
+                storage::create_database(&anonymous.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+            connection
+                .execute("CREATE TABLE unrelated (value TEXT)", [])
+                .unwrap();
+        }
+        // 没有作品库的普通目录不是候选，也不该被误报成「坏库」。
+        let unrelated = parent.join("notes");
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(unrelated.join("notes.txt"), b"notes").unwrap();
+
+        let report = relocate_external_artworks_by_directory(&fixture.root, &parent).unwrap();
+
+        assert_eq!(report.candidate_count, 0);
+        assert_eq!(
+            report.failed.len(),
+            1,
+            "离线作品仍要按「没配上」单列：{:?}",
+            report.failed
+        );
+        assert_eq!(report.unreadable_candidates.len(), 2);
+        let corrupt_entry = report
+            .unreadable_candidates
+            .iter()
+            .find(|candidate| candidate.path.ends_with("corrupt"))
+            .expect("坏库要出现在读不出来的候选里");
+        assert!(
+            corrupt_entry.reason.contains("not a database"),
+            "{:?}",
+            report.unreadable_candidates
+        );
+        let anonymous_entry = report
+            .unreadable_candidates
+            .iter()
+            .find(|candidate| candidate.path.ends_with("anonymous"))
+            .expect("无身份库要出现在读不出来的候选里");
+        assert!(
+            anonymous_entry.reason.contains("缺少可识别的身份"),
+            "{:?}",
+            report.unreadable_candidates
+        );
+        assert!(
+            report
+                .unmatched_candidates
+                .iter()
+                .all(|path| !path.contains("notes")),
+            "没有作品库的目录不是候选：{:?}",
+            report.unmatched_candidates
+        );
+    }
+
+    /// 源作品库由更新版本创建：打开失败是仓库失效，文案里的「必须」不该把它
+    /// 判成用户输入问题。
+    #[test]
+    fn move_to_internal_reports_an_older_database_as_repository_invalid() {
+        let fixture = SplitFixture::new();
+        let external = fixture._directory.path().join("usb").join("Older");
+        fs::create_dir_all(&external).unwrap();
+        let artwork_id = import_external(&fixture.root, &external);
+        {
+            let connection =
+                storage::open_database(&external.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+            connection
+                .execute(
+                    "UPDATE artwork_meta SET value = '6' WHERE key = 'schema_version'",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
+            .expect_err("版本不符必须中止在动源文件之前");
+        assert!(error.contains("必须能按这个作品打开作品库"), "{error}");
+        assert!(error.contains("尚未升级"), "{error}");
+        assert_move_error_class(error, CommandErrorKind::Repository, "repository_invalid");
+        assert!(external.join(storage::ARTWORK_DATABASE_NAME).is_file());
+    }
+
+    /// 另一个进程正持有源作品库时，这是一次可重试的占用，不是「操作失败」。
+    /// `repository_busy` 让管理页与重试策略知道等一会儿再来，而不是把作品判成损坏。
+    ///
+    /// 走的是真实打开路径，因此会等满 `busy_timeout`（5 秒）才失败；这是断言
+    /// 「占用被识别为可重试」的代价，不用桩替换。
+    #[test]
+    fn move_to_internal_reports_a_locked_database_as_busy() {
+        let fixture = SplitFixture::new();
+        let external = fixture._directory.path().join("usb").join("Locked");
+        fs::create_dir_all(&external).unwrap();
+        let artwork_id = import_external(&fixture.root, &external);
+        let database = external.join(storage::ARTWORK_DATABASE_NAME);
+        let holder = Connection::open(&database).unwrap();
+        holder
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
+            .expect_err("作品库被独占时必须中止");
+        holder.execute_batch("ROLLBACK;").unwrap();
+        assert!(
+            error.contains("database is locked"),
+            "必须是数据库占用造成的失败：{error}"
+        );
+        assert_move_error_class(error, CommandErrorKind::Busy, "repository_busy");
     }
 }

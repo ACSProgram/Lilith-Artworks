@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt,
     fs::{self, File},
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -596,6 +597,109 @@ pub(crate) fn is_split_repository(root: &Path) -> Result<bool, String> {
     Ok(repository_schema_version(root)? == SPLIT_SCHEMA_VERSION)
 }
 
+/// 领域拒绝的稳定分类。命令层据此给出 `kind` / `code`，不依赖用户文案里的关键词。
+///
+/// `Legacy` 表示领域层没有给出分类：命令层仍按既有兜底表理解这句旧文案。新代码要在
+/// 明确的拒绝点给出分类，只有跨模块的既有字符串错误才会落到 `Legacy`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorClass {
+    Legacy,
+    Conflict,
+    RepositoryInvalid,
+    Busy,
+}
+
+/// 带分类的领域错误：文案保持原样，分类只走结构化通道。
+///
+/// 它既能换成 `String`（中间层仍可返回 `Result<_, String>`），也能在命令边界换成
+/// `CommandError`；分类在明确拒绝点标出，而不是事后按中文措辞猜。
+#[derive(Debug, Clone)]
+pub(crate) struct ClassifiedError {
+    class: ErrorClass,
+    message: String,
+}
+
+impl ClassifiedError {
+    pub(crate) fn new(class: ErrorClass, message: impl Into<String>) -> Self {
+        Self {
+            class,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn class(&self) -> ErrorClass {
+        self.class
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub(crate) fn legacy(message: impl Into<String>) -> Self {
+        Self::new(ErrorClass::Legacy, message)
+    }
+
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self::new(ErrorClass::Conflict, message)
+    }
+
+    pub(crate) fn repository_invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorClass::RepositoryInvalid, message)
+    }
+
+    /// 分类通道的读侧：测试断言文案时不必先转成字符串。
+    #[cfg(test)]
+    pub(crate) fn contains(&self, needle: &str) -> bool {
+        self.message.contains(needle)
+    }
+}
+
+impl fmt::Display for ClassifiedError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClassifiedError {}
+
+impl From<String> for ClassifiedError {
+    fn from(message: String) -> Self {
+        Self::legacy(message)
+    }
+}
+
+impl From<&str> for ClassifiedError {
+    fn from(message: &str) -> Self {
+        Self::legacy(message)
+    }
+}
+
+impl From<ClassifiedError> for String {
+    fn from(error: ClassifiedError) -> Self {
+        error.message
+    }
+}
+
+/// 数据库错误的分类：锁冲突是暂时占用，命令层要给出可重试的 `repository_busy`，
+/// 不能按文案再猜一次。
+fn database_error_class(error: &rusqlite::Error) -> ErrorClass {
+    match error {
+        rusqlite::Error::SqliteFailure(inner, _)
+            if matches!(
+                inner.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            ErrorClass::Busy
+        }
+        _ => ErrorClass::Legacy,
+    }
+}
+
+fn classified_database_error(error: rusqlite::Error) -> ClassifiedError {
+    ClassifiedError::new(database_error_class(&error), database_error(error))
+}
+
 /// 数据库主文件与它的 SQLite sidecar（`-wal` / `-shm` / `-journal`）。
 ///
 /// 三者都是主文件的同一类残留：清理要一并删掉，占用统计与备份跳过口径也共读同
@@ -625,7 +729,7 @@ pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), 
 }
 
 /// 打开仓库根库。根级仓储（作品树、根投影、根队列）只经这里取连接。
-pub(crate) fn open_repository(root: &Path) -> Result<Connection, String> {
+pub(crate) fn open_repository(root: &Path) -> Result<Connection, ClassifiedError> {
     open_database(&database_path(root))
 }
 
@@ -633,9 +737,9 @@ pub(crate) fn open_repository(root: &Path) -> Result<Connection, String> {
 ///
 /// 由 [`open_repository`]、[`ArtworkHandle::open`] 与拆库升级路径（打开旧库、工作
 /// 副本与暂存作品库）使用：领域模块不得自行拼作品库路径或直接 `Connection::open`。
-pub(crate) fn open_database(database: &Path) -> Result<Connection, String> {
+pub(crate) fn open_database(database: &Path) -> Result<Connection, ClassifiedError> {
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(database_error)?;
+        .map_err(classified_database_error)?;
     configure(&connection)?;
     Ok(connection)
 }
@@ -644,8 +748,8 @@ pub(crate) fn open_database(database: &Path) -> Result<Connection, String> {
 ///
 /// 只用于新仓库初始化与拆库暂存的空白根库/作品库；普通命令一律经
 /// [`open_repository`] 或 [`open_database`] 打开既有文件，不隐式创建。
-pub(crate) fn create_database(database: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(database).map_err(database_error)?;
+pub(crate) fn create_database(database: &Path) -> Result<Connection, ClassifiedError> {
+    let connection = Connection::open(database).map_err(classified_database_error)?;
     configure(&connection)?;
     Ok(connection)
 }
@@ -750,7 +854,7 @@ impl ArtworkHandle {
     /// v6 单库仓库的作品数据仍在根库；v7 拆库后由作品库承载。判据是构造句柄时
     /// 读到的根库版本（`legacy_paths`），不在这里再开一次根库：版本号是唯一判据——
     /// 升级残留或未提交的作品库不会让旧仓库误走多库路径。
-    pub(crate) fn open_data(&self) -> Result<Connection, String> {
+    pub(crate) fn open_data(&self) -> Result<Connection, ClassifiedError> {
         if self.legacy_paths {
             open_repository(&self.repository_root)
         } else {
@@ -762,7 +866,7 @@ impl ArtworkHandle {
     ///
     /// 身份不一致（同一个文件夹里是另一个作品）通常意味着盘或文件夹插错；版本不一致
     /// 意味着旧程序读新库或新程序读未升级的库。两者都不猜测、不回落到“空作品”。
-    pub(crate) fn open(&self) -> Result<Connection, String> {
+    pub(crate) fn open(&self) -> Result<Connection, ClassifiedError> {
         let connection = open_database(&self.database_path())?;
         verify_artwork_meta(&connection, &self.artwork_id)?;
         if let Some(expected) = self.expected_schema_version {
@@ -813,7 +917,7 @@ pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, String> {
 pub(crate) fn verify_artwork_meta(
     connection: &Connection,
     expected_artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), ClassifiedError> {
     let identity: Option<String> = connection
         .query_row(
             "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",
@@ -821,22 +925,29 @@ pub(crate) fn verify_artwork_meta(
             |row| row.get(0),
         )
         .optional()
-        .map_err(database_error)?;
+        .map_err(classified_database_error)?;
     match identity {
         Some(id) if id == expected_artwork_id => Ok(()),
-        Some(id) => Err(format!(
+        // 同一个位置上登记的作品对不上：仍是记录冲突，保留既有分类与文案。
+        Some(id) => Err(ClassifiedError::conflict(format!(
             "作品数据库身份不匹配：目录登记为 {expected_artwork_id}，库内记录为 {id}；\
              请确认作品文件夹是否放在正确的磁盘或位置上"
+        ))),
+        None => Err(ClassifiedError::legacy(
+            "作品数据库缺少 artwork_meta 身份记录",
         )),
-        None => Err("作品数据库缺少 artwork_meta 身份记录".into()),
     }
 }
 
 /// 作品库版本守卫：作品库版本必须等于根库版本。
 ///
 /// 高于根库说明它由更新版本创建，低于根库说明它尚未升级；两种情况下按旧列读取
-/// 都会写坏数据，因此直接拒绝并给出可行动的方向。
-pub(crate) fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), String> {
+/// 都会写坏数据，因此直接拒绝并给出可行动的方向。两个方向都属于仓库失效
+/// （`repository_invalid`），不能落到默认的内部错误。
+pub(crate) fn verify_artwork_version(
+    connection: &Connection,
+    expected: i64,
+) -> Result<(), ClassifiedError> {
     let version: Option<i64> = connection
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM artwork_meta WHERE key = 'schema_version'",
@@ -844,23 +955,24 @@ pub(crate) fn verify_artwork_version(connection: &Connection, expected: i64) -> 
             |row| row.get(0),
         )
         .optional()
-        .map_err(database_error)?;
-    let version = version.ok_or("作品数据库缺少 artwork_meta 版本记录")?;
+        .map_err(classified_database_error)?;
+    let version =
+        version.ok_or_else(|| ClassifiedError::legacy("作品数据库缺少 artwork_meta 版本记录"))?;
     if version == expected {
         return Ok(());
     }
     if version > expected {
-        Err(format!(
+        Err(ClassifiedError::repository_invalid(format!(
             "该作品由更新版本的软件创建（v{version}，当前仓库 v{expected}）；请先升级仓库后再打开"
-        ))
+        )))
     } else {
-        Err(format!(
+        Err(ClassifiedError::repository_invalid(format!(
             "该作品尚未升级（v{version}，当前仓库 v{expected}）；请先完成仓库升级"
-        ))
+        )))
     }
 }
 
-pub(crate) fn configure(connection: &Connection) -> Result<(), String> {
+pub(crate) fn configure(connection: &Connection) -> Result<(), ClassifiedError> {
     connection
         .execute_batch(
             // `busy_timeout` 要在其它语句之前：切 `journal_mode` 需要取锁，另一个
@@ -871,7 +983,7 @@ pub(crate) fn configure(connection: &Connection) -> Result<(), String> {
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;",
         )
-        .map_err(database_error)?;
+        .map_err(classified_database_error)?;
     Ok(())
 }
 

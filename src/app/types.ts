@@ -410,12 +410,18 @@ export interface RelocationFailure {
   reason: string;
 }
 
+export interface UnreadableCandidate {
+  path: string;
+  reason: string;
+}
+
 export interface ExternalRelocationReport {
   directory: string;
   candidateCount: number;
   relocated: RelocatedArtwork[];
   failed: RelocationFailure[];
   unmatchedCandidates: string[];
+  unreadableCandidates: UnreadableCandidate[];
 }
 
 export interface ExternalMoveReport {

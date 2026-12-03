@@ -201,6 +201,10 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   `data`（目前用于升级「需要决策」时随错误返回成功/失败作品清单）。Tauri 适配器
   仍把错误归一为字符串（保持 0.2 的 `invoke` 失败形态与文案）；结构化字段进入事件和日志。前端
   `invokeCommand` 识别结构化错误对象时重建为带可选字段的 `Error`，字符串错误原样保留。
+  领域层在明确拒绝点返回 `storage::ClassifiedError`（`ErrorClass` 为 `conflict` /
+  `repository_invalid` / `busy`，旧语义兜底为 `legacy`），命令层按分类直接映射 `kind` / `code`，
+  不再按中文措辞猜；`busy` 由 `rusqlite` 的 `DatabaseBusy` / `DatabaseLocked` 判定，映射到可
+  重试的 `repository_busy`；仍返回字符串的旧通道落到 `Legacy`，继续走 `from_legacy` 的兜底表。
 - `AppEvent` v1 信封字段（repository key、operation id、domain、phase、current/total、
   cancellable、completion revision）与首批事件（`operationStarted` / `operationProgress` /
   `operationFinished` / `repositoryChanged` / `cleanupQueueChanged`）已冻结；事件消费侧只做订阅

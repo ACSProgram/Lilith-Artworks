@@ -105,3 +105,4 @@
 | [2026-12-02-0.4-alpha.2-batches-7-9.md](records/2026-12-02-0.4-alpha.2-batches-7-9.md) | 0.4 批 7–9 的实施与验证记录：作品级调度与长任务池、识别投影、素材板文字样式、后续修正，以及 alpha.2 切分。 |
 | [2026-12-03-0.4-batches-10-12-external-artworks.md](records/2026-12-03-0.4-batches-10-12-external-artworks.md) | 0.4 批 10–12 的实施与一次只读审查后的整改：作品根底座、生命周期、备份与锁；离线判据统一、中性状态、认领零写入、转库内文案与中止、按原位置分组与等价键统一，以及判定不改的三条。 |
 | [2026-12-03-0.4-alpha.3-closeout.md](records/2026-12-03-0.4-alpha.3-closeout.md) | 0.4.0-alpha.3 收尾：清理条目的作品身份核对、升级事件仓库 key 同源与清理重放口径纠偏；附自动验证结果、切分动作与未覆盖项。 |
+| [2026-12-03-0.4-alpha4-offline-scheduler-backoff.md](records/2026-12-03-0.4-alpha4-offline-scheduler-backoff.md) | 离线外置作品长期占住调度候选：`due_at` 不前进导致每轮重新选中、其它到期分支拿不到机会；加 5 分钟进程内退避（不改失败记录、重启清空），契约并入 `history-and-backup.md`。 |

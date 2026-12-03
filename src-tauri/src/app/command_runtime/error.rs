@@ -228,6 +228,31 @@ impl From<&str> for CommandError {
     }
 }
 
+/// 领域层已经给出分类的错误：直接按分类映射，不再按文案猜一次。
+///
+/// `ErrorClass::Legacy` 是旧字符串通道，仍交给 [`CommandError::from_legacy`] 的兜底表；
+/// 明确拒绝点（仓库失效、记录冲突、数据库暂时被占用）不再依赖中文关键词。
+impl From<crate::storage::ClassifiedError> for CommandError {
+    fn from(error: crate::storage::ClassifiedError) -> Self {
+        use crate::storage::ErrorClass;
+
+        let message = error.message().to_owned();
+        match error.class() {
+            ErrorClass::Legacy => Self::from_legacy(message),
+            ErrorClass::Conflict => {
+                Self::new(CommandErrorKind::Conflict, "conflict", message, false)
+            }
+            ErrorClass::RepositoryInvalid => Self::new(
+                CommandErrorKind::Repository,
+                "repository_invalid",
+                message,
+                false,
+            ),
+            ErrorClass::Busy => Self::busy(message),
+        }
+    }
+}
+
 impl fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)

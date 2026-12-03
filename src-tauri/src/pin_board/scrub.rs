@@ -45,10 +45,17 @@ pub(crate) fn scrub_board_dds(
     let mut skipped_artworks = HashSet::new();
     let mut artwork_roots: HashMap<String, PathBuf> = HashMap::new();
     if split {
+        // 拆库迁移失败的作品仍留在根库里，载荷也仍在盘上：`artwork_ids` 已把它们
+        // 排除，这里必须显式登记为「跳过」，否则它们的画板 DDS 会被统计成孤儿。
+        skipped_artworks.extend(crate::library::migration_failed_artwork_ids(root)?);
         for artwork_id in crate::library::artwork_ids(root)? {
             let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
                 Ok(handle) => handle,
-                Err(_) => continue,
+                Err(error) => {
+                    log::warn!("作品 {artwork_id} 的作品句柄不可用，跳过画板 DDS 校验：{error}");
+                    skipped_artworks.insert(artwork_id);
+                    continue;
+                }
             };
             let connection = match handle.open_data() {
                 Ok(connection) => connection,
@@ -393,6 +400,75 @@ mod tests {
 
         assert_eq!(report.corrupt, 1);
         assert_eq!(report.missing, 0);
+        assert_eq!(report.orphans, 0);
+    }
+
+    /// 拆库迁移失败的作品：作品库不可读、载荷仍在盘上。它的画板 DDS 不是孤儿——
+    /// 把它们报成孤儿会引导用户去删除一件只是需要重新升级的作品的数据。
+    #[test]
+    fn skips_the_dds_of_an_artwork_whose_split_migration_failed() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let failed = fixture.add_artwork("Failed", 1, false);
+        fixture
+            .root_connection()
+            .execute(
+                "UPDATE artworks SET migration_failed_reason = 'split failed' WHERE id = ?1",
+                [&failed],
+            )
+            .unwrap();
+        let board = fixture
+            .root
+            .join("artworks")
+            .join(&failed)
+            .join(BOARD_DIRECTORY)
+            .join("1");
+        fs::create_dir_all(&board).unwrap();
+        fs::write(board.join("9.dds"), valid_dds(4, 4)).unwrap();
+
+        let report = scrub_board_dds(&fixture.root, || false, |_, _| {}).unwrap();
+
+        assert_eq!(
+            report,
+            BoardDdsReport::default(),
+            "迁移失败作品的 DDS 既不算记录，也不能算孤儿"
+        );
+    }
+
+    /// 身份记录坏了（不是合法 UUID）的作品同样要按「跳过」处理：句柄建不出来时
+    /// 静默丢弃会让它的 DDS 变成孤儿报告。
+    #[test]
+    fn skips_the_dds_of_an_artwork_with_an_unreadable_identity() {
+        const BROKEN_ID: &str = "broken-artwork";
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let now = storage::now_ms().unwrap();
+        {
+            let connection = fixture.root_connection();
+            connection
+                .execute(
+                    "INSERT INTO library_nodes
+                       (id, parent_id, kind, title, position, created_ms, updated_ms)
+                     VALUES (?1, NULL, 'artwork', 'Broken', 1, ?2, ?2)",
+                    params![BROKEN_ID, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO artworks (id, created_ms, updated_ms) VALUES (?1, ?2, ?2)",
+                    params![BROKEN_ID, now],
+                )
+                .unwrap();
+        }
+        let board = fixture
+            .root
+            .join("artworks")
+            .join(BROKEN_ID)
+            .join(BOARD_DIRECTORY)
+            .join("1");
+        fs::create_dir_all(&board).unwrap();
+        fs::write(board.join("9.dds"), valid_dds(4, 4)).unwrap();
+
+        let report = scrub_board_dds(&fixture.root, || false, |_, _| {}).unwrap();
+
         assert_eq!(report.orphans, 0);
     }
 }

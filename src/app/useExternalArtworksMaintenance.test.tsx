@@ -140,6 +140,7 @@ describe("useExternalArtworksMaintenance relocation actions", () => {
       relocated: [{ artworkId: "piece", title: "Piece", from: "D:\\Art\\Piece", to: "E:\\Art\\Piece" }],
       failed: [{ artworkId: "other", title: "Other", reason: "新目录里没有与作品 ID 匹配的作品文件夹" }],
       unmatchedCandidates: [],
+      unreadableCandidates: [{ path: "E:\\Art\\broken", reason: "作品数据库操作失败：file is not a database" }],
     };
     appApi.relocateExternalArtworksInDirectory.mockResolvedValue(report);
     const { result, notify } = mount("external");
@@ -154,7 +155,9 @@ describe("useExternalArtworksMaintenance relocation actions", () => {
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "D:\\Art" }));
     expect(appApi.relocateExternalArtworksInDirectory).toHaveBeenCalledWith("E:\\Art");
     expect(result.current.lastExternalRelocation).toEqual(report);
+    // 坏库与「没配上」分开计数：只报一个总数会让用户分不清是文件夹配错还是库坏了。
     expect(notify.mock.calls[0][0]).toContain("1 个没配上");
+    expect(notify.mock.calls[0][0]).toContain("1 个文件夹读不出来");
   });
 
   it("relocates a single artwork with the folder the user picked", async () => {

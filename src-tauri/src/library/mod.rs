@@ -70,13 +70,18 @@ fn query_artwork_ids(
     active_only: bool,
     repository_only: bool,
 ) -> Result<Vec<String>, String> {
-    // v6 单库没有 `storage_root` 列；只有 v7 才需要按位置过滤。
+    // v6 单库没有 `storage_root` / `migration_failed_reason` 两列；只有 v7 才按它们过滤。
     let split = crate::storage::is_split_repository(root)?;
     let storage_root = if split { "a.storage_root" } else { "NULL" };
-    let filter = if active_only {
-        "a.migration_failed_reason IS NULL AND n.trashed_ms IS NULL"
-    } else {
+    let migration = if split {
         "a.migration_failed_reason IS NULL"
+    } else {
+        "1 = 1"
+    };
+    let filter = if active_only {
+        format!("{migration} AND n.trashed_ms IS NULL")
+    } else {
+        migration.to_owned()
     };
     let sql = format!(
         "SELECT a.id, {storage_root} FROM artworks a JOIN library_nodes n ON n.id = a.id
@@ -99,6 +104,26 @@ fn query_artwork_ids(
         .filter(|(_, storage_root)| !repository_only || storage_root.is_none())
         .map(|(id, _)| id)
         .collect())
+}
+
+/// v7 根库里拆库迁移失败的作品 ID（`migration_failed_reason` 非空）。
+///
+/// 它们的载荷仍留在原位置、作品库不可用：扫描类流程要把这些作品当作「不可读作品」
+/// 跳过，而不是把仍在盘上的文件当成孤儿。v6 单库没有这一列，返回空列表。
+pub(crate) fn migration_failed_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+    if !crate::storage::is_split_repository(root)? {
+        return Ok(Vec::new());
+    }
+    let connection = crate::storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare("SELECT id FROM artworks WHERE migration_failed_reason IS NOT NULL ORDER BY id")
+        .map_err(crate::storage::database_error)?;
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(crate::storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::storage::database_error)?;
+    Ok(ids)
 }
 
 /// 作品在根库中的展示事实：标题与是否在回收站。
@@ -289,4 +314,56 @@ pub(crate) async fn move_library_nodes(
         })
         .await
         .map_err(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v6 单库没有 `storage_root` / `migration_failed_reason` 两列。这两个过滤条件
+    /// 只属于 v7：旧库上照抄它们会让作品列表与备份范围查询直接报 `no such column`，
+    /// 整个仓库打不开。
+    #[test]
+    fn legacy_single_database_artwork_queries_do_not_reference_v7_columns() {
+        const ARTWORK_ID: &str = "legacy-artwork";
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        initialize(&root).unwrap();
+        let now = crate::storage::now_ms().unwrap();
+        {
+            let connection = crate::storage::open_repository(&root).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO library_nodes
+                       (id, parent_id, kind, title, position, created_ms, updated_ms)
+                     VALUES (?1, NULL, 'artwork', 'Legacy', 0, ?2, ?2)",
+                    rusqlite::params![ARTWORK_ID, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO artworks (id, description, created_ms, updated_ms)
+                     VALUES (?1, '', ?2, ?2)",
+                    rusqlite::params![ARTWORK_ID, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO branches
+                       (id, artwork_id, title, source_path, source_path_key, created_ms, updated_ms)
+                     VALUES ('legacy-branch', ?1, 'Main', 'C:/outside/main.psd',
+                             'c:/outside/main.psd', ?2, ?2)",
+                    rusqlite::params![ARTWORK_ID, now],
+                )
+                .unwrap();
+        }
+
+        assert_eq!(artwork_ids(&root).unwrap(), vec![ARTWORK_ID]);
+        assert_eq!(active_artwork_ids(&root).unwrap(), vec![ARTWORK_ID]);
+        assert_eq!(repository_artwork_ids(&root).unwrap(), vec![ARTWORK_ID]);
+        assert!(
+            migration_failed_artwork_ids(&root).unwrap().is_empty(),
+            "v6 没有迁移失败标记，不能把整批作品都当失败"
+        );
+    }
 }

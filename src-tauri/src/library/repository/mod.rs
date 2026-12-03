@@ -46,6 +46,6 @@ pub(crate) use tree::{
 };
 
 /// 共享连接入口：只打开既有数据库，不创建占位文件。
-pub(super) fn open(root: &Path) -> Result<Connection, String> {
+pub(super) fn open(root: &Path) -> Result<Connection, storage::ClassifiedError> {
     storage::open_repository(root)
 }

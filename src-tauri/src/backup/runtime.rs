@@ -113,6 +113,9 @@ struct Inner {
     /// 空闲校验按作品轮转的游标：上一批最后处理过的作品 ID。只存在内存里，
     /// 重启后从排序最靠前的作品开始，不影响正确性。
     idle_verify_cursor: Mutex<Option<String>>,
+    /// 作品根不可达的分支及其进程内退避截止时刻。只影响候选排序，不写分支记录：
+    /// 盘插回来后截止一到就按正常周期恢复；重启后清空（不可达是运行期事实）。
+    unavailable_until: Mutex<HashMap<String, i64>>,
     scheduler_signal: Mutex<SchedulerSignal>,
     scheduler_wake: Condvar,
     scheduler_handle: Mutex<Option<JoinHandle<()>>>,
@@ -349,6 +352,28 @@ impl BackupState {
     pub(crate) fn record_check_elapsed(&self, branch_id: &str, elapsed: Duration) {
         if let Ok(mut costs) = self.inner.check_elapsed.lock() {
             costs.insert(branch_id.to_owned(), elapsed);
+        }
+    }
+
+    /// 把作品根不可达的分支推迟到 `until`：期间不参与到期选择，也不改它的周期与
+    /// 失败状态；盘插回来后仍按原周期恢复。只作用于本进程，不写分支失败，也不
+    /// 推进 `retry_at`。
+    pub(crate) fn defer_unavailable_branch(&self, branch_id: &str, until: i64) {
+        if let Ok(mut deferred) = self.inner.unavailable_until.lock() {
+            deferred.insert(branch_id.to_owned(), until);
+        }
+    }
+
+    /// 分支的进程内退避截止时刻。已过期的条目顺手清掉，避免长期插拔留下旧键。
+    pub(crate) fn unavailable_until(&self, branch_id: &str, now: i64) -> Option<i64> {
+        let mut deferred = self.inner.unavailable_until.lock().ok()?;
+        match deferred.get(branch_id).copied() {
+            Some(until) if until > now => Some(until),
+            Some(_) => {
+                deferred.remove(branch_id);
+                None
+            }
+            None => None,
         }
     }
 

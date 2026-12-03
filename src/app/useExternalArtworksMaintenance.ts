@@ -117,10 +117,17 @@ export function useExternalArtworksMaintenance(
     await runSettingsOperation("external-relocate", async () => {
       const report = await appApi.relocateExternalArtworksInDirectory(selected);
       setLastExternalRelocation(report);
-      const skipped = report.failed.length + report.unmatchedCandidates.length;
+      const skipped: string[] = [];
+      if (report.failed.length > 0) skipped.push(`${report.failed.length} 个没配上`);
+      if (report.unmatchedCandidates.length > 0) {
+        skipped.push(`${report.unmatchedCandidates.length} 个文件夹未匹配`);
+      }
+      if (report.unreadableCandidates.length > 0) {
+        skipped.push(`${report.unreadableCandidates.length} 个文件夹读不出来`);
+      }
       notify(
-        skipped > 0
-          ? `已重新定位 ${report.relocated.length} 个作品；${report.failed.length} 个没配上，另有 ${report.unmatchedCandidates.length} 个文件夹未匹配`
+        skipped.length > 0
+          ? `已重新定位 ${report.relocated.length} 个作品；${skipped.join("，")}`
           : `已重新定位 ${report.relocated.length} 个作品`,
       );
       await refreshExternalArtworks();
