@@ -329,6 +329,10 @@ pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, String> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         if done.is_some() && batch_id == active {
+            if let Err(error) = super::fault::hit(super::fault::DURING_CLEANUP) {
+                log::warn!("{error}");
+                continue;
+            }
             match remove_staging(&directory) {
                 Ok(()) => removed += 1,
                 Err(error) => log::warn!("{error}"),

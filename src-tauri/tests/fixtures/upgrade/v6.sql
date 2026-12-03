@@ -1,0 +1,293 @@
+-- 冻结的旧布局夹具：只由 regenerate_frozen_migration_fixtures 生成，日常测试只读。
+PRAGMA foreign_keys = OFF;
+CREATE TABLE repository_meta (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+             );
+CREATE TABLE library_nodes (
+               id TEXT PRIMARY KEY,
+               parent_id TEXT REFERENCES library_nodes(id) ON DELETE CASCADE,
+               kind TEXT NOT NULL CHECK (kind IN ('group', 'artwork')),
+               title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160),
+               position INTEGER NOT NULL CHECK (position >= 0),
+               created_ms INTEGER NOT NULL,
+               updated_ms INTEGER NOT NULL,
+               trashed_ms INTEGER,
+               trash_root_id TEXT,
+               restore_parent_id TEXT,
+               restore_position INTEGER
+             );
+CREATE INDEX library_nodes_parent_position
+               ON library_nodes(parent_id, position, id);
+CREATE INDEX library_nodes_trash
+               ON library_nodes(trashed_ms, trash_root_id);
+CREATE TABLE artworks (
+               id TEXT PRIMARY KEY REFERENCES library_nodes(id) ON DELETE CASCADE,
+               description TEXT NOT NULL DEFAULT '',
+               created_ms INTEGER NOT NULL,
+               updated_ms INTEGER NOT NULL
+             );
+CREATE TABLE branches (
+               id TEXT PRIMARY KEY,
+               artwork_id TEXT NOT NULL REFERENCES artworks(id) ON DELETE CASCADE,
+               title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160),
+               source_path TEXT NOT NULL,
+               source_path_key TEXT NOT NULL,
+               head_history_id TEXT REFERENCES history_nodes(id) ON DELETE SET NULL,
+               created_from_history_id TEXT REFERENCES history_nodes(id) ON DELETE SET NULL,
+               backup_enabled INTEGER NOT NULL DEFAULT 1 CHECK (backup_enabled IN (0, 1)),
+               backup_interval_minutes INTEGER NOT NULL DEFAULT 5 CHECK (backup_interval_minutes BETWEEN 1 AND 10080),
+               last_check_ms INTEGER,
+               last_success_ms INTEGER,
+               last_error TEXT,
+               consecutive_backup_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_backup_failures >= 0),
+               backup_retry_at_ms INTEGER,
+               backup_disable_notice_pending INTEGER NOT NULL DEFAULT 0 CHECK (backup_disable_notice_pending IN (0, 1)),
+               backup_quick_enabled INTEGER NOT NULL DEFAULT 0 CHECK (backup_quick_enabled IN (0, 1)),
+               last_source_size INTEGER,
+               last_source_modified_ms INTEGER,
+               last_check_elapsed_ms INTEGER,
+               last_check_mode TEXT CHECK (last_check_mode IN ('quick', 'full', 'fallback')),
+               quick_hit_count INTEGER NOT NULL DEFAULT 0 CHECK (quick_hit_count >= 0),
+               created_ms INTEGER NOT NULL,
+               updated_ms INTEGER NOT NULL,
+               UNIQUE (artwork_id, source_path_key)
+             );
+CREATE INDEX branches_artwork_created ON branches(artwork_id, created_ms, id);
+CREATE TABLE history_nodes (
+               id TEXT PRIMARY KEY,
+               artwork_id TEXT NOT NULL REFERENCES artworks(id) ON DELETE CASCADE,
+               created_on_branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+               parent_id TEXT REFERENCES history_nodes(id) ON DELETE CASCADE,
+               title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 160),
+               note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 500),
+               commit_kind TEXT NOT NULL DEFAULT 'manual' CHECK (commit_kind IN ('manual', 'automatic')),
+               is_checkpoint INTEGER NOT NULL DEFAULT 0 CHECK (is_checkpoint IN (0, 1)),
+               created_ms INTEGER NOT NULL,
+               logical_size INTEGER NOT NULL CHECK (logical_size >= 0),
+               chunk_file_size INTEGER NOT NULL CHECK (chunk_file_size >= 0),
+               sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+               chunk_count INTEGER NOT NULL CHECK (chunk_count >= 0),
+               snapshot_path TEXT,
+               delta_path TEXT,
+               thumbnail BLOB,
+               thumbnail_version INTEGER,
+               verified_ms INTEGER,
+               verify_error TEXT,
+               CHECK (snapshot_path IS NOT NULL OR delta_path IS NOT NULL)
+             );
+CREATE INDEX history_nodes_parent ON history_nodes(parent_id, created_ms, id);
+CREATE INDEX history_nodes_artwork_created ON history_nodes(artwork_id, created_ms, id);
+CREATE TABLE history_edges (
+               child_history_id TEXT PRIMARY KEY REFERENCES history_nodes(id) ON DELETE CASCADE,
+               parent_history_id TEXT NOT NULL REFERENCES history_nodes(id) ON DELETE CASCADE,
+               delta_path TEXT NOT NULL,
+               delta_size INTEGER NOT NULL CHECK (delta_size >= 0)
+             );
+CREATE INDEX history_edges_parent ON history_edges(parent_history_id, child_history_id);
+CREATE TABLE final_artifacts (
+               id TEXT PRIMARY KEY,
+               branch_id TEXT NOT NULL UNIQUE REFERENCES branches(id) ON DELETE CASCADE,
+               history_id TEXT NOT NULL REFERENCES history_nodes(id) ON DELETE RESTRICT,
+               source_path TEXT NOT NULL,
+               source_sha256 TEXT NOT NULL CHECK (length(source_sha256) = 64),
+               media_type TEXT NOT NULL,
+               byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+               created_ms INTEGER NOT NULL
+             );
+CREATE TABLE certification_configs (
+               branch_id TEXT PRIMARY KEY REFERENCES branches(id) ON DELETE CASCADE,
+               title TEXT NOT NULL DEFAULT '',
+               creator TEXT NOT NULL DEFAULT '',
+               rights_statement TEXT NOT NULL DEFAULT '',
+               authentication_content TEXT NOT NULL DEFAULT '',
+               trustmark_enabled INTEGER NOT NULL DEFAULT 1 CHECK (trustmark_enabled IN (0, 1)),
+               certificate_path TEXT NOT NULL DEFAULT '',
+               signing_algorithm TEXT NOT NULL DEFAULT 'es256',
+               timestamp_url TEXT,
+               jpeg_quality INTEGER NOT NULL DEFAULT 92 CHECK (jpeg_quality BETWEEN 1 AND 100),
+               background_color TEXT NOT NULL DEFAULT '#FFFFFF',
+               watermark_strength REAL NOT NULL DEFAULT 1.0,
+               additional_regions_json TEXT NOT NULL DEFAULT '[]',
+               updated_ms INTEGER NOT NULL
+             );
+CREATE TABLE certification_records (
+               id TEXT PRIMARY KEY,
+               final_artifact_id TEXT NOT NULL REFERENCES final_artifacts(id) ON DELETE CASCADE,
+               branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+               history_id TEXT NOT NULL REFERENCES history_nodes(id) ON DELETE RESTRICT,
+               watermark_id TEXT CHECK (watermark_id IS NULL OR length(watermark_id) = 40),
+               trustmark_enabled INTEGER NOT NULL CHECK (trustmark_enabled IN (0, 1)),
+               output_path TEXT NOT NULL,
+               stored_path TEXT NOT NULL,
+               output_sha256 TEXT NOT NULL CHECK (length(output_sha256) = 64),
+               output_bytes INTEGER NOT NULL CHECK (output_bytes >= 0),
+               title TEXT NOT NULL,
+               creator TEXT NOT NULL,
+               rights_statement TEXT NOT NULL,
+               authentication_content TEXT NOT NULL,
+               regions_json TEXT NOT NULL DEFAULT '[]',
+               c2pa_manifest_label TEXT,
+               c2pa_manifest_json TEXT,
+               validation_state TEXT,
+               created_ms INTEGER NOT NULL
+             );
+CREATE INDEX certification_records_watermark
+               ON certification_records(watermark_id, created_ms DESC);
+CREATE INDEX certification_records_branch
+               ON certification_records(branch_id, created_ms DESC);
+CREATE TABLE pin_boards (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               artwork_id TEXT NOT NULL REFERENCES artworks(id) ON DELETE CASCADE,
+               name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+               sort_order INTEGER NOT NULL CHECK (sort_order >= 0),
+               now_step INTEGER NOT NULL DEFAULT 0 CHECK (now_step >= 0),
+               max_step INTEGER NOT NULL DEFAULT 0 CHECK (max_step >= 0),
+               revision TEXT NOT NULL CHECK (length(revision) = 64),
+               deleted_at INTEGER,
+               created_ms INTEGER NOT NULL,
+               updated_ms INTEGER NOT NULL
+             );
+CREATE INDEX pin_boards_artwork
+               ON pin_boards(artwork_id, deleted_at, sort_order, id);
+CREATE INDEX pin_boards_trash ON pin_boards(deleted_at, id);
+CREATE TABLE pin_board_items (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               board_id INTEGER NOT NULL REFERENCES pin_boards(id) ON DELETE CASCADE,
+               kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+               created_ms INTEGER NOT NULL
+             );
+CREATE INDEX pin_board_items_board ON pin_board_items(board_id, id);
+CREATE TABLE pin_board_bitmaps (
+               item_id INTEGER PRIMARY KEY REFERENCES pin_board_items(id) ON DELETE CASCADE,
+               file_path TEXT NOT NULL,
+               width INTEGER NOT NULL CHECK (width > 0),
+               height INTEGER NOT NULL CHECK (height > 0)
+             );
+CREATE TABLE pin_board_texts (
+               item_id INTEGER PRIMARY KEY REFERENCES pin_board_items(id) ON DELETE CASCADE,
+               text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 5000),
+               font_family TEXT NOT NULL CHECK (length(font_family) BETWEEN 1 AND 200),
+               font_size REAL NOT NULL CHECK (font_size > 0 AND font_size <= 1000),
+               color TEXT NOT NULL CHECK (length(color) = 7),
+               align TEXT NOT NULL CHECK (align IN ('left', 'center', 'right')),
+               measured_width REAL NOT NULL CHECK (measured_width > 0),
+               measured_height REAL NOT NULL CHECK (measured_height > 0)
+             );
+CREATE TABLE pin_board_strokes (
+               item_id INTEGER PRIMARY KEY REFERENCES pin_board_items(id) ON DELETE CASCADE,
+               tool INTEGER NOT NULL CHECK (tool BETWEEN 0 AND 4),
+               color TEXT NOT NULL CHECK (length(color) = 7),
+               stroke_width REAL NOT NULL CHECK (stroke_width > 0 AND stroke_width <= 1000),
+               width REAL NOT NULL CHECK (width > 0),
+               height REAL NOT NULL CHECK (height > 0),
+               geometry BLOB NOT NULL CHECK (length(geometry) BETWEEN 8 AND 20488)
+             );
+CREATE TABLE pin_board_history (
+               board_id INTEGER NOT NULL REFERENCES pin_boards(id) ON DELETE CASCADE,
+               item_id INTEGER NOT NULL REFERENCES pin_board_items(id) ON DELETE CASCADE,
+               step INTEGER NOT NULL CHECK (step >= 0),
+               deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+               layer INTEGER NOT NULL CHECK (layer BETWEEN 0 AND 3),
+               sort_order INTEGER NOT NULL CHECK (sort_order >= 0),
+               transform_json TEXT NOT NULL,
+               PRIMARY KEY (board_id, item_id, step)
+             );
+CREATE TABLE pending_file_cleanup (
+               id TEXT PRIMARY KEY,
+               path_kind TEXT NOT NULL CHECK (path_kind IN ('repository_file', 'repository_directory', 'external_file')),
+               path TEXT NOT NULL,
+               expected_sha256 TEXT CHECK (expected_sha256 IS NULL OR length(expected_sha256) = 64),
+               reason TEXT NOT NULL,
+               created_ms INTEGER NOT NULL,
+               last_attempt_ms INTEGER,
+               last_error TEXT,
+               UNIQUE (path_kind, path)
+             );
+CREATE INDEX pending_file_cleanup_created
+               ON pending_file_cleanup(created_ms, id);
+CREATE INDEX history_nodes_snapshot_path
+               ON history_nodes(snapshot_path) WHERE snapshot_path IS NOT NULL;
+CREATE INDEX history_nodes_delta_path
+               ON history_nodes(delta_path) WHERE delta_path IS NOT NULL;
+CREATE INDEX certification_records_stored_path
+               ON certification_records(stored_path);
+CREATE INDEX certification_records_output_path
+               ON certification_records(output_path);
+CREATE TABLE repository_backup_runs (
+               id TEXT PRIMARY KEY,
+               backup_path TEXT NOT NULL,
+               repository_path TEXT NOT NULL,
+               file_count INTEGER NOT NULL CHECK (file_count >= 0),
+               total_bytes INTEGER NOT NULL CHECK (total_bytes >= 0),
+               history_nodes INTEGER NOT NULL CHECK (history_nodes >= 0),
+               final_artifacts INTEGER NOT NULL CHECK (final_artifacts >= 0),
+               certification_records INTEGER NOT NULL CHECK (certification_records >= 0),
+               created_ms INTEGER NOT NULL
+             );
+CREATE INDEX repository_backup_runs_created
+               ON repository_backup_runs(created_ms DESC, id);
+CREATE TRIGGER artwork_nodes_only
+             BEFORE INSERT ON artworks
+             WHEN (SELECT kind FROM library_nodes WHERE id = NEW.id) <> 'artwork'
+             BEGIN
+               SELECT RAISE(ABORT, 'artwork metadata requires an artwork node');
+             END;
+CREATE TRIGGER groups_cannot_have_artwork_metadata
+             BEFORE UPDATE OF kind ON library_nodes
+             WHEN NEW.kind = 'group' AND EXISTS (SELECT 1 FROM artworks WHERE id = NEW.id)
+             BEGIN
+               SELECT RAISE(ABORT, 'artwork node kind cannot be changed');
+             END;
+CREATE TRIGGER artwork_nodes_are_leaves_on_insert
+             BEFORE INSERT ON library_nodes
+             WHEN NEW.parent_id IS NOT NULL
+               AND (SELECT kind FROM library_nodes WHERE id = NEW.parent_id) = 'artwork'
+             BEGIN
+               SELECT RAISE(ABORT, 'artwork nodes cannot contain children');
+             END;
+CREATE TRIGGER artwork_nodes_are_leaves_on_move
+             BEFORE UPDATE OF parent_id ON library_nodes
+             WHEN NEW.parent_id IS NOT NULL
+               AND (SELECT kind FROM library_nodes WHERE id = NEW.parent_id) = 'artwork'
+             BEGIN
+               SELECT RAISE(ABORT, 'artwork nodes cannot contain children');
+             END;
+CREATE TRIGGER branch_head_matches_artwork
+             BEFORE INSERT ON branches
+             WHEN NEW.head_history_id IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM history_nodes
+               WHERE id = NEW.head_history_id AND artwork_id = NEW.artwork_id
+             )
+             BEGIN
+               SELECT RAISE(ABORT, 'branch head belongs to another artwork');
+             END;
+CREATE TRIGGER branch_head_update_matches_artwork
+             BEFORE UPDATE OF head_history_id ON branches
+             WHEN NEW.head_history_id IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM history_nodes
+               WHERE id = NEW.head_history_id AND artwork_id = NEW.artwork_id
+             )
+             BEGIN
+               SELECT RAISE(ABORT, 'branch head belongs to another artwork');
+             END;
+CREATE TRIGGER fork_origin_matches_artwork
+             BEFORE INSERT ON branches
+             WHEN NEW.created_from_history_id IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM history_nodes
+               WHERE id = NEW.created_from_history_id AND artwork_id = NEW.artwork_id
+             )
+             BEGIN
+               SELECT RAISE(ABORT, 'fork origin belongs to another artwork');
+             END;
+CREATE TRIGGER fork_origin_update_matches_artwork
+             BEFORE UPDATE OF created_from_history_id ON branches
+             WHEN NEW.created_from_history_id IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM history_nodes
+               WHERE id = NEW.created_from_history_id AND artwork_id = NEW.artwork_id
+             )
+             BEGIN
+               SELECT RAISE(ABORT, 'fork origin belongs to another artwork');
+             END;
+INSERT INTO repository_meta (key, value) VALUES ('format', 'lilith-artworks');
+INSERT INTO repository_meta (key, value) VALUES ('schema_version', '6');

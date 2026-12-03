@@ -146,7 +146,9 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
     // 整仓备份的副本里也不含它们，不能因为盘没插就让「仓库损坏 / 备份失败」。
     for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
-        let artwork = handle.open()?;
+        let artwork = handle
+            .open()
+            .map_err(|error| format!("作品 {artwork_id} 的作品库无法打开：{error}"))?;
         validate_database(&artwork, &format!("作品 {artwork_id} 的作品库"))?;
         if artwork_version(&artwork)? != V7_SCHEMA_VERSION {
             return Err(format!(

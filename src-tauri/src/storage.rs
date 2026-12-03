@@ -1129,6 +1129,23 @@ mod tests {
         }
     }
 
+    /// 作品级入口一律经句柄：缺少作品 ID 或 ID 不是 UUID 时在最早一层拒绝，
+    /// 不会退化成「扫描全部作品库」或按错误目录拼路径。
+    #[test]
+    fn artwork_handles_reject_missing_or_malformed_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        create_split_root(&root, Some(TEST_ARTWORK_ID));
+
+        for id in ["", "  ", "not-a-uuid", "artwork-1"] {
+            let error = ArtworkHandle::new(&root, id)
+                .err()
+                .unwrap_or_else(|| panic!("ID {id:?} 应被拒绝"));
+            assert!(error.contains("作品 ID"), "ID {id:?} 应被拒绝：{error}");
+        }
+        assert!(ArtworkHandle::new(&root, TEST_ARTWORK_ID).is_ok());
+    }
+
     fn create_artwork_database(root: &Path, directory_id: &str, meta_artwork_id: &str) {
         let path = artwork_database_path(root, directory_id).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

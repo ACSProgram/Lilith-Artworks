@@ -15,6 +15,7 @@
 //! `upgrade-repository` 与 `run_startup_upgrade` 共用同一份执行器，差别只在
 //! 进度与取消的来源。
 
+mod fault;
 mod fingerprint;
 mod state;
 
@@ -217,6 +218,7 @@ pub(crate) fn run(
     let source_database = storage::database_path(root);
     let source_root = DatabaseFingerprint::capture(&source_database)?;
     let payload = PayloadFingerprint::capture(root)?;
+    fault::hit(fault::AFTER_PROBE)?;
 
     if let Some(staging) = existing {
         if staging.done.is_some() {
@@ -284,6 +286,7 @@ pub(crate) fn run(
 
     // 全新构建。
     ensure_disk_space(root, source_version, &source_root)?;
+    fault::hit(fault::AFTER_DISK_CHECK)?;
     let directory = state::create_staging(root, &batch_id)?;
     let now = storage::now_ms()?;
     let mut current =
@@ -301,6 +304,7 @@ pub(crate) fn run(
         progress,
         cancel,
     )?;
+    fault::hit(fault::AFTER_SPLIT)?;
     progress(
         "拆分作品数据",
         probe.artwork_ids.len() as u64,
@@ -556,6 +560,7 @@ fn rollback_staging(
         };
         for artwork_id in candidates {
             remove_moved_artwork_database(root, artwork_id)?;
+            fault::hit(fault::DURING_ROLLBACK)?;
         }
     }
     state::remove_staging(&staging.directory)
@@ -622,6 +627,7 @@ fn build_staging(
         directory,
         |processed, count, artwork_id| {
             ensure_not_cancelled(cancel)?;
+            fault::hit(fault::DURING_SPLIT)?;
             let current = u64::try_from(processed + 1).unwrap_or(u64::MAX);
             let total = u64::try_from(count).unwrap_or(u64::MAX);
             progress("拆分作品数据", current, total);
@@ -708,6 +714,7 @@ fn commit(
             current.moved.push(artwork_id);
             current.touch(storage::now_ms()?);
             state::save_state(&staging.directory, &current)?;
+            fault::hit(fault::DURING_MOVE)?;
         }
         progress(
             "移动作品库",
@@ -718,15 +725,22 @@ fn commit(
 
     // 唯一提交点：先移作品库、后换根库。反过来会出现「新根库 + 缺作品库」。
     progress("替换根库", 0, 1);
+    fault::hit(fault::BEFORE_REPLACE)?;
     let target = storage::database_path(root);
     let replacement = staging.database_path();
     let backup = staging.old_root_path();
-    if let Err(error) = platform_file::replace_file_with_backup(&target, &replacement, &backup) {
+    let replaced = if let Err(error) = fault::hit(fault::REPLACE_FAILS) {
+        Err(error)
+    } else {
+        platform_file::replace_file_with_backup(&target, &replacement, &backup)
+    };
+    if let Err(error) = replaced {
         return Err(format!(
             "替换根库失败；旧仓库未变，已移动的作品库可在下次启动或回退时清理：{error}"
         ));
     }
     progress("替换根库", 1, 1);
+    fault::hit(fault::AFTER_REPLACE)?;
 
     current.phase = UpgradePhase::Committed;
     current.touch(storage::now_ms()?);
@@ -754,9 +768,12 @@ fn commit(
     };
     let mut old_root_kept = backup.is_file();
     if self_check.as_deref() == Some("passed") && request.cleanup_old_root {
-        match state::remove_staging(&staging.directory) {
-            Ok(()) => old_root_kept = false,
+        match fault::hit(fault::DURING_CLEANUP) {
             Err(error) => log::warn!("自检通过后清理旧根库失败：{error}"),
+            Ok(()) => match state::remove_staging(&staging.directory) {
+                Ok(()) => old_root_kept = false,
+                Err(error) => log::warn!("自检通过后清理旧根库失败：{error}"),
+            },
         }
     }
 
@@ -869,6 +886,7 @@ fn remove_sidecars(database: &Path) {
 /// 投影重放失败只记日志：待投影行仍在，下一次打开或后台修复会继续收敛；自检的通过
 /// 判据是数据可读，不是投影瞬时最新。
 pub(crate) fn self_check(root: &Path) -> Result<(), String> {
+    fault::hit(fault::SELF_CHECK)?;
     if storage::repository_schema_version(root)? != TARGET_SCHEMA_VERSION {
         return Err("自检只适用于已升级的 v7 仓库".into());
     }
