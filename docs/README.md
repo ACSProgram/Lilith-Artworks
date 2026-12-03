@@ -36,12 +36,12 @@
   面向开发者与审计。
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
-- [0.4 alpha.3 收尾与 alpha.4 缺陷修复计划](planning/2026-12-03-0.4-alpha3-alpha4-defect-remediation.md)：
-  两轮代码审查的 26 条发现、alpha.3/alpha.4 排期与每条的修法、验证方式；实施完成后移入
-  `planning/archive/plans/`。
+- [0.4 alpha.4 缺陷修复计划](planning/2026-12-03-0.4-alpha4-defect-remediation.md)：
+  两轮代码审查剩余的 20 条 P2 与两项收编补强，按六批排的修法与验证方式；alpha.3 收尾已归档，
+  计划实施完成后移入 `planning/archive/plans/`。
 - [0.4 仓库拆分、显式升级与并发调度计划](planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md)：
   已归档的实施依据，含 v7 每作品一库、显式升级与回退、按作品并行、识别独立化与外置作品的
-  批次与验收清单；已落地的契约已并入模块文档，缺陷残留由 alpha.3–4 计划承接，未完成的验收与
+  批次与验收清单；已落地的契约已并入模块文档，缺陷残留由 alpha.4 计划承接，未完成的验收与
   补强项见 `planning/todo.md`。
 - [日志与诊断规范](guides/logging.md)：日志分档、新增日志的取舍与格式约定。
 - [0.2 基线对比报告](planning/archive/records/2026-10-18-0.3-baseline.md)：0.2 → 0.3.0-beta.1
@@ -60,7 +60,7 @@
 - `planning/current-handoff.md`：当前批次状态与当前基线，只写"现在"。
 - `planning/todo.md`：未完成、未验证或待决策事项的唯一清单。
 - `planning/` 顶层的日期计划：尚未实施、当前有效的计划正文（如
-  `2026-12-03-0.4-alpha3-alpha4-defect-remediation.md`）；实施完成或被替代后移入
+  `2026-12-03-0.4-alpha4-defect-remediation.md`）；实施完成或被替代后移入
   `planning/archive/plans/`。
 - `planning/archive/`：已完成或被替代的规划、批次记录与人工验收结论，即"历史增量"的唯一归属；
   按性质分为 `handoff/`（每日与批次日志）、`plans/`（计划与实施记录）、`reviews/`（审阅与审计）、

@@ -357,8 +357,7 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   在两库各有一份，按「数据库 + 表名」判定归属。`pin_board_texts` 的 `bold` / `italic` /
   `underline` 三列属于 v7 初始形状。根库 `artworks.storage_root` 为外置作品的位置
   （`NULL` 表示库内 `artworks/<id>/`）：批 10 起由导入写入、由作品级路径读取，批 11 起
-  删除与空间统计按位置分流，批 12 补上备份选择与作品级锁（规划对应 `0.4.0-alpha.3`，
-  版本号按实际切分确定）。
+  删除与空间统计按位置分流，批 12 补上备份选择与作品级锁（随 `0.4.0-alpha.3` 交付）。
   `branch_index` 额外保存调度候选需要的
   `source_path_key`、创建时间、快速检查计数、上次耗时与工作文件大小，以及
   `final_artifact_locked`；作品库的 `branches`、`final_artifacts` 与

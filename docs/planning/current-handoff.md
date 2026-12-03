@@ -7,33 +7,30 @@
 
 ## 当前版本
 
-`dev` 上已切 `0.4.0-alpha.2`（过渡版本，未打标签）；五处版本字段、CHANGELOG 带日期小节、
+`dev` 上已切 `0.4.0-alpha.3`（过渡版本，未打标签）；五处版本字段、CHANGELOG 带日期小节、
 `verify-metadata.mjs` 的版本→schema 登记（v7）与 README 版本 badge 已同步。批 1–12 的代码
-全部落地，行为变化记在 `CHANGELOG.md` 的 `Unreleased`；实施与验证记录在
-`archive/records/` 的对应批次文件。
+全部落地；alpha.3 只含两条 P1 与一处文档纠偏，记录见
+`archive/records/2026-12-03-0.4-alpha.3-closeout.md`。
 
-当前在 **alpha.3 收尾**：只修两轮只读审查确认的 2 条 P1 与 1 处文档纠偏，不接 P2，计划见
-`2026-12-03-0.4-alpha3-alpha4-defect-remediation.md` §1。收尾完成后切
-`0.4.0-alpha.3`，随后进入 **alpha.4 专项修 Bug**：同一计划 §2 的 20 条 P2 按 A–E 五批执行。
+当前在 **alpha.4 专项修 Bug**：按 `2026-12-03-0.4-alpha4-defect-remediation.md` §1 的 20 条 P2
+与 2 项收编补强，分 A–F 六批执行，每批一个提交。
 
 ## 下一步
 
-1. **alpha.3 收尾**：完成 `2026-12-03-0.4-alpha3-alpha4-defect-remediation.md`
-   §1 的三项（`R3-P1-1`、`R12-P1-1`、文档纠偏），配针对性单测与文档检查后切 `0.4.0-alpha.3`。
-2. **alpha.4 修 Bug**：同一计划 §2 的 20 条 P2，按 A（失败路径诚实性）、B（路径与平台）、
-   C（锁与取消）、D（契约与报告）、E（前端守卫）五批推进，每批一个提交。
-3. 验收缺口按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时执行，
+1. **alpha.4 修 Bug**：按 A（失败路径诚实性）、B（路径与平台）、C（锁与取消）、D（契约与报告）、
+   E（前端守卫）、F（升级夹具）六批推进。
+2. 验收缺口按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时执行，
    口径见 `docs/guides/validation.md`。修复缺陷不等于通过验收。
-4. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
-5. 版本号按实际切分确定，不预先固定 alpha 的数量或后续版本序列；alpha 版本不是正式版。
+3. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
+4. 版本号按实际切分确定，不预先固定 alpha 的数量或后续版本序列；alpha 版本不是正式版。
 
 ## 当前基线
 
 - 分支模型：`main` = 0.3 发布线（停在 `v0.3.0` → `01d7c12`，只接 0.3 线修正）；`dev` =
   0.4 开发线，从 `01d7c12` 继续。
-- 版本：五处版本字段为 `0.4.0-alpha.2`（过渡版本，未打标签）；最新标签仍是 `v0.3.0` →
-  `01d7c12`。已切版本都对应 repository schema v7；批 10 不新增表或列，`artworks.storage_root`
-  与根队列 `external_directory` 仍用 v7 预留位。
+- 版本：五处版本字段为 `0.4.0-alpha.3`（过渡版本，未打标签）；最新标签仍是 `v0.3.0` →
+  `01d7c12`。已切版本都对应 repository schema v7；批 10–12 不新增表或列，
+  `artworks.storage_root` 与根队列 `external_directory` 仍用 v7 预留位。
 - repository schema v7（每作品一库；0.3.0 基线是 v6，v4 → v5 随 0.3 alpha3、v5 → v6 随
   0.3 alpha5 落地）。GUI 自批 5 起按 v7 打开，旧仓库经开始界面显式升级；高于当前版本的
   仓库由旧程序直接拒绝。

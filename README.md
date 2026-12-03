@@ -9,7 +9,7 @@
 <p align="center">集成、轻量、完全本地的个人平面美术作品、版本与素材管理工具</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.0--alpha.2-0969da" alt="version" />
+  <img src="https://img.shields.io/badge/version-0.4.0--alpha.3-0969da" alt="version" />
   <img src="https://img.shields.io/badge/status-dev-orange" alt="status" />
   <img src="https://img.shields.io/badge/system-Windows-0078d4" alt="system" />
   <img src="https://img.shields.io/badge/license-GPL--3.0--only-1a7f37" alt="license" />
