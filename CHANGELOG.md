@@ -70,6 +70,14 @@ entries for the reader; they are not a template every entry has to fill.
 - Cleanup and backup hold the artwork root lock while touching external files, from
   checkpoint through the pending-projection mark.
 
+### Fixed
+
+- The startup screen distinguishes a path that is not a folder from a folder that is not
+  a repository, instead of falling back to the folder-picker title for both.
+- Choosing an older repository from the settings page while another repository is still
+  configured now shows upgrade progress: the runtime event bridge follows the probed
+  candidate path instead of the configured one.
+
 ## 0.4.0-alpha.2 - 2026-12-02
 
 ### Added

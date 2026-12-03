@@ -21,7 +21,6 @@ function controller(overrides: Partial<StartupController> = {}): StartupControll
     chooseRepository: vi.fn(async () => undefined),
     retryProbe: vi.fn(async () => undefined),
     createRepository: vi.fn(async () => undefined),
-    adoptRepository: vi.fn(async () => undefined),
     runUpgrade: vi.fn(async () => undefined),
     cancelUpgrade: vi.fn(async () => undefined),
     runSelfCheck: vi.fn(async () => undefined),
@@ -162,5 +161,20 @@ describe("StartupScreen", () => {
     expect(screen.getByText("升级后自检未通过")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试自检" }));
     expect(state.runSelfCheck).toHaveBeenCalledOnce();
+  });
+
+  it("names the two rejected-path states instead of falling back to the picker title", () => {
+    for (const [status, title] of [
+      ["notDirectory", "所选路径不是文件夹"],
+      ["nonRepositoryDirectory", "这不是 Lilith Artworks 仓库"],
+    ] as const) {
+      const state = controller({
+        startup: { status, path: "C:\\repositories\\other", targetVersion: 7, oldRootKept: false },
+      });
+      render(<StartupScreen controller={state} />);
+      expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+      expect(screen.queryByText("选择作品仓库")).toBeNull();
+      cleanup();
+    }
   });
 });

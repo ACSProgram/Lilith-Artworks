@@ -493,9 +493,9 @@ impl BackupState {
             .map_err(|error| error.to_string())
     }
 
-    /// 前台长命令的 typed 版本，供 `OperationCoordinator` 保留 `CommandError` 的
-    /// code/kind 而不在中途退化成字符串。非 typed 的 `run_foreground` 只供测试使用
-    /// （`#[cfg(test)]`）。
+    /// typed 版本的测试兼容入口：保留 `ExclusiveRunError` 而不是退化成字符串。
+    /// 生产调用方都走带 operation id 的入口。
+    #[cfg(test)]
     pub(crate) fn run_foreground_typed<T, E>(
         &self,
         branch_id: Option<&str>,
@@ -601,7 +601,8 @@ impl BackupState {
             .map_err(|error| error.to_string())
     }
 
-    /// 兼容入口：全仓交互任务（不占长任务配额）。
+    /// typed 版本的测试兼容入口；生产调用方都走带 operation id 的入口。
+    #[cfg(test)]
     pub(crate) fn run_exclusive_typed<T, E>(
         &self,
         branch_id: Option<&str>,

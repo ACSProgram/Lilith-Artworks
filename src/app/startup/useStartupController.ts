@@ -8,7 +8,7 @@ import type {
   UpgradeReport,
 } from "../types";
 import { errorMessage } from "../../shared/errors";
-import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
+import { setRuntimeEventRepositoryKey, useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import { preparePinBoardRuntimeChange } from "../../modules/pin-board/lifecycle";
 
 export type StartupPhase = "loading" | "state" | "upgrading" | "backingUp" | "checking" | "ready";
@@ -35,7 +35,6 @@ export interface StartupController {
   chooseRepository: () => Promise<void>;
   retryProbe: () => Promise<void>;
   createRepository: () => Promise<void>;
-  adoptRepository: () => Promise<void>;
   runUpgrade: (
     action: "build" | "continue" | "rollback",
     options?: { deleteOldVersion?: boolean; takeOverExpiredLease?: boolean },
@@ -75,6 +74,10 @@ export function useStartupController(): StartupController {
   }, []);
 
   const applyState = useCallback((next: StartupState) => {
+    // 事件桥按「当前仓库」过滤。主界面就绪后再选旧仓库升级时，设置里的仓库仍是
+    // 上一个仓库，候选仓库的 repository 域进度事件会被全部丢掉；开始界面的每次
+    // 探测都以候选路径为准，主界面接管后再由设置重新设置。
+    setRuntimeEventRepositoryKey(next.path);
     setStartup(next);
     setSelfCheck(null);
     setError(null);
@@ -185,22 +188,6 @@ export function useStartupController(): StartupController {
     setError(null);
     try {
       const next = await appApi.createStartupRepository(path);
-      if (!mounted.current) return;
-      applyState(next);
-    } catch (cause) {
-      if (!mounted.current) return;
-      setPhase("state");
-      setError(errorMessage(cause));
-    }
-  }, [applyState, startup?.path]);
-
-  const adoptRepository = useCallback(async () => {
-    const path = startup?.path ?? "";
-    if (!path) return;
-    setPhase("loading");
-    setError(null);
-    try {
-      const next = await appApi.adoptStartupRepository(path);
       if (!mounted.current) return;
       applyState(next);
     } catch (cause) {
@@ -385,7 +372,6 @@ export function useStartupController(): StartupController {
     chooseRepository,
     retryProbe,
     createRepository,
-    adoptRepository,
     runUpgrade,
     cancelUpgrade,
     runSelfCheck,

@@ -402,7 +402,7 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "选择仓库文件夹" }));
-    expect(await screen.findByText("这不是 Lilith Artworks 仓库")).toBeTruthy();
+    expect((await screen.findAllByText("这不是 Lilith Artworks 仓库")).length).toBeGreaterThan(0);
     expect(appApi.createStartupRepository).not.toHaveBeenCalled();
     expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
   });

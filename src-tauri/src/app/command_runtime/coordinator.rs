@@ -153,6 +153,7 @@ impl OperationCoordinator {
     }
 
     /// 允许调用方提供取消来源（无头闸门）或测试用的独立令牌。
+    #[cfg_attr(not(feature = "headless"), allow(dead_code))] // 无头入口与测试之外没有调用方。
     pub(crate) fn execute_with<T>(
         &self,
         domain: OperationDomain,

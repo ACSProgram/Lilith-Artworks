@@ -205,6 +205,10 @@ function headingFor(status: string, phase: string): string {
     case "maintenanceBusy":
     case "maintenanceStale":
       return "仓库正在升级";
+    case "notDirectory":
+      return "所选路径不是文件夹";
+    case "nonRepositoryDirectory":
+      return "这不是 Lilith Artworks 仓库";
     case "unreadable":
       return "无法读取仓库";
     case "noAddress":
