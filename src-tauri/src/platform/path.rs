@@ -102,6 +102,16 @@ pub(crate) fn source_path_key(value: &str) -> String {
     }
 }
 
+/// 作品根（`artworks.storage_root`、库外清理条目路径）的等价性 key。
+///
+/// 在 [`equivalence_key`] 之前去掉尾部分隔符：`D:\Art\Piece` 与 `D:\Art\Piece\`
+/// 是同一个位置。设置校验、导入查重、重新定位与旧清理条目的丢弃必须共用这一把
+/// key，否则同一个文件夹会被当成两个位置——“丢弃指向旧位置的清理条目”漏掉一个
+/// 带尾分隔符的条目，重新认领后点一次“重试清理”就会删掉刚认领的作品数据。
+pub(crate) fn storage_root_key(value: &str) -> String {
+    equivalence_key(value.trim_end_matches(['\\', '/']))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +193,23 @@ mod tests {
             assert_eq!(equivalence_key(mixed), "C:/Work/Artwork.psd");
             assert_eq!(source_path_key(mixed), r"C:\Work\Artwork.psd");
         }
+    }
+
+    /// 作品根 key 必须把尾部分隔符吃掉：`D:\Art\Piece` 与 `D:\Art\Piece\`
+    /// 是同一个位置，认领查重、设置校验与旧清理条目的丢弃共用这一把 key。
+    #[test]
+    fn storage_root_key_ignores_a_trailing_separator() {
+        assert_eq!(
+            storage_root_key(r"D:\Art\Piece"),
+            storage_root_key(r"D:\Art\Piece\")
+        );
+        assert_eq!(
+            storage_root_key(r"D:\Art\Piece"),
+            storage_root_key("D:/Art/Piece/")
+        );
+        assert_ne!(
+            storage_root_key(r"D:\Art\Piece"),
+            storage_root_key(r"D:\Art\Other")
+        );
     }
 }

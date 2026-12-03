@@ -6,6 +6,7 @@ import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import { formatBytes } from "../../shared/format";
 import type {
   AppSettings,
+  ExternalArtworkStorage,
   RepositoryStatus,
   SettingsSnapshot,
 } from "../types";
@@ -20,6 +21,11 @@ interface BackupSettingsPageProps {
   update: SettingsUpdate;
   settingsBusy: boolean;
   backupRepository: () => Promise<void>;
+  backupExternalArtworks: ExternalArtworkStorage[] | null;
+  backupExternalError: string | null;
+  backupExternalSelection: Set<string>;
+  toggleBackupExternalArtwork: (artworkId: string, selected: boolean) => void;
+  refreshBackupExternalArtworks: () => Promise<void>;
   cancelSettingsOperation: () => Promise<void>;
   visibleSettingsRuntime: BackupRuntimeStatus | null;
   cancelPending: boolean;
@@ -33,6 +39,11 @@ export function BackupSettingsPage({
   update,
   settingsBusy,
   backupRepository,
+  backupExternalArtworks,
+  backupExternalError,
+  backupExternalSelection,
+  toggleBackupExternalArtwork,
+  refreshBackupExternalArtworks,
   cancelSettingsOperation,
   visibleSettingsRuntime,
   cancelPending,
@@ -105,13 +116,66 @@ export function BackupSettingsPage({
           <span className="settings-row-icon"><DatabaseBackup aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>创建备份</strong>
-            <small>复制数据库与全部仓库文件并校验副本；恢复时选择副本中的 repository 目录。</small>
+            <small>复制数据库与全部仓库文件并校验副本；恢复时选择副本中的 repository 目录。外置作品按下面的勾选一并备份，恢复后可用“外置作品”页批量重新定位。</small>
           </span>
           <button className="secondary-button" type="button" onClick={() => void backupRepository()} disabled={settingsBusy || !repository.ready || writeGuard.disabled} title={writeGuard.title}>
             <DatabaseBackup aria-hidden="true" size={15} />创建备份
           </button>
         </div>
       </div>
+
+      {backupExternalError && (
+        <div className="settings-backup-result is-warning" role="alert">
+          <strong>无法读取外置作品列表</strong>
+          <small>
+            {backupExternalError}
+            {" "}本次备份会按默认（全部可达的外置作品）处理；想取消某块盘的作品，请先重试读取。
+          </small>
+          <small>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void refreshBackupExternalArtworks()}
+              disabled={settingsBusy}
+            >
+              重试读取
+            </button>
+          </small>
+        </div>
+      )}
+
+      {backupExternalArtworks != null && backupExternalArtworks.length > 0 && (
+        <div className="settings-backup-external">
+          <div className="settings-backup-external-head">
+            <strong>包含的外置作品</strong>
+            <small>默认全选；离线的行不可勾选。未勾选的会以“未包含”写进备份清单。</small>
+          </div>
+          <ul>
+            {backupExternalArtworks.map((artwork) => (
+              <li key={artwork.artworkId} className={artwork.reachable ? "" : "is-offline"}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={artwork.reachable && backupExternalSelection.has(artwork.artworkId)}
+                    disabled={!artwork.reachable || settingsBusy}
+                    onChange={(event) => toggleBackupExternalArtwork(artwork.artworkId, event.target.checked)}
+                  />
+                  <span className="settings-external-copy">
+                    <strong>
+                      {artwork.title}
+                      {!artwork.reachable && <small className="settings-external-state is-danger">离线</small>}
+                    </strong>
+                    <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
+                  </span>
+                  <small className="settings-backup-external-size">
+                    {artwork.reachable ? formatBytes(artwork.managedBytes ?? 0) : "不可达"}
+                  </small>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {lastRepositoryBackup ? (
         <div className="settings-backup-result" role="status">
           <strong>最近一次结果</strong>
@@ -128,6 +192,16 @@ export function BackupSettingsPage({
           <small title={lastRepositoryBackup.report.repositoryPath}>
             恢复副本：{lastRepositoryBackup.report.repositoryPath}
           </small>
+          {(lastRepositoryBackup.report.externalIncludedArtworks > 0
+            || lastRepositoryBackup.report.externalExcludedArtworks > 0) && (
+            <small>
+              外置作品 {lastRepositoryBackup.report.externalIncludedArtworks} 个包含 ·
+              {" "}{formatBytes(lastRepositoryBackup.report.externalBytes)}
+              {lastRepositoryBackup.report.externalExcludedArtworks > 0
+                ? ` · 未包含 ${lastRepositoryBackup.report.externalExcludedArtworks} 个（清单内已指认）`
+                : ""}
+            </small>
+          )}
         </div>
       ) : (
         <p className="settings-backup-empty">

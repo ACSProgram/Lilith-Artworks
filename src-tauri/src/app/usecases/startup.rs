@@ -374,6 +374,7 @@ pub(crate) fn backup_repository(
                 context.cancel(),
                 &RepositoryScrubProvider,
                 BackupVerificationMode::Sample,
+                &backup::RepositoryBackupOptions::default(),
                 |label, current, total| context.report_progress(label, current, total),
             )
             .map_err(CommandError::from)?;

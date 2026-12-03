@@ -950,6 +950,40 @@ fn external_artworks_are_reported_separately_from_the_repository_disk_scope() {
     assert_eq!(usage[0].other_entries, Some(1));
 }
 
+/// “文件夹还在、作品库没了”同样不可达：只看到目录不能报可达或统计占用。
+#[test]
+fn an_external_artwork_without_database_reports_unreachable() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    let external = fixture._directory.path().join("external artwork");
+    fs::create_dir_all(&external).unwrap();
+    crate::library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+    let external_id = fixture
+        .root_connection()
+        .query_row(
+            "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    fs::remove_file(external.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+    assert!(external.is_dir(), "文件夹仍在，只是作品库不在");
+
+    let overview = overview(&fixture.root).unwrap();
+    let summary = overview
+        .artworks
+        .iter()
+        .find(|artwork| artwork.artwork_id == external_id)
+        .unwrap();
+    assert_eq!(summary.location, ArtworkLocation::External);
+    assert!(!summary.reachable);
+    assert_eq!(overview.unavailable_artworks, vec![external_id.clone()]);
+
+    let usage = scan_external_artworks(&fixture.root).unwrap();
+    assert_eq!(usage.len(), 1);
+    assert!(!usage[0].reachable);
+    assert_eq!(usage[0].managed_bytes, None);
+}
+
 /// 外置盘没插时：记录口径把它列入不可读，按需统计只报不可达，不报错误。
 #[test]
 fn an_offline_external_artwork_reports_unreachable_without_failing() {

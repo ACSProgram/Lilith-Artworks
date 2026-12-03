@@ -107,7 +107,7 @@ SQLite:
   `artworks` / `library_nodes`，画板列表、新建、改名、排序、回收站与 `require_active_board`
   统一经 `ArtworkScope` 从根库读（v6 单库时根库即作品库，读法相同），不在作品库连接上
   JOIN 根表。v7 与迁移细节见
-  `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
+  `docs/planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md`。
 - `revision` 每次画板内容写库（`save_pin_board`/`finalize_pin_board`）后单调更新，用于保存冲突检测；`reorder_pin_boards` 只调整 `sort_order`，`rename_pin_board` 只更新 `name` 与 `updated_ms`，都不改 `revision`，因此重排或改名不会让已打开画板的下一次保存被误判为冲突；
 - 笔迹是第三种条目（`kind = 2`）：只落数据库，不建纹理、不落实体文件，因此不进入 DDS 引用清单、清理、scrub、孤儿扫描、磁盘空间统计与系统剪贴板复制（系统剪贴板仍只认位图）；**画板内复制/粘贴支持三种条目**（载荷只记来源，见「命令面」）；
 - 笔迹的 `layer` 固定为标注层 3，永远在所有图片与文字之上：`save_pin_board` 忽略前端传入的 `layer` 并强制写 3（防御性契约，配单测；同一份几何下只改 `layer` 不算改动、不产生新步骤），超出 0–3 的取值仍被拒绝；位图与文字只用 0–2，写成 3 会被拒绝而不是落库（`validate_editable` 按条目 kind 判定），否则「标注层只装笔迹」的渲染约定会出现反例；

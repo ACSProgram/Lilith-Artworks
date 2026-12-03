@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use commands::*;
 pub(crate) use repository_backup::{
     create_repository_backup, last_repository_backup_run, record_repository_backup_run,
-    set_copy_buffer_size, RepositoryBackupReport, RepositoryBackupRun,
+    set_copy_buffer_size, RepositoryBackupOptions, RepositoryBackupReport, RepositoryBackupRun,
 };
 pub(crate) use restore::{
     ensure_checkpoint, extract_node_thumbnail, scrub_history, scrub_history_in_repository,

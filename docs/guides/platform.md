@@ -15,7 +15,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 
 | 文件 | 职责 | 接口 |
 | --- | --- | --- |
-| `path.rs` | 路径表示、命名空间校验与等价性 | `display_path`、`path_namespace` / `PathNamespace`、`ensure_not_device_path`、`equivalence_key`、`source_path_key` |
+| `path.rs` | 路径表示、命名空间校验与等价性 | `display_path`、`path_namespace` / `PathNamespace`、`ensure_not_device_path`、`equivalence_key`、`source_path_key`、`storage_root_key` |
 | `shell.rs` | 文件管理器打开/定位 | `reveal_in_file_manager`、`open_directory`、`open_existing_directory` |
 | `clipboard.rs` | 剪贴板文件路径 | `file_paths` |
 | `process.rs` | 进程内存信息 | `peak_memory_bytes` |
@@ -90,6 +90,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 | `path::display_path` | 剥离 `\\?\` 前缀 | 原样返回（路径不带该前缀） | 同 macOS |
 | `path::path_namespace` / `ensure_not_device_path` | 全量实现（设备命名空间拒绝） | 走同一套词法判断，POSIX 路径不会命中 Windows 前缀，实际总是放行 | 同 macOS |
 | `path::equivalence_key` | 统一分隔符 + 大小写折叠 | 统一分隔符；是否折叠大小写留待移植时按 macOS 文件系统语义决定 | 统一分隔符（保留大小写） |
+| `path::storage_root_key` | 先去尾部分隔符，再按 `equivalence_key` 归一 | 同 Windows（去掉尾部 `/` 后按同一规则归一） | 同 macOS |
 | `path::source_path_key` | 只折叠大小写（不归一分隔符） | 原样返回 | 原样返回 |
 | `shell::reveal_in_file_manager` | `explorer.exe /select,`（选中文件） | `open -R`（选中文件） | `xdg-open` 父目录（无选中语义） |
 | `shell::open_directory` / `open_existing_directory` | `explorer.exe` | `open` | `xdg-open` |

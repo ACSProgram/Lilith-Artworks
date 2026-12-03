@@ -60,6 +60,10 @@ pub(crate) fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static 
         crate::app::workflows::permanently_delete_library_trash,
         crate::app::workflows::empty_library_trash,
         crate::library::move_library_nodes,
+        crate::app::workflows::list_external_artworks,
+        crate::app::workflows::relocate_external_artwork,
+        crate::app::workflows::relocate_external_artworks_in_directory,
+        crate::app::workflows::move_external_artwork_to_internal,
         // History / Backup
         crate::history::get_artwork_history,
         crate::history::get_history_node_format,

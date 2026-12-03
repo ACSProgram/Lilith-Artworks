@@ -28,16 +28,82 @@ pub(crate) async fn scrub_repository_integrity(
 #[tauri::command]
 pub(crate) async fn create_repository_backup(
     destination_parent: String,
+    external_artwork_ids: Option<Vec<String>>,
     coordinator: State<'_, OperationCoordinator>,
     window: WebviewWindow,
 ) -> Result<backup::RepositoryBackupReport, String> {
     let destination_parent = Path::new(destination_parent.trim()).to_path_buf();
     authenticity::ensure_dialog_authorized(&window.fs_scope(), &destination_parent, "备份保存目录")
         .map_err(|error| error.to_string())?;
+    let options = backup::RepositoryBackupOptions::with_external_artworks(external_artwork_ids);
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Maintenance, move |context| {
-            usecases::backup::create_repository_backup(context, &destination_parent)
+            usecases::backup::create_repository_backup(context, &destination_parent, &options)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn list_external_artworks(
+    coordinator: State<'_, OperationCoordinator>,
+) -> Result<Vec<library::ExternalArtworkDetail>, String> {
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Maintenance, |context| {
+            usecases::external_artworks::list(context)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn relocate_external_artwork(
+    artwork_id: String,
+    directory: String,
+    coordinator: State<'_, OperationCoordinator>,
+    window: WebviewWindow,
+) -> Result<library::RelocatedArtwork, String> {
+    let directory = Path::new(directory.trim()).to_path_buf();
+    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "作品文件夹")
+        .map_err(|error| error.to_string())?;
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Maintenance, move |context| {
+            usecases::external_artworks::relocate(context, &artwork_id, &directory)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn relocate_external_artworks_in_directory(
+    directory: String,
+    coordinator: State<'_, OperationCoordinator>,
+    window: WebviewWindow,
+) -> Result<library::ExternalRelocationReport, String> {
+    let directory = Path::new(directory.trim()).to_path_buf();
+    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "作品文件夹")
+        .map_err(|error| error.to_string())?;
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Maintenance, move |context| {
+            usecases::external_artworks::relocate_by_directory(context, &directory)
+        })
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn move_external_artwork_to_internal(
+    artwork_id: String,
+    coordinator: State<'_, OperationCoordinator>,
+) -> Result<library::ExternalMoveReport, String> {
+    let coordinator = coordinator.inner().clone();
+    coordinator
+        .spawn(OperationDomain::Maintenance, move |context| {
+            usecases::external_artworks::move_to_internal(context, &artwork_id)
         })
         .await
         .map_err(String::from)

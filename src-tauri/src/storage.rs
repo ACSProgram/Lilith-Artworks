@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
 use crate::platform::path::{
-    display_path, equivalence_key, path_namespace, source_path_key, PathNamespace,
+    display_path, equivalence_key, path_namespace, source_path_key, storage_root_key, PathNamespace,
 };
 
 pub(crate) const DATABASE_NAME: &str = "lilith-artworks.sqlite3";
@@ -85,6 +85,11 @@ pub(crate) fn managed_usage(artwork_root: &Path) -> Option<ManagedUsage> {
         if is_ignored_system_file(name) {
             continue;
         }
+        // 作品级锁库与侧车是本应用的运行时文件，不是用户内容：不计入“非作品
+        // 条目”，也不进备份、不参与垃圾扫描。
+        if crate::repository_lock::is_artwork_runtime_artifact(name) {
+            continue;
+        }
         if !is_managed_artwork_entry(name) {
             usage.other_entries = usage.other_entries.saturating_add(1);
             continue;
@@ -119,10 +124,93 @@ fn accumulate_managed_directory(directory: &Path, usage: &mut ManagedUsage) {
     }
 }
 
-/// 目录是否为空：忽略系统文件，除此之外任何条目（含空子目录）都算非空。
+/// 作品根下参与备份/搬迁的受管文件（绝对路径，已排序）。
+///
+/// 只走除 `temp/` 外的受管条目，`.tmp*`、预览文件、作品库 sidecar 一律跳过：
+/// 这些是暂存或运行时产物，不属于要带走的作品数据。符号链接直接拒绝——复制与
+/// 备份都不跟随链接，留着会让副本与源不一致。
+pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>, String> {
+    let database = artwork_root.join(ARTWORK_DATABASE_NAME);
+    let metadata =
+        fs::symlink_metadata(&database).map_err(|error| format!("无法读取作品库文件：{error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("作品库不是普通文件：{}", display_path(&database)));
+    }
+    let mut files = Vec::new();
+    for name in ARTWORK_MANAGED_ENTRIES {
+        if name == ARTWORK_DATABASE_NAME || name == "temp" {
+            continue;
+        }
+        let path = artwork_root.join(name);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "作品包含不受支持的符号链接：{}",
+                display_path(&path)
+            ));
+        }
+        if metadata.is_dir() {
+            collect_managed_files(&path, &mut files)?;
+        }
+    }
+    files.push(database);
+    files.sort();
+    Ok(files)
+}
+
+fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| format!("无法读取作品目录：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("无法读取作品目录项：{error}"))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| format!("无法读取作品目录项属性：{error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "作品包含不受支持的符号链接：{}",
+                display_path(&path)
+            ));
+        }
+        if metadata.is_dir() {
+            let name = path.file_name().and_then(|name| name.to_str());
+            if name == Some("temp") {
+                continue;
+            }
+            collect_managed_files(&path, files)?;
+        } else if metadata.is_file() {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if !name.starts_with(".tmp")
+                && !name.starts_with("authenticity-preview-")
+                && !is_database_sidecar_name(name)
+            {
+                files.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_database_sidecar_name(name: &str) -> bool {
+    name.ends_with(".sqlite3-wal")
+        || name.ends_with(".sqlite3-shm")
+        || name.ends_with(".sqlite3-journal")
+}
+
+/// 目录是否为空：忽略系统文件与作品级锁的运行时文件，除此之外任何条目（含空子目录）
+/// 都算非空。
 ///
 /// 删除顺序承诺的是“空了才删文件夹”：先把受管条目删干净，再用这条判定决定要不要
-/// 移除目录本身。非 UTF-8 名字按“有内容”处理，宁可保留目录。
+/// 移除目录本身。作品锁库只是本应用的运行时产物，留在已清理干净的作品根里不该让
+/// 文件夹永远判不空；清理执行时会把它们一并删掉。非 UTF-8 名字按“有内容”处理，
+/// 宁可保留目录。
 pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Result<bool, String> {
     let entries = fs::read_dir(directory)
         .map_err(|error| format!("无法读取文件夹 {}：{error}", display_path(directory)))?;
@@ -130,7 +218,12 @@ pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Resu
         let entry = entry.map_err(|error| format!("无法读取文件夹内容：{error}"))?;
         let name = entry.file_name();
         match name.to_str() {
-            Some(name) if is_ignored_system_file(name) => continue,
+            Some(name)
+                if is_ignored_system_file(name)
+                    || crate::repository_lock::is_artwork_runtime_artifact(name) =>
+            {
+                continue;
+            }
             _ => return Ok(false),
         }
     }
@@ -374,13 +467,21 @@ pub(crate) fn resolve_managed_artwork_path(
     Ok(path)
 }
 
+/// 作品根是否同时具备目录与作品库文件。只做 `stat`，不打开作品库。
+///
+/// 这是“离线”的统一判据：作品根或作品库不在都算不可达，不能被备份选中、
+/// 也不该进批量重新定位的在线列表。
+pub(crate) fn artwork_root_has_database(artwork_root: &Path) -> bool {
+    artwork_root.is_dir() && artwork_root.join(ARTWORK_DATABASE_NAME).is_file()
+}
+
 /// 作品根是否可判定为“作品库与载荷都在”。只做 `stat`，不打开作品库。
 ///
 /// 树加载只允许这类存在性检查：作品上百时，逐个打开作品库会让 30 秒轮询变成
 /// 持续磁盘活动。身份不符与库损坏属于“完整可用性”，在打开作品时判定。
 pub(crate) fn artwork_root_present(root: &Path, artwork_id: &str) -> bool {
     match artwork_directory(root, artwork_id) {
-        Ok(directory) => directory.is_dir() && directory.join(ARTWORK_DATABASE_NAME).is_file(),
+        Ok(directory) => artwork_root_has_database(&directory),
         Err(_) => false,
     }
 }
@@ -677,10 +778,13 @@ pub(crate) fn verify_artwork_version(connection: &Connection, expected: i64) -> 
 pub(crate) fn configure(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON;
+            // `busy_timeout` 要在其它语句之前：切 `journal_mode` 需要取锁，另一个
+            // 进程正持有作品库时，超时为零会让它立刻以 `database is locked` 失败，
+            // 管理页随后把一次临时占用报成“损坏”。
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA synchronous = FULL;",
         )
         .map_err(database_error)?;
     Ok(())
@@ -791,7 +895,7 @@ pub(crate) fn validate_branch_source_path(
 /// 库外路径的清理与导入都用它挡住“把仓库自己当成作品目录”的错误记录。
 pub(crate) fn is_inside_repository(root: &Path, value: &str) -> bool {
     let root = display_path(root);
-    let root_key = equivalence_key(root.trim_end_matches(['\\', '/']));
+    let root_key = storage_root_key(&root);
     if root_key.is_empty() {
         return false;
     }
@@ -850,7 +954,7 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
         if is_inside_repository(root, &value) {
             return Err(format!("作品 {artwork_id} 的外置位置不能位于仓库目录内"));
         }
-        let key = equivalence_key(value.trim_end_matches(['\\', '/']));
+        let key = storage_root_key(&value);
         for (other_id, other_key) in &seen {
             if *other_key == key {
                 return Err(format!(
@@ -874,7 +978,11 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
 ///
 /// 比打开仓库时的校验更严：网络位置在导入侧直接拒绝（同一卷的原子替换与文件锁
 /// 语义在共享目录上不成立），打开既有仓库时仍放行，以免仓库被整体搬到 NAS 后打不开。
-pub(crate) fn validate_storage_root_candidate(root: &Path, value: &str) -> Result<(), String> {
+pub(crate) fn validate_storage_root_candidate(
+    root: &Path,
+    value: &str,
+    operation: &str,
+) -> Result<(), String> {
     let path = Path::new(value);
     if !path.is_absolute() {
         return Err("作品文件夹必须使用绝对路径".into());
@@ -882,7 +990,9 @@ pub(crate) fn validate_storage_root_candidate(root: &Path, value: &str) -> Resul
     match path_namespace(value) {
         PathNamespace::Local => {}
         PathNamespace::Network => {
-            return Err("作品文件夹位于网络位置，暂不支持导入；请先复制到本地磁盘".into())
+            return Err(format!(
+                "作品文件夹位于网络位置，暂不支持{operation}；请先复制到本地磁盘"
+            ))
         }
         PathNamespace::Device => return Err("作品文件夹不能是设备命名空间路径".into()),
     }

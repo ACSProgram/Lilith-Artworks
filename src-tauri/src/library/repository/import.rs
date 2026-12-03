@@ -1,8 +1,10 @@
 //! 导入作品文件夹：空目录新建、已有作品库认领、旧版本目录拒绝。
 //!
 //! 入口是作品列表的右键菜单。选中的目录按内容分四种（空目录 / 作品目录 / 旧版本
-//! 作品目录 / 其它），判定只看目录里的内容，不根据目录名猜。认领成功后才写根库；
-//! 任何一步失败都不在目标目录里留下新文件，也不写入半截根库记录。
+//! 作品目录 / 其它），判定只看目录里的内容，不根据目录名猜。认领与就地新建都先取
+//! 目标目录的作品根锁（另一个仓库可能同时操作同一目录），成功后才写根库；任何一步
+//! 失败都不在目标目录里留下作品数据，也不写入半截根库记录。作品锁库是运行时文件，
+//! 进入认领/新建阶段后可能留在目录里，不属于作品数据。
 
 use std::{
     fs,
@@ -11,7 +13,7 @@ use std::{
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::{cleanup, platform::path::equivalence_key, projection, storage};
+use crate::{cleanup, platform::path::storage_root_key, projection, repository_lock, storage};
 
 use super::super::model::LibraryTree;
 use super::tree::{ensure_group_parent, list_tree, next_position};
@@ -48,7 +50,7 @@ pub(crate) fn import_artwork(
         .canonicalize()
         .map_err(|error| format!("无法访问所选文件夹：{error}"))?;
     let directory_value = crate::platform::path::display_path(&directory);
-    storage::validate_storage_root_candidate(root, &directory_value)?;
+    storage::validate_storage_root_candidate(root, &directory_value, "导入")?;
     ensure_not_repository(directory.as_path())?;
 
     let entries = read_entries(&directory)?;
@@ -84,10 +86,12 @@ fn ensure_not_repository(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 目录里的条目名（已忽略系统文件）。
+/// 目录里的条目名（已忽略系统文件与作品锁的运行时文件）。
 ///
-/// 非 UTF-8 名字记成空字符串：调用方只关心「有哪些名字」，而空名字既不匹配作品库、
-/// 也让目录算作非空——宁可拒绝，也不把作品写进一个“看起来空”的目录。
+/// 运行时文件也忽略：一次失败的导入会在目录里留下锁库，若把它算成内容，这个
+/// 空文件夹就再也导不进来了。非 UTF-8 名字记成空字符串：调用方只关心「有哪些
+/// 名字」，而空名字既不匹配作品库、也让目录算作非空——宁可拒绝，也不把作品写进
+/// 一个“看起来空”的目录。
 fn read_entries(directory: &Path) -> Result<Vec<String>, String> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(directory).map_err(|error| format!("无法读取所选文件夹：{error}"))?
@@ -98,7 +102,9 @@ fn read_entries(directory: &Path) -> Result<Vec<String>, String> {
             entries.push(String::new());
             continue;
         };
-        if storage::is_ignored_system_file(name) {
+        if storage::is_ignored_system_file(name)
+            || repository_lock::is_artwork_runtime_artifact(name)
+        {
             continue;
         }
         entries.push(name.to_owned());
@@ -132,6 +138,12 @@ fn create_artwork_in_place(
     directory_value: &str,
     backup_quick_enabled: bool,
 ) -> Result<String, String> {
+    // 导入也是“打开外置作品”：另一个仓库可能正在同一个目录里认领或新建，
+    // 仓库 owner lock 覆盖不到别人的仓库，必须先按目标目录取作品根锁。
+    // 作品库还没写出来，这里按文件夹取锁（`acquire_loose` 只允许导入新建与清理用）。
+    let _artwork_lock =
+        repository_lock::ArtworkLock::acquire_loose(directory, root, "library", "import:create")
+            .map_err(|error| error.user_message())?;
     let artwork_id = storage::new_id();
     let branch_id = storage::new_id();
     let title = artwork_title(directory)?;
@@ -188,16 +200,21 @@ fn claim_existing_artwork(
     directory: &Path,
     directory_value: &str,
 ) -> Result<String, String> {
+    // 认领会打开并 checkpoint 作品库，等于一次写：先取作品根锁，另一个仓库
+    // 同时认领或写入同一目录时立即拒绝，而不是并发改同一个 artwork.sqlite3。
     let database = directory.join(storage::ARTWORK_DATABASE_NAME);
     if !database.is_file() {
         return Err("作品库不是普通文件；未做任何改动".into());
     }
+    let _artwork_lock =
+        repository_lock::ArtworkLock::acquire(directory, root, "library", "import:claim")
+            .map_err(|error| error.user_message())?;
     // 先记下 sidecar 是否原本存在，再打开作品库：SQLite 可能为读写打开新建它们。
-    let sidecars = claim_sidecars(&database);
-    let connection = open_for_claim(&database)?;
-    let artwork_id = read_artwork_identity(&connection)?;
+    let session = ClaimSession::open(&database)?;
+    let connection = session.connection();
+    let artwork_id = read_artwork_identity(connection)?;
     storage::validate_uuid(&artwork_id, "作品库中的作品 ID")?;
-    let version: i64 = read_meta(&connection, "schema_version")?
+    let version: i64 = read_meta(connection, "schema_version")?
         .parse()
         .map_err(|_| "作品库的版本记录无效".to_owned())?;
     let root_version = storage::repository_schema_version(root)?;
@@ -211,22 +228,22 @@ fn claim_existing_artwork(
             "{direction}（作品库 v{version}，仓库 v{root_version}）；未做任何改动"
         ));
     }
-    ensure_consistent_artwork(&connection, &artwork_id)?;
+    ensure_consistent_artwork(connection, &artwork_id)?;
     let title = artwork_title(directory)?;
     let now = storage::now_ms()?;
 
-    // 收尾必须在所有退出路径上执行：被拒绝的目录不能留下本次打开新建的 sidecar。
-    let claimed = write_claim_rows(
+    // 收尾由 `ClaimSession` 在所有退出路径上执行：被拒绝的目录不能留下本次打开
+    // 新建的 sidecar。
+    write_claim_rows(
         root,
         parent_id,
         directory_value,
         &artwork_id,
         &title,
         now,
-        &connection,
-    );
-    checkpoint_and_drop_for_claim(connection, sidecars);
-    claimed?;
+        connection,
+    )?;
+    drop(session);
     storage::invalidate_artwork_roots(root);
     Ok(artwork_id)
 }
@@ -274,7 +291,7 @@ fn write_claim_rows(
     // 否则认证搜索会一直漏掉它，直到用户手动重建索引。
     projection::write_branch_index(&transaction, artwork_connection, artwork_id)?;
     projection::write_certification_index(&transaction, artwork_connection, artwork_id)?;
-    discard_stale_external_cleanup(&transaction, directory_value)?;
+    discard_stale_external_cleanup(&transaction, directory_value, "文件夹已重新导入")?;
     transaction.commit().map_err(storage::database_error)
 }
 
@@ -289,11 +306,48 @@ fn claim_sidecars(database: &Path) -> [(PathBuf, bool); 2] {
     })
 }
 
+/// 认领期间的连接与 sidecar 快照，`Drop` 时统一收尾。
+///
+/// `open_for_claim` 在只读打开失败时会回退到读写打开，SQLite 可能为此新建 `-wal`
+/// 与 `-shm`。身份、版本、一致性等校验都在打开之后，任何一处拒绝都不能把这两个
+/// 本次新建的文件留在用户的目录里；用 guard 而不是在每个返回点重复收尾，避免以后
+/// 新增校验时又漏一条路径。
+struct ClaimSession {
+    connection: Option<Connection>,
+    sidecars: [(PathBuf, bool); 2],
+}
+
+impl ClaimSession {
+    fn open(database: &Path) -> Result<Self, String> {
+        let sidecars = claim_sidecars(database);
+        let connection = open_for_claim(database)?;
+        Ok(Self {
+            connection: Some(connection),
+            sidecars,
+        })
+    }
+
+    fn connection(&self) -> &Connection {
+        self.connection
+            .as_ref()
+            .expect("认领会话在 Drop 之前一直持有连接")
+    }
+}
+
+impl Drop for ClaimSession {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        checkpoint_and_drop_for_claim(connection, &self.sidecars);
+    }
+}
+
 /// 认领结束时的收尾：先把 WAL 合回主库，再删除本次新建的 sidecar。
 ///
 /// `PRAGMA wal_checkpoint` 失败（例如另一进程占用）时不删除，避免丢掉已提交的
 /// WAL 内容；下一次正常关闭 SQLite 会自行收敛。
-fn checkpoint_and_drop_for_claim(connection: Connection, sidecars: [(PathBuf, bool); 2]) {
+fn checkpoint_and_drop_for_claim(connection: Connection, sidecars: &[(PathBuf, bool); 2]) {
     let checkpointed = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             row.get::<_, i64>(0)
@@ -384,14 +438,14 @@ fn load_existing_storage_roots(
 }
 
 /// 新位置不得与已有外置作品等价，也不得互相嵌套。
-fn ensure_distinct_location(
+pub(crate) fn ensure_distinct_location(
     artwork_id: &str,
     candidate: &str,
     existing_id: &str,
     existing: &str,
 ) -> Result<(), String> {
-    let candidate_key = equivalence_key(candidate.trim_end_matches(['\\', '/']));
-    let existing_key = equivalence_key(existing.trim_end_matches(['\\', '/']));
+    let candidate_key = storage_root_key(candidate);
+    let existing_key = storage_root_key(existing);
     if candidate_key == existing_key {
         return Err(format!("该文件夹已被作品 {existing_id} 使用；未做任何改动"));
     }
@@ -411,12 +465,13 @@ fn ensure_distinct_location(
 /// 这条太容易踩：清理失败留下的 `external_directory` 条目还指着文件夹，用户随后把
 /// 同一份数据重新导入，下一次「重试清理」就会删掉刚认领回来的作品库与历史载荷。
 /// 与 §15.6 的铁律同一口径——改变 `storage_root` 之前先处理该作品的待清理条目；
-/// 这里没有可重放的对象，直接丢弃并记日志。
-fn discard_stale_external_cleanup(
+/// 这里没有可重放的对象，直接丢弃并记日志。`reason` 只进日志，说明为什么会丢弃。
+pub(crate) fn discard_stale_external_cleanup(
     transaction: &rusqlite::Transaction<'_>,
     storage_root: &str,
+    reason: &str,
 ) -> Result<(), String> {
-    let key = equivalence_key(storage_root);
+    let key = storage_root_key(storage_root);
     let mut statement = transaction
         .prepare("SELECT id, path FROM pending_file_cleanup WHERE path_kind = ?1")
         .map_err(storage::database_error)?;
@@ -429,13 +484,13 @@ fn discard_stale_external_cleanup(
         .map_err(storage::database_error)?;
     drop(statement);
     for (id, path) in rows {
-        if equivalence_key(&path) != key {
+        if storage_root_key(&path) != key {
             continue;
         }
         transaction
             .execute("DELETE FROM pending_file_cleanup WHERE id = ?1", [&id])
             .map_err(storage::database_error)?;
-        log::info!("文件夹已重新导入，丢弃指向它的旧清理条目：{path}");
+        log::info!("{reason}，丢弃指向它的旧清理条目：{path}");
     }
     Ok(())
 }
@@ -477,7 +532,7 @@ fn write_root_rows(
         )
         .map_err(storage::database_error)?;
     if let Some(storage_root) = storage_root {
-        discard_stale_external_cleanup(&transaction, storage_root)?;
+        discard_stale_external_cleanup(&transaction, storage_root, "文件夹已重新导入")?;
     }
     transaction.commit().map_err(storage::database_error)?;
     storage::invalidate_artwork_roots(root);
@@ -531,6 +586,19 @@ mod tests {
             .unwrap()
     }
 
+    /// 目录里属于作品数据的条目数：锁库与侧车是本应用的运行时文件，不算“动了文件夹”。
+    fn content_entry_count(directory: &Path) -> usize {
+        fs::read_dir(directory)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry.file_name().to_str().map_or(true, |name| {
+                    !repository_lock::is_artwork_runtime_artifact(name)
+                })
+            })
+            .count()
+    }
+
     fn node<'a>(tree: &'a LibraryTree, id: &'a str) -> &'a crate::library::model::LibraryNode {
         tree.nodes.iter().find(|node| node.id == id).unwrap()
     }
@@ -581,12 +649,12 @@ mod tests {
         let directory = external_artwork_directory(&fixture.root, "claimed artwork");
         let artwork_id = storage::new_id();
         seed_external_artwork(&directory, &artwork_id, &["Main", "Second"]);
-        let before = fs::read_dir(&directory).unwrap().count();
+        let before = content_entry_count(&directory);
 
         let tree = import_artwork_and_list(&fixture.root, None, &directory, false).unwrap();
 
         assert_eq!(tree.artwork_count, 2);
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), before);
+        assert_eq!(content_entry_count(&directory), before);
         let summary = node(&tree, &artwork_id).artwork.as_ref().unwrap();
         assert_eq!(summary.branch_count, 2);
         let indexed: i64 = storage::open_repository(&fixture.root)
@@ -772,6 +840,27 @@ mod tests {
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
+    /// 计划 §15.9 点名的场景：另一个仓库正在同一个目录里导入（持有作品根锁）时，
+    /// 本仓库必须立即拒绝，不能让两边并发写同一个作品库。
+    #[test]
+    fn import_is_rejected_while_another_repository_holds_the_artwork_lock() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "busy artwork");
+        let competitor =
+            Connection::open(directory.join(repository_lock::ARTWORK_LOCK_FILE_NAME)).unwrap();
+        competitor.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+
+        assert!(
+            error.contains("正在被另一个仓库使用"),
+            "导入必须按作品根锁立即拒绝：{error}"
+        );
+        assert_eq!(artwork_count(&fixture.root), 1);
+        assert!(!directory.join(storage::ARTWORK_DATABASE_NAME).exists());
+        competitor.execute_batch("ROLLBACK;").unwrap();
+    }
+
     /// 清理失败留下的条目会指向文件夹；重新导入同一份数据后必须丢弃它，否则下一次
     /// 「重试清理」会删掉刚认领回来的作品库与历史载荷。
     #[test]
@@ -810,5 +899,78 @@ mod tests {
             "重新导入后不能留下指向同一文件夹的清理条目"
         );
         assert!(directory.join(storage::ARTWORK_DATABASE_NAME).is_file());
+    }
+
+    /// 同一个文件夹里带尾分隔符的记录也要能丢弃：等价路径只差一个 `\` 时，
+    /// 漏掉的那条会在下一次「重试清理」删掉刚认领的作品数据。
+    #[test]
+    fn reimporting_discards_a_stale_cleanup_entry_with_a_trailing_separator() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "reclaimed artwork with slash");
+        seed_external_artwork(&directory, &storage::new_id(), &["Main"]);
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+        let artwork_id: String = storage::open_repository(&fixture.root)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM artworks WHERE storage_root IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        crate::library::trash_nodes(&fixture.root, std::slice::from_ref(&artwork_id)).unwrap();
+        crate::library::permanently_delete_trash(
+            &fixture.root,
+            std::slice::from_ref(&artwork_id),
+            std::slice::from_ref(&artwork_id),
+        )
+        .unwrap();
+        {
+            let connection = storage::open_repository(&fixture.root).unwrap();
+            connection
+                .execute(
+                    "UPDATE pending_file_cleanup SET path = path || '\\'
+                      WHERE path_kind = ?1",
+                    [cleanup::EXTERNAL_DIRECTORY],
+                )
+                .unwrap();
+        }
+
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+
+        assert!(
+            crate::cleanup::list_pending(&fixture.root)
+                .unwrap()
+                .is_empty(),
+            "带尾分隔符的旧清理条目也必须丢弃"
+        );
+    }
+
+    /// 被拒绝的认领不能留下 `-wal` / `-shm`：只读打开失败会回退到读写打开，SQLite
+    /// 为此新建的 sidecar 必须在失败退出时收掉（§15.3「失败零写入」）。
+    #[test]
+    fn a_rejected_claim_leaves_no_sqlite_sidecars() {
+        let fixture = SplitFixture::new();
+        let directory = external_artwork_directory(&fixture.root, "claimed twice");
+        seed_external_artwork(&directory, &storage::new_id(), &["Main"]);
+        import_artwork(&fixture.root, None, &directory, false).unwrap();
+
+        let database = directory.join(storage::ARTWORK_DATABASE_NAME);
+        // 同一个作品 ID 已在仓库里：认领会被拒绝，但这时作品库已经被打开过。
+        let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
+        assert!(error.contains("已有相同 ID"), "{error}");
+        assert!(
+            !sidecar_path(&database, "-wal").exists(),
+            "被拒绝的认领不能留下 -wal"
+        );
+        assert!(
+            !sidecar_path(&database, "-shm").exists(),
+            "被拒绝的认领不能留下 -shm"
+        );
+    }
+
+    fn sidecar_path(database: &Path, suffix: &str) -> PathBuf {
+        let mut value = database.as_os_str().to_os_string();
+        value.push(suffix);
+        PathBuf::from(value)
     }
 }

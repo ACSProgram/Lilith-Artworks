@@ -192,8 +192,9 @@ const ROOT_TABLES_SQL: &str = "
                ON library_nodes(trashed_ms, trash_root_id);
 
              -- storage_root：作品库与载荷的位置。NULL 表示库内（artworks/<id>/），
-             -- 非空是该作品外部根的绝对路径。外置作品功能尚未接线，本列在 v7 先行预留：
-             -- v7 表结构随基础版本冻结，事后补列只能等 v8 迁移。
+             -- 非空是该作品外部根的绝对路径。外置作品（导入、锁定、备份、清理、
+             -- 重新定位与转到库内）都读这一列；v7 表结构随基础版本冻结，事后补列
+             -- 只能等 v8 迁移，所以它在批 10–12 接线之前就已预留。
              CREATE TABLE artworks (
                id TEXT PRIMARY KEY REFERENCES library_nodes(id) ON DELETE CASCADE,
                description TEXT NOT NULL DEFAULT '',
@@ -253,10 +254,11 @@ const ROOT_TABLES_SQL: &str = "
              CREATE INDEX certification_index_created
                ON certification_index(created_ms DESC, record_id);
 
-             -- external_directory 为外置作品预留：作品库与载荷在仓库之外时，删除整个作品
-             -- 目录发生在仓库外，repository_directory 会被按仓库根解析到错误位置。取值
-             -- 现在只放开校验，清理器尚未接线（外置作品排在批 10–12）；v7 CHECK 冻结
-             -- 后补取值要重建表，所以与 storage_root 一样先行预留。
+             -- external_directory 为外置作品的作品根：作品库与载荷在仓库之外时，
+             -- 按受管范围清理那个目录发生在库外，repository_directory 会被按仓库根
+             -- 解析到错误位置。取值现在由 `cleanup` 执行：只删受管条目，目录空了
+             -- 才移除，不是删除整个目录。v7 CHECK 冻结后补取值要重建表，所以它与
+             -- storage_root 一样在本批接线之前就已预留。
              CREATE TABLE pending_file_cleanup (
                id TEXT PRIMARY KEY,
                path_kind TEXT NOT NULL CHECK (path_kind IN ('repository_file', 'repository_directory', 'external_file', 'external_directory')),
@@ -768,7 +770,7 @@ mod tests {
         assert!(columns(&connection, "artworks").contains("migration_failed_reason"));
     }
 
-    /// 外置作品功能未接线，但列必须在 v7 就位：v7 DDL 随首个 v7 版本冻结，
+    /// 外置作品在批 10–12 接线，但列必须在 v7 就位：v7 DDL 随首个 v7 版本冻结，
     /// 事后补列只能走 v8 迁移。
     #[test]
     fn root_artworks_reserve_the_external_storage_root() {

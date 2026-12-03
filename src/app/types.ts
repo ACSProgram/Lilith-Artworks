@@ -177,6 +177,12 @@ export interface RepositoryBackupReport extends RepositoryIntegrityCounts {
   repositoryPath: string;
   fileCount: number;
   totalBytes: number;
+  /** 本次包含的外置作品数。 */
+  externalIncludedArtworks: number;
+  /** 未包含的外置作品数（未勾选或离线不可达），备份清单里逐个指认。 */
+  externalExcludedArtworks: number;
+  /** 外置作品受管条目字节数，已计入 totalBytes。 */
+  externalBytes: number;
   /** 本次备份启动前回收的残留灾备暂存目录数量。 */
   reclaimedStagingDirectories: number;
   /** 未能回收的残留暂存目录数量；不为零也不阻断本次备份。 */
@@ -365,4 +371,60 @@ export interface ExternalArtworkStorage {
   managedBytes: number | null;
   managedFiles: number | null;
   otherEntries: number | null;
+}
+
+/** 外置作品管理页的状态。树里只分“就绪/离线”，管理页真开作品库后还能区分身份与损坏。 */
+export type ExternalArtworkState =
+  | "ready"
+  | "offline"
+  | "foreignDatabase"
+  | "corrupt"
+  /** 打不开但拿不到结论（例如另一个进程正占着作品库）；与“损坏”分开，没有结论时不说坏。 */
+  | "unavailable"
+  | "versionMismatch"
+  | "notMigrated";
+
+export interface ExternalArtworkDetail {
+  artworkId: string;
+  title: string;
+  storageRoot: string;
+  trashed: boolean;
+  state: ExternalArtworkState;
+  detail: string | null;
+  schemaVersion: number | null;
+  managedBytes: number | null;
+  managedFiles: number | null;
+  otherEntries: number | null;
+}
+
+export interface RelocatedArtwork {
+  artworkId: string;
+  title: string;
+  from: string;
+  to: string;
+}
+
+export interface RelocationFailure {
+  artworkId: string;
+  title: string;
+  reason: string;
+}
+
+export interface ExternalRelocationReport {
+  directory: string;
+  candidateCount: number;
+  relocated: RelocatedArtwork[];
+  failed: RelocationFailure[];
+  unmatchedCandidates: string[];
+}
+
+export interface ExternalMoveReport {
+  artworkId: string;
+  title: string;
+  from: string;
+  to: string;
+  files: number;
+  bytes: number;
+  cleanupPending: boolean;
+  cleanupError: string | null;
 }

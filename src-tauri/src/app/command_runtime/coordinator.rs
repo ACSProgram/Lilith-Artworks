@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    error::CommandError,
+    error::{CommandError, CommandErrorKind},
     events::{
         AppEvent, AppEventKind, NoopObserver, OperationObserver, OperationOutcome, SharedEventSink,
     },
@@ -742,23 +742,45 @@ impl OperationCoordinator {
     ) -> Result<RepositoryOwnerLock, OwnerLockError> {
         // `Try` 的语义在 `repository_lock` 里只有一份实现；排队路径才需要
         // 截止时刻与取消来源。
-        if matches!(wait, WaitPolicy::Try) {
-            return repository_lock::try_acquire(
+        let owner = if matches!(wait, WaitPolicy::Try) {
+            repository_lock::try_acquire(
                 root,
                 self.inner.app_state.process_role(),
                 operation,
                 artwork_id,
                 priority,
-            );
-        }
-        RepositoryOwnerLock::acquire_queued(
+            )?
+        } else {
+            RepositoryOwnerLock::acquire_queued(
+                root,
+                self.inner.app_state.process_role(),
+                operation,
+                artwork_id,
+                priority,
+                wait,
+                cancel,
+            )?
+        };
+        // 外置作品的物理根在仓库之外，仓库 owner lock 覆盖不到「另一个仓库同时
+        // 打开它」；作品作用域写命令因此再取一次作品根锁（库内作品不取）。
+        let artwork_lock = match artwork_id {
+            Some(artwork_id) => self.acquire_artwork_lock(root, artwork_id, operation)?,
+            None => None,
+        };
+        Ok(owner.with_artwork_lock(artwork_lock))
+    }
+
+    fn acquire_artwork_lock(
+        &self,
+        root: &Path,
+        artwork_id: &str,
+        operation: &str,
+    ) -> Result<Option<repository_lock::ArtworkLock>, OwnerLockError> {
+        repository_lock::ArtworkLock::for_artwork(
             root,
+            artwork_id,
             self.inner.app_state.process_role(),
             operation,
-            artwork_id,
-            priority,
-            wait,
-            cancel,
         )
     }
 
@@ -943,10 +965,19 @@ fn exclusive_run_error<T>(
 /// - 跨进程占用：保留 0.2 的文案与 `repository_busy`。
 /// - 本进程排队超时/占位：仍是 `repository_busy`（可重试），但文案改成
 ///   「仓库正在写入，请稍后重试」——同进程竞争时不能说「另一个进程」。
+/// - 作品根不可达（盘没插、文件夹被移动）：单独给 `artwork_offline` 且不可重试，
+///   否则界面收到“仓库忙、可重试”，既分不清原因也会被重试逻辑当成临时冲突。
 /// - 排队被取消：走统一的取消分类，不进入业务闭包。
 fn owner_lock_error(error: OwnerLockError) -> CommandError {
     match &error {
         OwnerLockError::Busy(_) => CommandError::busy(error.user_message()),
+        OwnerLockError::ArtworkOffline(_) => CommandError::new(
+            CommandErrorKind::NotFound,
+            "artwork_offline",
+            error.user_message(),
+            false,
+        ),
+        OwnerLockError::ArtworkBusy(_) => CommandError::busy(error.user_message()),
         OwnerLockError::MaintenanceBusy(_) | OwnerLockError::MaintenanceStale(_) => {
             CommandError::busy(error.user_message())
         }
@@ -1276,6 +1307,18 @@ mod tests {
             OperationCoordinator::new(app_state, backup_state, sink.clone()),
             sink,
         )
+    }
+
+    /// 作品根不可达不是“仓库忙”：单独的错误码、不可重试，前端才能给出“盘未连接”
+    /// 而不是无限重试。`repository_busy` 仍只表示写入冲突。
+    #[test]
+    fn an_offline_artwork_is_reported_as_a_non_retryable_not_found() {
+        let error = owner_lock_error(OwnerLockError::ArtworkOffline(
+            "作品文件夹不可达".to_owned(),
+        ));
+        assert_eq!(error.code, "artwork_offline");
+        assert_eq!(error.kind, CommandErrorKind::NotFound);
+        assert!(!error.retryable);
     }
 
     #[test]

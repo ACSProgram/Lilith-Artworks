@@ -18,9 +18,33 @@ use crate::{
 };
 
 const BACKUP_FORMAT: &str = "lilith-artworks-repository-backup";
-const BACKUP_FORMAT_VERSION: u32 = 2;
+const BACKUP_FORMAT_VERSION: u32 = 3;
+/// v2 清单没有外置作品记录，仍按 v2 口径复核（灾备副本不需要重新生成）。
+const LEGACY_BACKUP_FORMAT_VERSION: u32 = 2;
 const MANIFEST_NAME: &str = "manifest.json";
 const REPOSITORY_DIRECTORY: &str = "repository";
+/// 外置作品受管条目在备份包内的存放目录。
+///
+/// 放在 `repository/` 之外：恢复后副本的仓库目录不应带一个“位于仓库内”的外置
+/// 作品根（`validate_storage_roots` 会拒绝）。换机器恢复后，用「重新定位」把外置
+/// 作品批量指到 `<备份包>/external-artworks` 即可（该目录下每个作品一个子目录）。
+const EXTERNAL_DIRECTORY: &str = "external-artworks";
+
+/// 整仓备份的外置作品选择。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepositoryBackupOptions {
+    /// 用户勾选要一并备份的外置作品。`None` 表示“全部可达作品”（界面默认全选，
+    /// 离线的行不可勾选）。
+    pub(crate) external_artwork_ids: Option<Vec<String>>,
+}
+
+impl RepositoryBackupOptions {
+    pub(crate) fn with_external_artworks(ids: Option<Vec<String>>) -> Self {
+        Self {
+            external_artwork_ids: ids,
+        }
+    }
+}
 
 fn scale_progress(current: u64, total: u64, start: u64, end: u64) -> u64 {
     if total == 0 {
@@ -61,6 +85,12 @@ pub(crate) struct RepositoryBackupReport {
     pub(crate) history_nodes: u64,
     pub(crate) final_artifacts: u64,
     pub(crate) certification_records: u64,
+    /// 本备份包含的外置作品数。
+    pub(crate) external_included_artworks: u64,
+    /// 未包含的外置作品数（未勾选或离线不可达），清单里逐个指认。
+    pub(crate) external_excluded_artworks: u64,
+    /// 外置作品受管条目的字节数；已计入 `total_bytes`。
+    pub(crate) external_bytes: u64,
     pub(crate) reclaimed_staging_directories: u64,
     pub(crate) failed_staging_directories: u64,
 }
@@ -94,6 +124,31 @@ struct RepositoryBackupManifest {
     /// v7 备份时仍有待投影变更的作品；恢复后启动重放会收敛，但清单要能看见。
     #[serde(default)]
     pending_projection_artworks: Vec<String>,
+    /// v3：外置作品清单（包含与未包含的都列出，含“文件夹里另有几个非作品条目”）。
+    #[serde(default)]
+    external_artworks: Vec<ManifestExternalArtwork>,
+    /// v3：未包含的外置作品数（未勾选或离线不可达）。
+    #[serde(default)]
+    excluded_external_artwork_count: u64,
+    files: Vec<ManifestFile>,
+}
+
+/// 清单里的一件外置作品。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestExternalArtwork {
+    artwork_id: String,
+    recorded_path: String,
+    included: bool,
+    reachable: bool,
+    /// 受管条目字节数；未包含的作品记 0。
+    bytes: u64,
+    file_count: u64,
+    /// 作品根下另有几个非作品条目，未包含进备份。
+    other_entries: u64,
+    /// 包含时：`external-artworks/<id>`（相对备份包），用于换机器后的批量重新定位。
+    backup_directory: Option<String>,
+    #[serde(default)]
     files: Vec<ManifestFile>,
 }
 
@@ -247,12 +302,119 @@ fn is_staging_directory_name(name: &str) -> bool {
     id.len() == STAGING_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// 备份选择列表用的一件外置作品。
+#[derive(Debug, Clone)]
+struct ExternalWork {
+    artwork_id: String,
+    title: String,
+    storage_root: String,
+    reachable: bool,
+    usage: Option<storage::ManagedUsage>,
+}
+
+/// 解析备份选择：默认全部可达；勾选的必须全部可达，否则不开始。
+fn resolve_external_selection(
+    root: &Path,
+    options: &RepositoryBackupOptions,
+) -> Result<(Vec<ExternalWork>, Vec<ExternalWork>), String> {
+    let works = load_external_works(root)?;
+    let all_reachable = works.iter().filter(|work| work.reachable).count();
+    let selected_ids = match &options.external_artwork_ids {
+        None => works
+            .iter()
+            .filter(|work| work.reachable)
+            .map(|work| work.artwork_id.clone())
+            .collect::<Vec<_>>(),
+        Some(ids) => ids.clone(),
+    };
+    let mut seen = HashSet::new();
+    for id in &selected_ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(work) = works.iter().find(|work| &work.artwork_id == id) else {
+            return Err(format!("备份选择里包含未知的外置作品：{id}"));
+        };
+        if !work.reachable {
+            return Err(format!(
+                "外置作品「{}」当前不可达（作品文件夹或作品库不在），无法包含在本次备份中；\
+                 请连接磁盘、重新定位后重试，或取消勾选",
+                work.title
+            ));
+        }
+    }
+    let included = works
+        .iter()
+        .filter(|work| seen.contains(&work.artwork_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let excluded = works
+        .iter()
+        .filter(|work| !seen.contains(&work.artwork_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    log::info!(
+        "repository backup external selection: reachable={all_reachable}, included={}, excluded={}",
+        included.len(),
+        excluded.len()
+    );
+    Ok((included, excluded))
+}
+
+fn load_external_works(root: &Path) -> Result<Vec<ExternalWork>, String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(Vec::new());
+    }
+    let connection = storage::open_repository(root)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT a.id, n.title, a.storage_root
+               FROM artworks a
+               JOIN library_nodes n ON n.id = a.id
+              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
+              ORDER BY n.title, a.id",
+        )
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    drop(statement);
+    Ok(rows
+        .into_iter()
+        .map(|(artwork_id, title, storage_root)| {
+            // 可达 = 作品根与作品库都在；只有文件夹不算——少了作品库，备份
+            // 复制受管条目时会直接失败，不能让它默认被勾选。
+            let artwork_root = Path::new(&storage_root);
+            let reachable = storage::artwork_root_has_database(artwork_root);
+            let usage = reachable
+                .then(|| storage::managed_usage(artwork_root))
+                .flatten();
+            ExternalWork {
+                artwork_id,
+                title,
+                storage_root,
+                reachable,
+                usage,
+            }
+        })
+        .collect())
+}
+
 pub(crate) fn create_repository_backup(
     root: &Path,
     destination_parent: &Path,
     cancel: &CancelToken,
     provider: &dyn RepositoryIntegrityProvider,
     verification: BackupVerificationMode,
+    options: &RepositoryBackupOptions,
     progress: impl Fn(&str, u64, u64),
 ) -> Result<RepositoryBackupReport, String> {
     log::info!(
@@ -261,6 +423,7 @@ pub(crate) fn create_repository_backup(
         display_path(destination_parent)
     );
     validate_destination(root, destination_parent)?;
+    let (included_external, excluded_external) = resolve_external_selection(root, options)?;
     let staging_sweep = match storage::now_ms() {
         Ok(now_ms) => sweep_stale_staging_directories(destination_parent, now_ms),
         Err(error) => {
@@ -274,15 +437,28 @@ pub(crate) fn create_repository_backup(
 
     progress("正在扫描仓库文件", 0, 1000);
     let source_files = collect_repository_files(root)?;
-    let source_bytes = source_files.iter().try_fold(0_u64, |total, path| {
-        let bytes = path
-            .metadata()
-            .map_err(|error| format!("无法读取仓库文件大小：{error}"))?
-            .len();
-        total
-            .checked_add(bytes)
-            .ok_or_else(|| "仓库文件总大小超出支持范围".to_owned())
-    })?;
+    let repository_bytes = total_file_bytes(&source_files, "仓库文件")?;
+    // 外置作品的受管条目也计入复制进度，避免“仓库复制完成、外置还在拷”时进度条
+    // 停在 350 不动。
+    let external_sources = included_external
+        .iter()
+        .map(|work| {
+            let artwork_root = Path::new(&work.storage_root);
+            let files = collect_artwork_managed_files(artwork_root)?;
+            let bytes = total_file_bytes(&files, "外置作品文件")?;
+            Ok((work.clone(), files, bytes))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let external_bytes = external_sources
+        .iter()
+        .try_fold(0_u64, |total, (_, _, bytes)| {
+            total
+                .checked_add(*bytes)
+                .ok_or_else(|| "外置作品总大小超出支持范围".to_owned())
+        })?;
+    let source_bytes = repository_bytes
+        .checked_add(external_bytes)
+        .ok_or_else(|| "备份总大小超出支持范围".to_owned())?;
     progress("仓库文件扫描完成", 0, 1000);
 
     let backup_id = uuid::Uuid::new_v4().simple().to_string();
@@ -306,6 +482,11 @@ pub(crate) fn create_repository_backup(
         let repository_copy = staging_path.join(REPOSITORY_DIRECTORY);
         fs::create_dir(&repository_copy)
             .map_err(|error| format!("无法创建备份仓库目录：{error}"))?;
+        let external_copy_root = staging_path.join(EXTERNAL_DIRECTORY);
+        if !included_external.is_empty() {
+            fs::create_dir(&external_copy_root)
+                .map_err(|error| format!("无法创建外置作品备份目录：{error}"))?;
+        }
 
         let mut copied_bytes = 0_u64;
         let mut copied_digests = HashMap::with_capacity(source_files.len());
@@ -328,6 +509,106 @@ pub(crate) fn create_repository_backup(
             copied_digests.insert(storage::relative_path(root, source)?, digests);
         }
 
+        // 外置作品：先取作品根锁（另一个仓库同时打开时立即拒绝），再 checkpoint，
+        // 然后只复制受管条目。用户放在同一文件夹里的其它文件不读、不复制。
+        let mut external_entries =
+            Vec::with_capacity(included_external.len() + excluded_external.len());
+        let mut external_file_count = 0_u64;
+        let mut external_copied_bytes = 0_u64;
+        let mut external_actual_bytes = 0_u64;
+        // 外置作品的待投影标记在锁内取：复制完就释放锁的话，另一个仓库可以同时
+        // 写这个作品库，而锁外再打开一次还可能因对方占用让整次备份作废。
+        let mut external_pending_projection = Vec::new();
+        // 作品库版本以根库为准；备份换版本时不再硬编码 v7。
+        let expected_artwork_version = storage::repository_schema_version(root)?;
+        for (work, _scanned_files, _scanned_bytes) in &external_sources {
+            ensure_not_cancelled(cancel)?;
+            let artwork_root = Path::new(&work.storage_root);
+            let _artwork_lock = repository_lock::ArtworkLock::acquire(
+                artwork_root,
+                root,
+                "repository:backup",
+                "backup:external",
+            )
+            .map_err(|error| {
+                format!(
+                    "外置作品「{}」无法包含进备份：{}",
+                    work.title,
+                    error.user_message()
+                )
+            })?;
+            checkpoint_external_artwork(artwork_root, &work.artwork_id)?;
+            // 扫描到取锁之间没有本仓库写者，但另一个仓库可能刚写过这个作品：
+            // 取锁后按当下的受管条目重新列一遍，清单与字节都以这份为准。
+            let files = collect_artwork_managed_files(artwork_root)?;
+            let bytes = total_file_bytes(&files, "外置作品文件")?;
+            external_actual_bytes = external_actual_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| "外置作品总大小超出支持范围".to_owned())?;
+            let artwork_copy = external_copy_root.join(&work.artwork_id);
+            fs::create_dir(&artwork_copy)
+                .map_err(|error| format!("无法创建外置作品备份目录：{error}"))?;
+            let mut manifest_files = Vec::with_capacity(files.len());
+            for source in &files {
+                ensure_not_cancelled(cancel)?;
+                let relative = source
+                    .strip_prefix(artwork_root)
+                    .map_err(|_| format!("无法计算外置作品 {} 的文件相对路径", work.artwork_id))?;
+                let target = artwork_copy.join(relative);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("无法创建外置作品备份子目录：{error}"))?;
+                }
+                let digests = copy_file_stable(source, &target, cancel, |bytes| {
+                    external_copied_bytes = external_copied_bytes.saturating_add(bytes);
+                    let total_copied = copied_bytes.saturating_add(external_copied_bytes);
+                    let scaled = scale_progress(total_copied, source_bytes, 0, 350);
+                    progress("正在复制外置作品", scaled, 1000);
+                })?;
+                let path = relative.to_string_lossy().replace('\\', "/");
+                manifest_files.push(ManifestFile {
+                    path,
+                    bytes: digests.bytes,
+                    sha256: digests.sha256,
+                    sample_sha256: digests.sample_sha256,
+                });
+            }
+            verify_external_artwork_copy(
+                &artwork_copy,
+                &work.artwork_id,
+                expected_artwork_version,
+            )?;
+            if artwork_has_pending_projection(artwork_root, &work.artwork_id)? {
+                external_pending_projection.push(work.artwork_id.clone());
+            }
+            external_file_count = external_file_count.saturating_add(manifest_files.len() as u64);
+            external_entries.push(ManifestExternalArtwork {
+                artwork_id: work.artwork_id.clone(),
+                recorded_path: work.storage_root.clone(),
+                included: true,
+                reachable: true,
+                bytes,
+                file_count: manifest_files.len() as u64,
+                other_entries: work.usage.map_or(0, |usage| usage.other_entries),
+                backup_directory: Some(format!("{EXTERNAL_DIRECTORY}/{}", work.artwork_id)),
+                files: manifest_files,
+            });
+        }
+        for work in &excluded_external {
+            external_entries.push(ManifestExternalArtwork {
+                artwork_id: work.artwork_id.clone(),
+                recorded_path: work.storage_root.clone(),
+                included: false,
+                reachable: work.reachable,
+                bytes: 0,
+                file_count: 0,
+                other_entries: work.usage.map_or(0, |usage| usage.other_entries),
+                backup_directory: None,
+                files: Vec::new(),
+            });
+        }
+        drop(external_sources);
+
         ensure_not_cancelled(cancel)?;
         progress("正在校验备份历史链", 350, 1000);
         let integrity = provider.verify_repository(
@@ -348,7 +629,7 @@ pub(crate) fn create_repository_backup(
 
         let copied_files = collect_repository_files(&repository_copy)?;
         let mut manifest_files = Vec::with_capacity(copied_files.len());
-        let mut total_bytes = 0_u64;
+        let mut repository_copy_bytes = 0_u64;
         for (index, path) in copied_files.iter().enumerate() {
             ensure_not_cancelled(cancel)?;
             let current = index as u64;
@@ -363,7 +644,7 @@ pub(crate) fn create_repository_backup(
                 .metadata()
                 .map_err(|error| format!("无法读取备份文件大小：{error}"))?
                 .len();
-            total_bytes = total_bytes
+            repository_copy_bytes = repository_copy_bytes
                 .checked_add(bytes)
                 .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
             // 复制摘要可直接复用；只有副本校验与 checkpoint 会改写数据库主文件，
@@ -383,17 +664,26 @@ pub(crate) fn create_repository_backup(
         }
         progress("正在校验生成的备份清单", 760, 1000);
 
+        let total_files = manifest_files.len() as u64 + external_file_count;
+        let total_bytes = repository_copy_bytes
+            .checked_add(external_actual_bytes)
+            .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
         let manifest = RepositoryBackupManifest {
             format: BACKUP_FORMAT.into(),
             format_version: BACKUP_FORMAT_VERSION,
             created_ms,
             repository_directory: REPOSITORY_DIRECTORY.into(),
-            file_count: manifest_files.len() as u64,
+            file_count: total_files,
             total_bytes,
             history_nodes: integrity.history_nodes,
             final_artifacts: integrity.final_artifacts,
             certification_records: integrity.certification_records,
-            pending_projection_artworks: pending_projection_artworks(root)?,
+            pending_projection_artworks: pending_projection_artworks(
+                root,
+                external_pending_projection,
+            )?,
+            external_artworks: external_entries,
+            excluded_external_artwork_count: excluded_external.len() as u64,
             files: manifest_files,
         };
         write_manifest(&staging_path, &manifest)?;
@@ -421,6 +711,9 @@ pub(crate) fn create_repository_backup(
             history_nodes: integrity.history_nodes,
             final_artifacts: integrity.final_artifacts,
             certification_records: integrity.certification_records,
+            external_included_artworks: included_external.len() as u64,
+            external_excluded_artworks: excluded_external.len() as u64,
+            external_bytes: external_actual_bytes,
             reclaimed_staging_directories: staging_sweep.reclaimed,
             failed_staging_directories: staging_sweep.failed,
         })
@@ -522,8 +815,8 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), St
 fn checkpoint_repository(root: &Path) -> Result<(), String> {
     checkpoint_database(&storage::database_path(root))?;
     if storage::is_split_repository(root)? {
-        // 只处理仓库目录内的作品：外置作品的作品库在用户的盘上，既不进本次备份，
-        // 也不该被备份流程 checkpoint（对副本调用时更会写到源库）。
+        // 只处理仓库目录内的作品库：外置作品的作品库在用户的盘上，由勾选后的外置
+        // 流程在自己的作品根锁内逐个 checkpoint（对副本调用时更会写到源库）。
         for artwork_id in crate::library::repository_artwork_ids(root)? {
             checkpoint_database(&storage::artwork_database_path(root, &artwork_id)?).map_err(
                 |error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"),
@@ -546,15 +839,85 @@ fn checkpoint_database(database: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// checkpoint 一个外置作品的作品库；调用方必须已持有该作品根锁。
+fn checkpoint_external_artwork(artwork_root: &Path, artwork_id: &str) -> Result<(), String> {
+    checkpoint_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME))
+        .map_err(|error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"))
+}
+
+/// 校验复制进备份包的外置作品库：完整性与身份都要对得上，版本以根库为准。
+fn verify_external_artwork_copy(
+    artwork_copy: &Path,
+    artwork_id: &str,
+    expected_version: i64,
+) -> Result<(), String> {
+    let database = artwork_copy.join(storage::ARTWORK_DATABASE_NAME);
+    let connection = storage::open_database(&database)
+        .map_err(|error| format!("作品 {artwork_id} 的备份作品库无法打开，已停止备份：{error}"))?;
+    let check: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|error| format!("作品 {artwork_id} 的备份作品库校验失败：{error}"))?;
+    if check != "ok" {
+        return Err(format!("作品 {artwork_id} 的备份作品库校验失败：{check}"));
+    }
+    storage::verify_artwork_meta(&connection, artwork_id)
+        .map_err(|error| format!("作品 {artwork_id} 的备份作品库身份不符，已停止备份：{error}"))?;
+    storage::verify_artwork_version(&connection, expected_version)
+        .map_err(|error| format!("作品 {artwork_id} 的备份作品库版本不符，已停止备份：{error}"))
+}
+
+fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, String> {
+    files.iter().try_fold(0_u64, |total, path| {
+        let bytes = path
+            .metadata()
+            .map_err(|error| format!("无法读取{label}大小：{error}"))?
+            .len();
+        total
+            .checked_add(bytes)
+            .ok_or_else(|| format!("{label}总大小超出支持范围"))
+    })
+}
+
+/// 外置作品参与备份的文件：除 `temp/` 外的受管条目。`temp/` 是写入过程中的暂存
+/// 目录，不需要带走；`.tmp*` 与预览文件一并跳过。
+fn collect_artwork_managed_files(artwork_root: &Path) -> Result<Vec<PathBuf>, String> {
+    storage::managed_payload_files(artwork_root)
+}
+
+/// 作品库是否仍有待投影变更；调用方必须持有该作品根锁。
+///
+/// 只在复制阶段（锁内）调用。锁释放后再打开外置作品库，既失去互斥，又可能因
+/// 另一个仓库占用而让已经复制完的整次备份作废。
+fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Result<bool, String> {
+    let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
+    let connection = storage::open_database(&database).map_err(|error| {
+        format!("作品 {artwork_id} 的作品库无法读取待投影变更，已停止备份：{error}")
+    })?;
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
+            row.get(0)
+        })
+        .map_err(storage::database_error)?;
+    Ok(count > 0)
+}
+
 /// v7 备份清单里标出仍有待投影变更的作品；恢复后启动重放会收敛。
-fn pending_projection_artworks(root: &Path) -> Result<Vec<String>, String> {
+///
+/// `pending_external` 是复制阶段在各作品根锁内统计出的外置作品；这里只补库内
+/// 作品：未包含的外置作品（离线或未勾选）不打开作品库，否则「盘没插」会变成
+/// 备份失败。
+fn pending_projection_artworks(
+    root: &Path,
+    mut pending: Vec<String>,
+) -> Result<Vec<String>, String> {
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
-    let mut pending = Vec::new();
-    // 外置作品不在备份范围内，打开它的作品库会把「盘没插」变成备份失败。
     for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+        if handle.is_external() {
+            continue;
+        }
         let connection = handle
             .open()
             .map_err(|error| format!("作品 {artwork_id} 的作品库不可用，无法备份：{error}"))?;
@@ -817,7 +1180,10 @@ fn verify_backup_bundle(
     )
     .map_err(|error| format!("无法解析备份校验清单：{error}"))?;
     if manifest.format != BACKUP_FORMAT
-        || manifest.format_version != BACKUP_FORMAT_VERSION
+        || !matches!(
+            manifest.format_version,
+            LEGACY_BACKUP_FORMAT_VERSION | BACKUP_FORMAT_VERSION
+        )
         || manifest.repository_directory != REPOSITORY_DIRECTORY
     {
         return Err("备份校验清单格式不受支持".into());
@@ -833,11 +1199,36 @@ fn verify_backup_bundle(
         .iter()
         .map(|file| file.path.clone())
         .collect::<HashSet<_>>();
-    if actual_paths != expected_paths || manifest.file_count != manifest.files.len() as u64 {
+    if actual_paths != expected_paths {
         return Err("备份文件集合与校验清单不匹配".into());
     }
     let mut total_bytes = 0_u64;
-    let total_files = manifest.files.len() as u64;
+    let mut total_files = manifest.files.len() as u64;
+    if manifest.format_version >= BACKUP_FORMAT_VERSION {
+        total_files = total_files.saturating_add(
+            manifest
+                .external_artworks
+                .iter()
+                .filter(|entry| entry.included)
+                .map(|entry| entry.file_count)
+                .sum::<u64>(),
+        );
+        let excluded = manifest
+            .external_artworks
+            .iter()
+            .filter(|entry| !entry.included)
+            .count() as u64;
+        if excluded != manifest.excluded_external_artwork_count {
+            return Err("备份校验清单的外置作品统计不一致".into());
+        }
+    } else if !manifest.external_artworks.is_empty() {
+        return Err("备份校验清单格式不受支持".into());
+    }
+    // 清单记的总文件数必须与逐文件统计一致：只判“不小于”会让被篡改或损坏的
+    // 偏大计数通过校验，界面随后显示错误的文件数。
+    if manifest.file_count != total_files {
+        return Err("备份校验清单的文件总数不一致".into());
+    }
     progress(0, total_files);
     for (index, entry) in manifest.files.iter().enumerate() {
         ensure_not_cancelled(cancel)?;
@@ -862,7 +1253,82 @@ fn verify_backup_bundle(
             .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
         progress(index as u64 + 1, total_files);
     }
-    if total_bytes != manifest.total_bytes {
+
+    // 外置作品副本：文件集合、字节数与摘要逐项复核；未包含的作品不在包里，
+    // 只核对清单记下的数量，不让“盘没插”把整次备份判失败。
+    let mut verified = manifest.files.len() as u64;
+    // 版本以备份里根库的版本为准，不硬编码 v7。
+    let expected_artwork_version = storage::repository_schema_version(&repository)?;
+    for external in &manifest.external_artworks {
+        ensure_not_cancelled(cancel)?;
+        if !external.included {
+            if external.backup_directory.is_some() || !external.files.is_empty() {
+                return Err("备份校验清单的外置作品记录不一致".into());
+            }
+            continue;
+        }
+        let Some(directory) = external.backup_directory.as_deref() else {
+            return Err(format!(
+                "备份校验清单缺少外置作品 {} 的目录记录",
+                external.artwork_id
+            ));
+        };
+        let artwork_copy = storage::resolve_path(bundle, directory)?;
+        if !artwork_copy.is_dir() {
+            return Err(format!("备份缺少外置作品 {} 的副本", external.artwork_id));
+        }
+        let actual_files = collect_repository_files(&artwork_copy)?;
+        let actual_paths = actual_files
+            .iter()
+            .map(|path| {
+                storage::relative_path(&artwork_copy, path).map(|path| path.replace('\\', "/"))
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        let expected_paths = external
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<HashSet<_>>();
+        if actual_paths != expected_paths || external.file_count != external.files.len() as u64 {
+            return Err(format!(
+                "备份的外置作品 {} 文件集合与校验清单不匹配",
+                external.artwork_id
+            ));
+        }
+        verify_external_artwork_copy(
+            &artwork_copy,
+            &external.artwork_id,
+            expected_artwork_version,
+        )?;
+        for entry in &external.files {
+            ensure_not_cancelled(cancel)?;
+            let path = storage::resolve_path(&artwork_copy, &entry.path)?;
+            let bytes = path
+                .metadata()
+                .map_err(|error| format!("无法读取备份文件属性：{error}"))?
+                .len();
+            let digest_matches = match mode {
+                BackupVerificationMode::Sample => {
+                    sample_sha256_file(&path, cancel)?.eq_ignore_ascii_case(&entry.sample_sha256)
+                }
+                BackupVerificationMode::Full => {
+                    sha256_file(&path, cancel)?.eq_ignore_ascii_case(&entry.sha256)
+                }
+            };
+            if bytes != entry.bytes || !digest_matches {
+                return Err(format!(
+                    "备份的外置作品 {} 校验失败：{}",
+                    external.artwork_id, entry.path
+                ));
+            }
+            total_bytes = total_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+            verified = verified.saturating_add(1);
+            progress(verified, total_files);
+        }
+    }
+    if verified != total_files || total_bytes != manifest.total_bytes {
         return Err("备份文件总大小与校验清单不匹配".into());
     }
     Ok(())
@@ -981,6 +1447,7 @@ mod tests {
             cancel,
             &RepositoryScrubProvider,
             BackupVerificationMode::Sample,
+            &RepositoryBackupOptions::default(),
             |_, _, _| {},
         )
     }
@@ -1013,7 +1480,136 @@ mod tests {
         fs::create_dir(&destination).unwrap();
         let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
         assert!(report.file_count > 0);
+        assert_eq!(report.external_included_artworks, 0);
+        assert_eq!(report.external_excluded_artworks, 1);
         assert!(!offline_root.exists(), "备份不应创建外置作品目录");
+        let manifest = read_manifest(Path::new(&report.backup_path));
+        assert_eq!(manifest.format_version, BACKUP_FORMAT_VERSION);
+        let entry = manifest
+            .external_artworks
+            .iter()
+            .find(|entry| entry.artwork_id == fixture.artwork_id)
+            .expect("离线作品必须出现在清单里");
+        assert!(!entry.included);
+        assert!(!entry.reachable);
+        assert!(entry.backup_directory.is_none());
+    }
+
+    /// 勾选但离线的作品必须拒绝开始，而不是把它悄悄从备份里去掉：用户勾了“要带上
+    /// 这块盘”，备份却少了一个作品，清单再指认也晚了一步。
+    #[test]
+    fn backup_refuses_a_selected_external_artwork_that_is_offline() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("unplugged").join("Piece");
+        fs::create_dir_all(&external).unwrap();
+        let tree = library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let artwork_id = tree
+            .nodes
+            .iter()
+            .find(|node| node.kind == "artwork" && node.title == "Piece")
+            .map(|node| node.id.clone())
+            .expect("导入后应能在作品树里找到作品");
+        fs::remove_dir_all(external.parent().unwrap()).unwrap();
+
+        let options = RepositoryBackupOptions::with_external_artworks(Some(vec![artwork_id]));
+        let error = resolve_external_selection(&fixture.root, &options).unwrap_err();
+        assert!(error.contains("不可达"), "{error}");
+        assert!(error.contains("取消勾选"), "要给出可行动的选择：{error}");
+    }
+
+    /// “文件夹还在、作品库没了”同样不可达：不能被默认勾选，否则复制受管条目
+    /// 时会因为缺少作品库让整次备份失败。
+    #[test]
+    fn backup_excludes_an_external_artwork_without_database() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("disk").join("Piece");
+        fs::create_dir_all(&external).unwrap();
+        let tree = library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let artwork_id = tree
+            .nodes
+            .iter()
+            .find(|node| node.kind == "artwork" && node.title == "Piece")
+            .map(|node| node.id.clone())
+            .expect("导入后应能在作品树里找到作品");
+        fs::remove_file(external.join(crate::storage::ARTWORK_DATABASE_NAME)).unwrap();
+        assert!(external.is_dir(), "文件夹仍在，只是作品库不在");
+
+        let destination = fixture._directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
+        assert_eq!(report.external_included_artworks, 0);
+        assert_eq!(report.external_excluded_artworks, 1);
+
+        let manifest = read_manifest(Path::new(&report.backup_path));
+        let entry = manifest
+            .external_artworks
+            .iter()
+            .find(|entry| entry.artwork_id == artwork_id)
+            .expect("不可达的外置作品必须出现在清单里");
+        assert!(!entry.included);
+        assert!(!entry.reachable);
+        assert!(entry.backup_directory.is_none());
+    }
+
+    /// 勾选的在线外置作品进备份的 `external-artworks/<id>`：只复制受管条目，
+    /// 用户放在同一文件夹里的其它文件不复制，但数量要记进清单。
+    #[test]
+    fn backup_copies_selected_external_managed_entries_and_records_them() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("external").join("External");
+        fs::create_dir_all(&external).unwrap();
+        let tree = library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let artwork_id = tree
+            .nodes
+            .iter()
+            .find(|node| node.kind == "artwork" && node.title == "External")
+            .map(|node| node.id.clone())
+            .expect("导入后应能在作品树里找到作品");
+        fs::create_dir_all(external.join("snapshots")).unwrap();
+        fs::write(external.join("snapshots/node.lbc"), b"payload").unwrap();
+        fs::write(external.join("notes.txt"), b"user notes").unwrap();
+
+        let destination = fixture._directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
+        assert_eq!(report.external_included_artworks, 1);
+        assert_eq!(report.external_excluded_artworks, 0);
+        assert!(report.external_bytes >= 7, "外置作品库与快照都应计入字节数");
+
+        let manifest = read_manifest(Path::new(&report.backup_path));
+        assert_eq!(manifest.format_version, BACKUP_FORMAT_VERSION);
+        let entry = manifest
+            .external_artworks
+            .iter()
+            .find(|entry| entry.artwork_id == artwork_id)
+            .expect("包含的外置作品必须在清单里");
+        assert!(entry.included && entry.reachable);
+        assert_eq!(entry.other_entries, 1, "notes.txt 记为未包含的非作品条目");
+        assert!(
+            entry.files.iter().all(|file| file.path != "notes.txt"),
+            "用户文件不能进备份"
+        );
+        assert_eq!(entry.file_count, entry.files.len() as u64);
+
+        let bundle_external =
+            Path::new(&report.backup_path).join(&entry.backup_directory.clone().unwrap());
+        assert!(bundle_external.join("snapshots/node.lbc").is_file());
+        assert!(
+            !bundle_external.join("notes.txt").exists(),
+            "备份只复制受管条目"
+        );
+        verify_backup_bundle(
+            Path::new(&report.backup_path),
+            &CancelToken::standalone(),
+            BackupVerificationMode::Full,
+            |_, _| {},
+        )
+        .unwrap();
+    }
+
+    fn read_manifest(bundle: &Path) -> RepositoryBackupManifest {
+        let text = fs::read_to_string(bundle.join(MANIFEST_NAME)).unwrap();
+        serde_json::from_str(&text).unwrap()
     }
 
     #[test]
@@ -1117,6 +1713,7 @@ mod tests {
             &CancelToken::standalone(),
             &RepositoryScrubProvider,
             BackupVerificationMode::Sample,
+            &RepositoryBackupOptions::default(),
             |label, current, total| {
                 progress
                     .lock()
@@ -1229,6 +1826,39 @@ mod tests {
         .unwrap_err();
 
         assert!(error.contains("校验失败"), "{error}");
+    }
+
+    /// 清单记的文件总数是界面显示的值；只判“不小于”会让偏大的损坏或被篡改计数
+    /// 通过复核。这里把总数改大 1，复核必须失败。
+    #[test]
+    fn manifest_verification_rejects_an_inflated_file_count() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let destination = directory.path().join("backups");
+        library::initialize(&root).unwrap();
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&root, &destination, &CancelToken::standalone()).unwrap();
+        let bundle = PathBuf::from(report.backup_path);
+
+        let manifest_path = bundle.join(MANIFEST_NAME);
+        let mut manifest: RepositoryBackupManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.file_count += 1;
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let error = verify_backup_bundle(
+            &bundle,
+            &CancelToken::standalone(),
+            BackupVerificationMode::Full,
+            |_, _| {},
+        )
+        .unwrap_err();
+
+        assert!(error.contains("文件总数不一致"), "{error}");
     }
 
     fn staging_directory(parent: &Path) -> PathBuf {
@@ -1419,6 +2049,7 @@ mod tests {
             &CancelToken::standalone(),
             &MockIntegrityProvider,
             BackupVerificationMode::Sample,
+            &RepositoryBackupOptions::default(),
             |_, _, _| {},
         )
         .unwrap();
@@ -1444,6 +2075,9 @@ mod tests {
             history_nodes: 3,
             final_artifacts: 2,
             certification_records: 1,
+            external_included_artworks: 0,
+            external_excluded_artworks: 0,
+            external_bytes: 0,
             reclaimed_staging_directories: 0,
             failed_staging_directories: 0,
         };

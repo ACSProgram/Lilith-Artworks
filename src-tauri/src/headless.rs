@@ -1575,7 +1575,11 @@ fn repository_backup(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
     )
     .map_err(|error| CommandError::from_legacy(error.to_string()))?;
     let report = runtime.run(OperationDomain::Maintenance, |context| {
-        usecases::backup::create_repository_backup(context, &destination)
+        usecases::backup::create_repository_backup(
+            context,
+            &destination,
+            &crate::backup::RepositoryBackupOptions::default(),
+        )
     })?;
     serde_json::to_value(&report)
         .map_err(|error| CommandError::internal(format!("无法序列化备份结果：{error}")))

@@ -9,7 +9,7 @@
 - 仓库格式、v7 双库布局、表归属、作品库句柄或根库投影 outbox：先读 `docs/modules/library.md` 的「仓库打开与初始化」与「v7 跨作品功能」，再进入 `src-tauri/src/library/schema/`、`src-tauri/src/projection.rs` 或 `src-tauri/src/storage.rs`。
 - 旧仓库升级、拆库迁移、升级执行器或迁移夹具：先读 `docs/modules/library.md` 的「仓库打开与初始化」，再进入 `src-tauri/src/library/upgrade/`（暂存、状态、提交与回退）、`src-tauri/src/library/schema/` 的 `probe.rs`、`source.rs`、`split.rs`，以及 `src-tauri/src/repository_lock.rs` 的维护租约。
 - 开始界面、启动路由、新建/更换仓库或升级失败决策：先读 `docs/modules/library.md` 的「开始界面与启动路由」，再进入 `src/app/startup/`、`src-tauri/src/app/startup.rs`、`src-tauri/src/app/usecases/startup.rs` 与 `src-tauri/src/library/repository/discovery.rs`。
-- 外置作品、作品根、导入作品文件夹、作品状态或作品库版本守卫：先读 `docs/modules/library.md` 的「外置作品与作品根」，再进入 `src-tauri/src/storage.rs` 或 `src-tauri/src/library/repository/import.rs`。
+- 外置作品、作品根、导入作品文件夹、作品状态或作品库版本守卫、重新定位、转到库内：先读 `docs/modules/library.md` 的「外置作品与作品根」，再进入 `src-tauri/src/storage.rs`、`src-tauri/src/library/repository/import.rs` 或 `src-tauri/src/library/repository/external_admin.rs`。
 - 素材板、画板画布、图片导入导出或画板回收站：先读 `docs/modules/pin-board.md`，再进入 `src/modules/pin-board/` 或 `src-tauri/src/pin_board/`。
 - 发布、成品、C2PA、TrustMark 或识别：先读 `docs/modules/authenticity.md`，再进入 `src/modules/authenticity/` 或 `src-tauri/src/authenticity/`。
 - 设置、窗口、托盘和应用生命周期：读 `docs/architecture/overview.md` 的“应用生命周期”，再进入 `src/app/` 或 `src-tauri/src/app/`、`src-tauri/src/lib.rs`。
@@ -58,7 +58,7 @@
   复查结论与删除项写进当次归档日志。候选版本（alpha / beta / rc）不做这项全量复查，只做与改动
   相关的同步。
 - 代码入口或契约改变时同步更新模块文档。不要把“计划实现”写成“已经验收”。
-- 版本号**滞后**：日常改动不改动五处版本字段，也不新建版本小节；改动一律写入 `CHANGELOG.md` 顶部的 `## Unreleased` 暂存段，绝不写回带日期的版本小节。切版本与打标签由用户单独决定。条目按改动分量写（大改多写、小改一两句），不套固定模板；切版本把 `Unreleased` 落成带日期小节时，按发行政策对该小节做小结与压缩（仅针对冗余内容，不为压缩而压缩），完整口径见 `docs/guides/release-policy.md` 的「CHANGELOG 写法」。
+- 版本号**滞后**：日常改动不改动五处版本字段，也不新建版本小节；改动一律写入 `CHANGELOG.md` 顶部的 `## Unreleased` 暂存段，绝不写回带日期的版本小节。切版本与打标签由用户单独决定。条目按改动分量写（大改多写、小改一两句，小到不值得读者知道就不写），不套固定模板；同一未发布功能的后续修复并入原条目，不另起 `Changed` / `Fixed`，实施过程、修复清单与验证结论不算改动记录；切版本把 `Unreleased` 落成带日期小节时，按发行政策对该小节做小结与压缩（仅针对冗余内容，不为压缩而压缩），完整口径见 `docs/guides/release-policy.md` 的「CHANGELOG 写法」。
 - 默认做与改动匹配的类型、格式和静态检查；完整编译、GUI 流程与大文件测试由用户明确安排。`src-tauri/tests/` 下的压力测试（取消、崩溃、大文件端到端）只在发布前由用户显式发起，日常开发与任何收尾阶段都不运行，详见 `docs/guides/validation.md` 的「压力测试：只在发布前运行」。
 
 ## Git 管理

@@ -60,6 +60,7 @@
 | [2026-10-21-pin-board-copy-eraser-export.md](plans/2026-10-21-pin-board-copy-eraser-export.md) | 画板内复制、橡皮擦与导出收敛，含整画布导出的离屏渲染通道。 |
 | [2026-10-21-pin-board-structural-cleanup.md](plans/2026-10-21-pin-board-structural-cleanup.md) | 素材板结构收尾三批：行为保持的整理，外加两个正确性修复。 |
 | [2026-10-22-0.3-closeout-and-authenticity-refactor.md](plans/2026-10-22-0.3-closeout-and-authenticity-refactor.md) | 0.3 收尾与认证模块结构整改七批的正文与逐批实施记录。 |
+| [2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md](plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md) | 0.4 的 12 批计划正文：v7 每作品一库、显式升级与回退、按作品并行与识别独立化、外置作品（批 10–12）的范围与验收口径；已实施，验收缺口见 `../../todo.md`。 |
 | [2026-10-24-pin-board-text-inline-editing.md](plans/2026-10-24-pin-board-text-inline-editing.md) | 素材板文字就地编辑两批：保存契约、撤销粒度与放置模式。 |
 | [2026-11-03-0.3-final-ui-fixes.md](plans/2026-11-03-0.3-final-ui-fixes.md) | 检查点取消文案、历史页进度条、空间页 busy 与草稿输入分级禁用。 |
 | [2026-11-03-0.3-release-blocker-fix.md](plans/2026-11-03-0.3-release-blocker-fix.md) | 正式版前单批修复：垃圾扫描补 `scan_candidates`，zstd 升级清 RUSTSEC 公告。 |
@@ -100,3 +101,4 @@
 | [2026-12-01-0.4-batch-6-cross-artwork-multi-db.md](records/2026-12-01-0.4-batch-6-cross-artwork-multi-db.md) | 0.4 批 6：投影 outbox 应用与重放、v7 作品树/搜索/删除/清理/空间统计/整仓备份/调度候选的多库口径、决策、未覆盖项与验证结论。 |
 | [2026-12-02-artwork-isolation-remediation.md](records/2026-12-02-artwork-isolation-remediation.md) | 作品独立审查整改：定向取消、维护任务标记、升级取消、素材板纹理缓存与认证只读投影修复，以及对应验证。 |
 | [2026-12-02-0.4-alpha.2-batches-7-9.md](records/2026-12-02-0.4-alpha.2-batches-7-9.md) | 0.4 批 7–9 的实施与验证记录：作品级调度与长任务池、识别投影、素材板文字样式、后续修正，以及 alpha.2 切分。 |
+| [2026-12-03-0.4-batches-10-12-external-artworks.md](records/2026-12-03-0.4-batches-10-12-external-artworks.md) | 0.4 批 10–12 的实施与一次只读审查后的整改：作品根底座、生命周期、备份与锁；离线判据统一、中性状态、认领零写入、转库内文案与中止、按原位置分组与等价键统一，以及判定不改的三条。 |

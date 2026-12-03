@@ -238,7 +238,7 @@ describe("App space page", () => {
         lastError: "文件仍被 历史节点 引用，已保留",
       }])
       .mockResolvedValue([]);
-    appApi.retryFileCleanup.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, failures: [] });
+    appApi.retryFileCleanup.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, skippedArtworks: 0, failures: [] });
 
     await openSpacePage();
 
@@ -251,6 +251,33 @@ describe("App space page", () => {
     await waitFor(() => expect(screen.queryByText("artworks/artwork-1/snapshots/orphan.lbc")).toBeNull());
     expect(await screen.findByText("已清理 1 个待清理文件。")).toBeTruthy();
   });
+
+  it("says how many artworks the retry skipped instead of staying silent", async () => {
+    readyRepository();
+    appApi.listPendingFileCleanup
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{
+        id: "cleanup-2",
+        path: "artworks/artwork-1/snapshots/orphan.lbc",
+        pathKind: "repository_file",
+        reason: "history_commit_release",
+        createdMs: 1,
+      }])
+      .mockResolvedValue([]);
+    appApi.retryFileCleanup.mockResolvedValue({
+      cleanedCount: 1,
+      pendingCount: 0,
+      skippedArtworks: 2,
+      failures: [],
+    });
+
+    await openSpacePage();
+    await screen.findByText("artworks/artwork-1/snapshots/orphan.lbc");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+
+    expect(await screen.findByText(/另有 2 个作品本轮被跳过、未检查/)).toBeTruthy();
+  });
+
 
   it("does not run the startup cleanup replay when the queue is empty", async () => {
     readyRepository();
@@ -303,7 +330,7 @@ describe("App space page", () => {
       expectedSha256: "A".repeat(64),
       artworkTitle: "Repository artwork",
     }]);
-    appApi.retryFileCleanup.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, failures: [] });
+    appApi.retryFileCleanup.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, skippedArtworks: 0, failures: [] });
 
     await openSpacePage();
 
@@ -331,7 +358,7 @@ describe("App space page", () => {
       { path: "artworks/artwork-1/snapshots/orphan.lbc", byteSize: 2048, reason: "历史快照未被引用" },
       { path: "artworks/artwork-1/deltas/a-to-b.lbd", byteSize: 1024, reason: "检查点已持有快照，冗余增量" },
     ]);
-    appApi.cleanupRepositoryUnreferenced.mockResolvedValue({ cleanedCount: 2, pendingCount: 0, failures: [] });
+    appApi.cleanupRepositoryUnreferenced.mockResolvedValue({ cleanedCount: 2, pendingCount: 0, skippedArtworks: 0, failures: [] });
 
     await openSpacePage();
     fireEvent.click(await screen.findByRole("button", { name: "开始扫描" }));

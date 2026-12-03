@@ -320,6 +320,7 @@ pub(crate) fn scrub_history_and_controlled(
 pub(crate) fn create_repository_backup(
     context: &CommandContext,
     destination_parent: &Path,
+    options: &backup::RepositoryBackupOptions,
 ) -> Result<backup::RepositoryBackupReport, CommandError> {
     context.run_foreground_task(None, None, TaskKind::RepositoryBackup, |session| {
         context.report_progress("正在准备备份", 0, 1000);
@@ -329,6 +330,7 @@ pub(crate) fn create_repository_backup(
             context.cancel(),
             &RepositoryScrubProvider,
             BackupVerificationMode::Sample,
+            options,
             |label, current, total| context.report_progress(label, current, total),
         )
         .map_err(CommandError::from)?;

@@ -11,7 +11,7 @@ use crate::{
     cancel::CancelToken,
     contracts::{reference_inventories, ScanCandidateFile},
     platform::path::display_path,
-    storage,
+    repository_lock, storage,
 };
 
 const REPOSITORY_FILE: &str = "repository_file";
@@ -56,6 +56,11 @@ pub(crate) struct CleanupFailure {
 pub(crate) struct CleanupReport {
     pub(crate) cleaned_count: usize,
     pub(crate) pending_count: usize,
+    /// 本轮整块跳过、未检查其队列的作品数：作品文件夹锁不可用（另一个仓库正开着）
+    /// 或作品库不可用（离线、损坏）。跳过发生在读队列之前，所以这里只说明“没检查
+    /// 到”，不保证那些作品有东西要删；条目仍留在队列里，不是失败。单独计数是为了
+    /// 让「全部重试」之后能说清跳过了几个作品，而不是只写日志。
+    pub(crate) skipped_artworks: u64,
     pub(crate) failures: Vec<CleanupFailure>,
 }
 
@@ -486,6 +491,7 @@ fn run_internal(
         return Ok(CleanupReport {
             cleaned_count: 0,
             pending_count: pending_count_with_connection(&connection)?,
+            skipped_artworks: 0,
             failures: Vec::new(),
         });
     }
@@ -515,6 +521,7 @@ fn run_internal(
     Ok(CleanupReport {
         cleaned_count,
         pending_count,
+        skipped_artworks: 0,
         failures,
     })
 }
@@ -532,6 +539,7 @@ fn run_split(
     let requested = requested_ids.iter().cloned().collect::<HashSet<_>>();
     let explicit = !requested.is_empty();
     let mut cleaned_count = 0;
+    let mut skipped_artworks = 0_u64;
     let mut failures = Vec::new();
     let mut cancelled = false;
 
@@ -563,10 +571,33 @@ fn run_split(
                 Ok(handle) => handle,
                 Err(_) => continue,
             };
+            // 外置作品的载荷在仓库之外：清理它的文件前先取作品根锁，避免另一
+            // 个仓库正在打开同一作品时从这里删掉它的数据。锁随本轮作用域结束释放。
+            let _artwork_lock = if handle.is_external() {
+                match repository_lock::ArtworkLock::acquire(
+                    handle.root(),
+                    root,
+                    "cleanup",
+                    "cleanup:file",
+                ) {
+                    Ok(lock) => Some(lock),
+                    Err(error) => {
+                        log::warn!(
+                            "作品 {artwork_id} 的作品文件夹锁不可用，跳过其清理队列：{}",
+                            error.user_message()
+                        );
+                        skipped_artworks += 1;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let mut connection = match handle.open_data() {
                 Ok(connection) => connection,
                 Err(error) => {
                     log::warn!("作品 {artwork_id} 的作品库不可用，跳过其清理队列：{error}");
+                    skipped_artworks += 1;
                     continue;
                 }
             };
@@ -592,7 +623,7 @@ fn run_split(
 
     let pending_count = pending_count_split(root, &root_connection)?;
     log::info!(
-        "file cleanup finished (split repository): cleaned={cleaned_count}, failed={}, pending={pending_count}, cancelled={cancelled}",
+        "file cleanup finished (split repository): cleaned={cleaned_count}, failed={}, pending={pending_count}, skipped_artworks={skipped_artworks}, cancelled={cancelled}",
         failures.len(),
     );
     if cancelled {
@@ -603,6 +634,7 @@ fn run_split(
     Ok(CleanupReport {
         cleaned_count,
         pending_count,
+        skipped_artworks,
         failures,
     })
 }
@@ -1188,6 +1220,7 @@ pub(crate) fn cleanup_unreferenced_cancellable(
         return Ok(CleanupReport {
             cleaned_count: 0,
             pending_count: pending_count_with_connection(&connection)?,
+            skipped_artworks: 0,
             failures: Vec::new(),
         });
     }
@@ -1262,6 +1295,7 @@ fn cleanup_unreferenced_split(
         return Ok(CleanupReport {
             cleaned_count: 0,
             pending_count: pending_count_split(root, &connection)?,
+            skipped_artworks: 0,
             failures: Vec::new(),
         });
     }
@@ -1482,6 +1516,18 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
         return Err("库外作品目录指向一个作品仓库，已拒绝清理".into());
     }
 
+    // 动别人盘上的作品文件前先取作品根锁：另一个仓库正在打开同一作品时宁可
+    // 留队，也不能从这里删掉它正读写的载荷。作品行可能已随永久删除消失，
+    // 因此按条目里的绝对路径取锁，而不是经作品句柄；这条路径本身要清理的可能
+    // 正是上一次只删掉了作品库的残留，所以只按文件夹取锁。
+    let _lock = repository_lock::ArtworkLock::acquire_loose(
+        directory,
+        root,
+        "cleanup",
+        "cleanup:externalDirectory",
+    )
+    .map_err(|error| error.user_message())?;
+
     let mut removed = 0_usize;
     let mut failures = Vec::new();
     for name in storage::ARTWORK_MANAGED_ENTRIES {
@@ -1501,7 +1547,9 @@ fn remove_external_artwork_directory(root: &Path, value: &str) -> Result<(), Str
             failures.len()
         ));
     }
-    remove_directory_if_empty(directory)
+    // 收尾要在释放作品锁之后：锁文件仍被本进程占用时删不掉，目录也就“不是空的”。
+    drop(_lock);
+    finalize_external_directory(root, directory)
 }
 
 /// 删除一条受管条目：目录递归删除、文件与链接只删链接本身。不存在的视为已清理。
@@ -1523,6 +1571,46 @@ fn remove_managed_entry(path: &Path, failures: &mut Vec<String>) -> usize {
     }
 }
 
+/// 作品锁释放后的目录收尾：只删系统文件与作品锁的运行时文件，目录空才移除。
+///
+/// 锁仍被本进程持有时 `remove_dir` 必然失败，因此调用方要先释放作品锁再调用它。
+/// 释放到收尾之间另一个仓库可能刚好接手这个作品根：这里零等待再取一次锁确认没有
+/// 活着的持有者，取不到就保留目录——删掉新持有者的锁库会让两边同时写同一个作品库。
+/// 这里按文件夹取锁：走到这一步时作品库已经删掉，正是“只按文件夹判定”的合法场景。
+///
+/// 已知窗口：确认锁（零等待取得后立即释放）到删运行时文件之间仍有极短空档，另一个
+/// 进程可能刚好接手。此时它的锁库是被占用的文件，Windows 上删不掉，`remove_dir`
+/// 随非空失败——目录保留、按“仍在被使用”返回，不会破掉互斥；不把删除失败当成
+/// 清理失败，重试时再判一次。
+pub(crate) fn finalize_external_directory(root: &Path, directory: &Path) -> Result<(), String> {
+    // 目录已经不存在（例如另一个进程刚删掉它）：视作已收尾，不把“读不到
+    // 文件夹”当成清理失败留在队列里。
+    if !directory.exists() {
+        return Ok(());
+    }
+    if !storage::directory_is_empty_ignoring_system_files(directory)? {
+        return Ok(());
+    }
+    match repository_lock::ArtworkLock::acquire_loose(
+        directory,
+        root,
+        "cleanup",
+        "cleanup:finalize",
+    ) {
+        Ok(lock) => drop(lock),
+        Err(repository_lock::OwnerLockError::ArtworkBusy(_)) => {
+            log::info!(
+                "作品文件夹仍在被另一个仓库使用，暂不移除：{}",
+                display_path(directory)
+            );
+            return Ok(());
+        }
+        Err(repository_lock::OwnerLockError::ArtworkOffline(_)) => return Ok(()),
+        Err(error) => return Err(error.user_message()),
+    }
+    remove_directory_if_empty(directory)
+}
+
 /// 受管条目删完之后的收尾：目录“空”（忽略系统文件）才移除目录本身。
 ///
 /// 判空忽略的系统文件要先删掉，否则非递归删除必然失败；除此之外任何条目都让目录
@@ -1536,6 +1624,29 @@ fn remove_directory_if_empty(directory: &Path) -> Result<(), String> {
         if path.is_file() {
             let _ = fs::remove_file(&path);
         }
+    }
+    // 作品锁库与侧车是本应用的运行时文件：判空时已忽略，收尾时一并删掉，
+    // 否则非递归删除必然失败。删不掉（另一个进程刚接手、文件被占用）说明目录
+    // 现在不该删：保留目录并返回成功，下一次清理会重新判定，不报成清理失败。
+    let mut runtime_files_left = false;
+    if let Ok(entries) = fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(repository_lock::is_artwork_runtime_artifact)
+                && fs::remove_file(entry.path()).is_err()
+            {
+                runtime_files_left = true;
+            }
+        }
+    }
+    if runtime_files_left {
+        log::info!(
+            "作品文件夹的运行时文件仍被占用，暂不移除：{}",
+            display_path(directory)
+        );
+        return Ok(());
     }
     match fs::remove_dir(directory) {
         Ok(()) => Ok(()),
@@ -2746,6 +2857,96 @@ mod tests {
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(report.failures[0].error.contains("作品仓库"), "{report:?}");
         assert!(repository.join(storage::DATABASE_NAME).is_file());
+    }
+
+    /// 外置作品的队列取不到作品根锁时整块跳过，但必须计数回报：用户点「全部重试」
+    /// 后只看到“仍有 N 条待清理”却不知道是哪个作品没被处理，等于静默跳过。
+    #[test]
+    fn artwork_queues_skipped_while_locked_are_counted() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("usb").join("Piece");
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::copy(
+            storage::artwork_database_path(&fixture.root, &fixture.artwork_id).unwrap(),
+            external.join(storage::ARTWORK_DATABASE_NAME),
+        )
+        .unwrap();
+        fixture
+            .root_connection()
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                rusqlite::params![display_path(&external), fixture.artwork_id],
+            )
+            .unwrap();
+        std::fs::remove_dir_all(fixture.root.join("artworks").join(&fixture.artwork_id)).unwrap();
+        storage::invalidate_artwork_roots(&fixture.root);
+        {
+            let mut connection =
+                storage::open_database(&external.join(storage::ARTWORK_DATABASE_NAME)).unwrap();
+            let transaction = connection.transaction().unwrap();
+            enqueue_repository_file(
+                &transaction,
+                &format!("artworks/{}/snapshots/orphan.lbc", fixture.artwork_id),
+                "test",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+        }
+        let competitor =
+            rusqlite::Connection::open(external.join(repository_lock::ARTWORK_LOCK_FILE_NAME))
+                .unwrap();
+        competitor.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let report = run(&fixture.root, &[]).unwrap();
+
+        assert_eq!(report.skipped_artworks, 1, "{report:?}");
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.cleaned_count, 0);
+        assert_eq!(report.pending_count, 1);
+        competitor.execute_batch("ROLLBACK;").unwrap();
+    }
+
+    /// 另一个仓库正占着作品根时，`external_directory` 必须按失败留队、一个字节都
+    /// 不删；解锁后再跑一次才真正清理。锁不是“尽力而为”：没有锁就没有删除资格。
+    #[test]
+    fn external_directory_stays_queued_while_another_repository_holds_the_lock() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("busy artwork");
+        std::fs::create_dir_all(external.join("snapshots")).unwrap();
+        let payload = external.join("snapshots").join("orphan.lbc");
+        std::fs::write(&payload, b"orphan").unwrap();
+        let id = "external-directory-busy";
+        fixture
+            .root_connection()
+            .execute(
+                "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+                 VALUES (?1, 'external_directory', ?2, 'test', 0)",
+                rusqlite::params![id, display_path(&external)],
+            )
+            .unwrap();
+        let competitor =
+            rusqlite::Connection::open(external.join(repository_lock::ARTWORK_LOCK_FILE_NAME))
+                .unwrap();
+        competitor.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let report = run(&fixture.root, &[id.to_owned()]).unwrap();
+
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(
+            report.failures[0].error.contains("正在被另一个仓库使用"),
+            "{report:?}"
+        );
+        assert!(payload.is_file());
+        let remaining: i64 = fixture
+            .root_connection()
+            .query_row(
+                "SELECT COUNT(*) FROM pending_file_cleanup WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 1);
+        competitor.execute_batch("ROLLBACK;").unwrap();
     }
 
     #[test]

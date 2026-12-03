@@ -43,7 +43,7 @@
 
 ## 刻意不改的基线
 
-- `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`
+- `docs/planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md`
   的 `0.3.0-beta.2` 基线，以及其中关于版本线与 schema 的历史锚点：升级 0.4 计划基线需要
   重新确认整份计划，不属于本次文档落后清理。
 - `README.md` 徽章与 `docs/planning/` 的版本引用已在同批次的切版本动作中同步；压力测试证据中的

@@ -17,64 +17,58 @@ entries for the reader; they are not a template every entry has to fill.
 
 ### Added
 
-- An artwork folder can live outside the repository. The artwork tree's context menu
-  gains "导入作品文件夹…": an empty folder gets a new artwork database and first branch
-  there; a folder containing a readable `artwork.sqlite3` is claimed after its identity,
-  version, branch ownership, and location are checked; a folder from an older repository
-  is rejected with a direction to upgrade that repository first; any other non-empty
-  folder fails without writing anything. The root database stores the absolute
-  `artworks.storage_root`, and the artwork keeps its logical `artworks/<id>/...` paths.
-- Artwork rows show a location badge (外置 / 外置 · 离线 / 未迁移) and the overview shows
-  the artwork folder. Tree loading only stats the artwork root and its database; identity
-  and corruption are judged when the artwork is opened. Opening now also rejects an
-  artwork database whose schema version differs from the repository, naming the newer or
-  older side instead of reading it with the wrong columns.
-- Opening a repository checks `storage_root` values for absolute paths, drive roots,
-  locations inside the repository, duplicates, nesting, and a simultaneous
-  failed-migration mark.
-- Emptying or deleting from the trash now separates "leave the library" from "clean the
-  data". An external artwork is only removed from the repository by default: its folder,
-  artwork database, history, and boards stay untouched and can be imported again with the
-  same ID. The confirmation lists the trashed external artworks with their path, managed
-  size, and reachability, unchecked by default, and disables rows whose disk is not
-  connected. Cleaning is a second, slide-to-confirm step and only runs for the checked
-  artworks; with nothing checked the first click completes the deletion.
-- Cleaning an external artwork deletes only the six managed entries. Files the user keeps
-  in the same folder are never read, reported, or removed, and the folder itself is
-  removed only when it is empty afterwards (system files such as `desktop.ini` are
-  ignored, and the removal is non-recursive so a file that appears in between keeps the
-  folder). Failures stay queued for a retry from the space page.
-- Importing a folder again discards a pending "clean this artwork's data" entry that
-  points at the same folder. Otherwise a cleanup that failed earlier would delete the
-  freshly reclaimed artwork database and history on the next retry.
-- The space page reports internal and external artworks separately. Each column has its
-  own recorded total and category breakdown (external artworks are no longer added to the
-  internal numbers), and the page does not sum the two. The disk scan stays limited to the
-  repository directory and names the external artworks it does not cover, so their managed
-  files are no longer counted as missing. A new "统计外置占用" action measures the managed
-  entries of reachable external artworks on demand and reports how many non-artwork entries
-  sit beside them.
+- Artwork folders can live outside the repository. The tree's context menu imports one:
+  an empty folder becomes a new artwork, a folder with a readable `artwork.sqlite3` is
+  claimed after identity, version, and location checks, and older-repository or other
+  non-empty folders are rejected without writing. The root database stores the absolute
+  `artworks.storage_root`, logical paths stay `artworks/<id>/...`, and rows carry an
+  external / offline / not-migrated badge; opening checks identity and schema version.
+  Reachability is the artwork root plus its `artwork.sqlite3`, never a readable folder
+  alone: a folder whose database is missing counts as offline in backup selection, batch
+  relocation, the settings list, and spaces summaries instead of failing a default backup
+  halfway. A repository whose `storage_root` values are relative, point at a drive root,
+  sit inside the repository, or duplicate or nest other artworks now refuses to open.
+- Trash deletion separates "移出库" from "清理数据": external artworks keep their folder
+  and can be imported again by default, while checked ones need a second slide
+  confirmation (offline rows cannot be checked). Cleaning removes only the six managed
+  entries — user files are never read or touched — and removes the folder only when it is
+  empty; failures stay queued for retry. The space page reports internal and external
+  usage in two self-contained columns and measures reachable external artworks on demand.
+- External artworks take a cross-process lock at their own root for every write, import,
+  relocation, and backup. Two repositories can no longer write the same artwork at once,
+  and an unreachable root is reported as offline instead of busy. Lock files are runtime
+  artifacts: not managed data, not scanned, not backed up, and ignored when judging an
+  empty folder. The artwork lock is released before the repository owner lock, so a
+  finishing writer cannot reject the next writer as another repository using the artwork.
+- A new external-artwork settings page is the only place that opens every artwork database.
+  It lists status and managed usage, relocates one or many artworks by the identity inside
+  their database, and moves one into the library by copying the managed entries, verifying
+  them, clearing `storage_root`, and cleaning the source folder; the copy is cancellable
+  and any failure leaves the record untouched. Relocation resolves the chosen folder before
+  validating it, so a junction or symlink pointing into the repository is rejected instead
+  of being stored as a `storage_root` the next open refuses, and it keeps the candidate
+  database's pending-cleanup queue because its logical paths stay valid once the record
+  points there. Moving an artwork into the library checks the target directory and free
+  space before touching the cleanup queue, and reports the source cleanup honestly: when a
+  managed entry cannot be deleted the queue entry stays and the result says so, instead of
+  claiming success and leaving files that are never retried.
+- Whole-repository backup gains an external-artwork selection list and a v3 manifest.
+  Reachable artworks are selected by default, selected ones must stay reachable, and
+  excluded or offline ones are named in the manifest instead of failing the backup.
+  Selected artworks are copied beside the repository copy and can be relocated in one
+  step after restoring on another machine.
 
 ### Changed
 
-- History, publication, pin-board, and cleanup paths resolve through the artwork root
-  instead of the repository root. Logical paths stored in the database are unchanged, and
-  a v6 single-database repository still resolves against the repository root. Cleanup
-  from an artwork's own queue is confined to the six managed entries (`artwork.sqlite3`
-  plus `snapshots/`, `deltas/`, `temp/`, `artifacts/`, `boards/`); anything else in the
-  artwork folder is left alone. Garbage scanning and the artwork `temp/` sweep now walk
-  every artwork root, including external ones, and report logical paths.
-- The root cleanup queue's `external_directory` kind is now used: it holds the absolute
-  artwork root, cleans only the managed entries, and removes the folder when it is empty.
-  Like `external_file`, it is never replayed automatically and runs only by explicit id
-  after the user confirms it. Backup selection, artwork-level locks, and bulk relocation
-  of external artworks follow in the next batch.
-
-### Fixed
-
-- Whole-repository backup skips external artworks instead of failing when one of their
-  disks is offline; their data stays out of the backup until the next batch adds the
-  selection list.
+- History, publication, pin-board, and cleanup resolve through the artwork root; stored
+  logical paths are unchanged and a v6 repository still resolves against the repository
+  root. Garbage scanning, the artwork `temp/` sweep, and the cleanup queue's new
+  `external_directory` kind cover external roots; that kind cleans only managed entries,
+  removes the folder when empty, and never replays automatically. Artwork database version
+  checks in backup, move-to-library, copy verification, and cleanup-queue discard compare
+  against the repository's current schema version instead of a hard-coded v7.
+- Cleanup and backup hold the artwork root lock while touching external files, from
+  checkpoint through the pending-projection mark.
 
 ## 0.4.0-alpha.2 - 2026-12-02
 

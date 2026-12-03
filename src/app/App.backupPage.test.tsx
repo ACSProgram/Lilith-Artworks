@@ -18,6 +18,7 @@ const appApi = vi.hoisted(() => ({
   getBackupDisableNoticeTarget: vi.fn(),
   scrubRepositoryIntegrity: vi.fn(),
   createRepositoryBackup: vi.fn(),
+  scanExternalArtworkStorage: vi.fn(),
   getLastRepositoryBackupRun: vi.fn(async (): Promise<RepositoryBackupRun | null> => null),
   getBackupRuntimeStatus: vi.fn(),
   cancelBackupOperation: vi.fn(),
@@ -95,6 +96,7 @@ describe("App backup page", () => {
     appApi.cancelBackupOperation.mockResolvedValue(true);
     appApi.getRepositoryStorageOverview.mockResolvedValue(storageOverviewFixture());
     appApi.scanRepositoryStorageDisk.mockResolvedValue(storageDiskScanFixture());
+    appApi.scanExternalArtworkStorage.mockResolvedValue([]);
     appApi.createRepositoryBackup.mockResolvedValue({
       backupPath: "C:\\backups\\Lilith-Artworks-backup-1",
       repositoryPath: "C:\\backups\\Lilith-Artworks-backup-1\\repository",
@@ -137,7 +139,7 @@ describe("App backup page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
 
     await waitFor(() => {
-      expect(appApi.createRepositoryBackup).toHaveBeenCalledWith("C:\\backups");
+      expect(appApi.createRepositoryBackup).toHaveBeenCalledWith("C:\\backups", []);
     });
     expect(await screen.findByText(/备份已校验：4 个文件、2 个历史节点/)).toBeTruthy();
     expect(await screen.findByText("最近一次结果")).toBeTruthy();

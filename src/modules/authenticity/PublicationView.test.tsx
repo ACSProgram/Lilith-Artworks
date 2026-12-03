@@ -138,7 +138,7 @@ describe("PublicationView", () => {
     api.getPublication.mockResolvedValue(recordPublication);
     api.previewArtifact.mockResolvedValue(previewImage);
     api.previewRecord.mockResolvedValue(previewImage);
-    api.deleteRecord.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, failures: [] });
+    api.deleteRecord.mockResolvedValue({ cleanedCount: 1, pendingCount: 0, skippedArtworks: 0, failures: [] });
     api.estimate.mockResolvedValue({ jpegBytes: 7 });
     renderPublication();
 

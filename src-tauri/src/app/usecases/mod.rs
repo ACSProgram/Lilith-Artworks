@@ -7,6 +7,7 @@
 pub(crate) mod authenticity;
 pub(crate) mod backup;
 pub(crate) mod cleanup;
+pub(crate) mod external_artworks;
 pub(crate) mod history;
 pub(crate) mod library;
 pub(crate) mod pin_board;

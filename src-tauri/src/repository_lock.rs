@@ -149,6 +149,17 @@ pub(crate) struct MaintenanceStatus {
     pub(crate) expired: bool,
 }
 
+/// 作品根的跨进程锁数据库文件名。放在作品根顶层，等价于仓库根的 owner lock。
+pub(crate) const ARTWORK_LOCK_FILE_NAME: &str = ".lilith-artwork-lock.sqlite3";
+/// 作品锁的诊断侧车文件。它不是锁；锁始终是上面的 SQLite 数据库。
+pub(crate) const ARTWORK_OWNER_FILE_NAME: &str = ".lilith-artwork-owner.json";
+/// 同一个外置作品被另一个仓库打开时的稳定文案。
+pub(crate) const ARTWORK_BUSY_MESSAGE: &str =
+    "作品文件夹正在被另一个仓库使用；同一个作品不能同时被两个仓库打开";
+/// 外置作品根不可达时的稳定文案：盘未连接或文件夹被移动。
+pub(crate) const ARTWORK_OFFLINE_MESSAGE: &str =
+    "作品文件夹当前不可达（盘可能未连接）；请连接或重新定位后再试";
+
 #[derive(Debug)]
 pub(crate) enum OwnerLockError {
     /// 另一个进程正持锁；附带可读到的 owner 元数据（通常存在）。
@@ -163,6 +174,12 @@ pub(crate) enum OwnerLockError {
     MaintenanceStale(MaintenanceRecord),
     /// 本进程的另一个写者正持有写入闸门（`WaitPolicy::Try`）。
     InProcessBusy,
+    /// 同一个外置作品已被另一个仓库打开（作品根锁冲突）。
+    #[allow(dead_code)] // 元数据只用于诊断与测试断言；用户文案固定。
+    ArtworkBusy(Option<ArtworkOwner>),
+    /// 外置作品根当前不可达：不创建锁文件，直接按“离线”返回。
+    #[allow(dead_code)] // 路径只用于诊断；用户文案固定。
+    ArtworkOffline(String),
     /// 进程内排队到截止时刻仍未取得闸门。
     TimedOut,
     /// 排队期间取消令牌被置位。
@@ -176,6 +193,8 @@ impl OwnerLockError {
             Self::Busy(_) => BUSY_MESSAGE.to_owned(),
             Self::MaintenanceBusy(_) => MAINTENANCE_BUSY_MESSAGE.to_owned(),
             Self::MaintenanceStale(_) => MAINTENANCE_STALE_MESSAGE.to_owned(),
+            Self::ArtworkBusy(_) => ARTWORK_BUSY_MESSAGE.to_owned(),
+            Self::ArtworkOffline(_) => ARTWORK_OFFLINE_MESSAGE.to_owned(),
             Self::InProcessBusy | Self::TimedOut => WRITE_WAIT_TIMEOUT_MESSAGE.to_owned(),
             Self::Cancelled => "操作已取消".to_owned(),
             Self::Io(message) => message.clone(),
@@ -759,6 +778,275 @@ impl Drop for WriteGateGuard {
     }
 }
 
+/// 外置作品作品根的诊断元数据。字段与仓库 owner 侧车同一口径。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArtworkOwner {
+    pub(crate) pid: u32,
+    pub(crate) process_started_ms: i64,
+    pub(crate) app_version: String,
+    pub(crate) role: String,
+    pub(crate) repository: String,
+    pub(crate) operation: String,
+    pub(crate) heartbeat_ms: i64,
+}
+
+struct ArtworkLockInner {
+    connection: Mutex<Option<Connection>>,
+    owner_path: PathBuf,
+}
+
+struct ArtworkLockEntry {
+    inner: Arc<ArtworkLockInner>,
+    users: usize,
+}
+
+static ARTWORK_LOCKS: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), ArtworkLockEntry>>> =
+    OnceLock::new();
+
+fn artwork_registry() -> &'static Mutex<HashMap<(PathBuf, PathBuf), ArtworkLockEntry>> {
+    ARTWORK_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl Drop for ArtworkLockInner {
+    fn drop(&mut self) {
+        // 先移除元数据再释放锁：下一个持有者取得锁时不会误读本进程的残留。
+        let _ = fs::remove_file(&self.owner_path);
+        if let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+        {
+            let _ = connection.execute_batch("ROLLBACK;");
+        }
+    }
+}
+
+/// 作品根的跨进程锁。同一个外置作品在两个仓库里同时打开时，第二个写者立即被拒。
+///
+/// 与仓库 owner lock 同一套存活判定：锁只在一次作品写操作期间持有，`BEGIN IMMEDIATE`
+/// 就是唯一存活证明，进程退出即自动释放；sidecar 元数据只用于诊断。同一进程内按
+/// 作品根引用计数共享，不同作品的写可以并行。
+#[must_use = "持锁证明必须持有到写操作结束；立即丢弃等于没有互斥"]
+pub(crate) struct ArtworkLock {
+    key: (PathBuf, PathBuf),
+    inner: Option<Arc<ArtworkLockInner>>,
+}
+
+impl ArtworkLock {
+    /// 为作品作用域命令取锁：库内作品不取，外置作品按物理作品根取。
+    pub(crate) fn for_artwork(
+        repository_root: &Path,
+        artwork_id: &str,
+        role: &str,
+        operation: &str,
+    ) -> Result<Option<Self>, OwnerLockError> {
+        let handle = crate::storage::ArtworkHandle::new(repository_root, artwork_id)
+            .map_err(OwnerLockError::Io)?;
+        if !handle.is_external() {
+            return Ok(None);
+        }
+        Self::acquire(handle.root(), repository_root, role, operation).map(Some)
+    }
+
+    /// 取得外置作品作品根的锁。作品根或作品库不可达时不创建锁文件，直接返回离线错误。
+    ///
+    /// 判据与备份、空间页、管理页的“可达”同一处：文件夹在但 `artwork.sqlite3` 不在
+    /// 也算离线。只看到文件夹不能说明数据还在——挂错盘时同一个路径下可能是另一个
+    /// 文件夹，在那里写锁库等于把运行时文件放进别人的目录，也违反“离线不取锁”。
+    pub(crate) fn acquire(
+        artwork_root: &Path,
+        repository_root: &Path,
+        role: &str,
+        operation: &str,
+    ) -> Result<Self, OwnerLockError> {
+        if !crate::storage::artwork_root_has_database(artwork_root) {
+            return Err(OwnerLockError::ArtworkOffline(
+                artwork_root.to_string_lossy().into_owned(),
+            ));
+        }
+        Self::acquire_loose(artwork_root, repository_root, role, operation)
+    }
+
+    /// 作品库尚不存在时取锁，只要求文件夹在。
+    ///
+    /// 两个合法用途：导入到空文件夹新建作品（作品库由本次写入产生），以及清理一个
+    /// 已删掉作品库、只剩残留受管条目的作品根。其余写路径一律用 [`Self::acquire`]，
+    /// 否则“挂错盘”时会在别的文件夹里留下锁库。
+    pub(crate) fn acquire_loose(
+        artwork_root: &Path,
+        repository_root: &Path,
+        role: &str,
+        operation: &str,
+    ) -> Result<Self, OwnerLockError> {
+        if !artwork_root.is_dir() {
+            return Err(OwnerLockError::ArtworkOffline(
+                artwork_root.to_string_lossy().into_owned(),
+            ));
+        }
+        let key = artwork_root
+            .canonicalize()
+            .unwrap_or_else(|_| artwork_root.to_path_buf());
+        // 注册表按「作品根 + 仓库根」共享：同一仓库内的重复取锁复用同一把锁，
+        // 不同仓库在同一进程里打开同一个外置作品时仍会走到 SQLite 争锁并被拒，
+        // 不会被共享成一把。
+        let repository = repository_root
+            .canonicalize()
+            .unwrap_or_else(|_| repository_root.to_path_buf());
+        let registry_key = (key, repository);
+        let mut registry = artwork_registry()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(entry) = registry.get_mut(&registry_key) {
+            entry.users += 1;
+            return Ok(Self {
+                key: registry_key,
+                inner: Some(entry.inner.clone()),
+            });
+        }
+
+        let connection = open_artwork_lock_database(&registry_key.0)?;
+        if let Err(error) = connection.execute_batch("BEGIN IMMEDIATE") {
+            return Err(if is_sqlite_busy(&error) {
+                let owner = read_artwork_owner(&registry_key.0);
+                match &owner {
+                    Some(owner) => log::warn!(
+                        "[artwork-lock] busy: pid={}, repository={}, operation={}",
+                        owner.pid,
+                        owner.repository,
+                        owner.operation
+                    ),
+                    None => log::warn!("[artwork-lock] busy: owner metadata unavailable"),
+                }
+                OwnerLockError::ArtworkBusy(owner)
+            } else {
+                OwnerLockError::Io(format!("无法取得作品文件夹锁：{error}"))
+            });
+        }
+        let owner = ArtworkOwner {
+            pid: process::id(),
+            process_started_ms: process_started_ms(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            role: role.to_owned(),
+            repository: repository_root.to_string_lossy().into_owned(),
+            operation: operation.to_owned(),
+            heartbeat_ms: now_ms(),
+        };
+        let owner_path = artwork_owner_path(&registry_key.0);
+        if let Err(error) = write_artwork_owner_file(&owner_path, &owner) {
+            let _ = connection.execute_batch("ROLLBACK;");
+            return Err(OwnerLockError::Io(error));
+        }
+        let inner = Arc::new(ArtworkLockInner {
+            connection: Mutex::new(Some(connection)),
+            owner_path,
+        });
+        registry.insert(
+            registry_key.clone(),
+            ArtworkLockEntry {
+                inner: inner.clone(),
+                users: 1,
+            },
+        );
+        Ok(Self {
+            key: registry_key,
+            inner: Some(inner),
+        })
+    }
+}
+
+impl std::fmt::Debug for ArtworkLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ArtworkLock")
+            .field("root", &self.key.0)
+            .field("repository", &self.key.1)
+            .finish()
+    }
+}
+
+impl Drop for ArtworkLock {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        let mut registry = artwork_registry()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let is_last = match registry.get_mut(&self.key) {
+            Some(entry) if entry.users > 1 => {
+                entry.users -= 1;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if is_last {
+            registry.remove(&self.key);
+            // 最后一个句柄必须在注册表锁内完成 SQLite 锁释放：与仓库 owner lock 同一
+            // 口径。反过来先放开注册表，同一进程的新获取会先看到“没人持有”，再去碰
+            // 仍是 `BEGIN IMMEDIATE` 的旧连接，把一次同进程的正常交接误报成
+            // `SQLITE_BUSY`（「另一个仓库在用」）。
+            drop(inner);
+            drop(registry);
+        } else {
+            drop(registry);
+            drop(inner);
+        }
+    }
+}
+
+/// 判断作品根运行时文件（锁库、SQLite 侧车与 owner 元数据）。
+///
+/// 作品根在用户自己的文件夹里，只认精确文件名与 SQLite 的固定侧车后缀：
+/// 用宽前缀会把用户建的 `.lilith-artwork-lock-notes` 也当成运行时文件，既不进
+/// 「非作品条目」统计，又会在目录收尾时被删掉。
+pub(crate) fn is_artwork_runtime_artifact(name: &str) -> bool {
+    if name == ARTWORK_OWNER_FILE_NAME {
+        return true;
+    }
+    const LOCK_SIDECARS: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+    LOCK_SIDECARS
+        .iter()
+        .any(|suffix| name.strip_prefix(ARTWORK_LOCK_FILE_NAME) == Some(*suffix))
+}
+
+fn artwork_owner_path(root: &Path) -> PathBuf {
+    root.join(ARTWORK_OWNER_FILE_NAME)
+}
+
+fn read_artwork_owner(root: &Path) -> Option<ArtworkOwner> {
+    let text = fs::read_to_string(artwork_owner_path(root)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_artwork_owner_file(path: &Path, owner: &ArtworkOwner) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(owner)
+        .map_err(|error| format!("无法序列化作品锁元数据：{error}"))?;
+    fs::write(path, bytes).map_err(|error| format!("无法写入作品锁元数据：{error}"))
+}
+
+fn open_artwork_lock_database(root: &Path) -> Result<Connection, OwnerLockError> {
+    let path = root.join(ARTWORK_LOCK_FILE_NAME);
+    let connection = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )
+    .map_err(|error| OwnerLockError::Io(format!("无法打开作品文件夹锁：{error}")))?;
+    connection
+        .busy_timeout(Duration::ZERO)
+        .map_err(|error| OwnerLockError::Io(format!("无法配置作品文件夹锁：{error}")))?;
+    Ok(connection)
+}
+
+fn is_sqlite_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 /// 持有期间独占仓库写入的 owner lock。
 ///
 /// 同一进程内改为**引用计数共享**：第一个写者取得跨进程锁，后续同进程写者共享
@@ -769,8 +1057,11 @@ pub(crate) struct RepositoryOwnerLock {
     key: PathBuf,
     inner: Option<Arc<OwnerLockInner>>,
     /// 进程内排队闸门。`acquire`（零等待、不排队）保持 `None`。
-    /// 声明在最后：`Drop` 里先释放 SQLite 锁，再放闸门。
+    /// `Drop` 里最后释放：先放 SQLite 锁，再放闸门。
     gate: Option<WriteGateGuard>,
+    /// 作品作用域写命令额外持有的作品根跨进程锁；库内作品或全仓命令为 `None`。
+    /// `Drop` 里最先释放：仓库锁释放后不能再留着它把下一位写者误判成冲突。
+    artwork_lock: Option<ArtworkLock>,
 }
 
 struct OwnerLockInner {
@@ -902,6 +1193,7 @@ impl RepositoryOwnerLock {
                 key,
                 inner: Some(inner),
                 gate,
+                artwork_lock: None,
             });
         }
 
@@ -998,7 +1290,17 @@ impl RepositoryOwnerLock {
             key,
             inner: Some(inner),
             gate,
+            artwork_lock: None,
         })
+    }
+}
+
+impl RepositoryOwnerLock {
+    /// 把作品根跨进程锁挂到同一个守卫上：两者由同一守卫持有，释放时先作品锁、
+    /// 后仓库锁，不在仓库锁已释放后还拿作品锁拒绝下一位写者。
+    pub(crate) fn with_artwork_lock(mut self, artwork_lock: Option<ArtworkLock>) -> Self {
+        self.artwork_lock = artwork_lock;
+        self
     }
 }
 
@@ -1013,6 +1315,10 @@ impl std::fmt::Debug for RepositoryOwnerLock {
 
 impl Drop for RepositoryOwnerLock {
     fn drop(&mut self) {
+        // 先放作品锁，再放仓库锁：本进程写入已结束，另一个仓库拿到自己的仓库锁
+        // 后不应再被这里残留的作品锁误判为「正在被另一个仓库使用」。反过来先放
+        // 仓库锁会留下这个窗口——同一仓库的下一位写者也可能短暂被作品锁拒绝。
+        drop(self.artwork_lock.take());
         let inner = self.inner.take();
         let mut registry = owner_registry()
             .lock()
@@ -2080,5 +2386,102 @@ mod tests {
         assert!(!is_runtime_artifact(Path::new(
             "artworks/artwork-1/.lilith-write-owner.json"
         )));
+        assert!(is_artwork_runtime_artifact(ARTWORK_LOCK_FILE_NAME));
+        assert!(is_artwork_runtime_artifact(&format!(
+            "{ARTWORK_LOCK_FILE_NAME}-wal"
+        )));
+        assert!(is_artwork_runtime_artifact(ARTWORK_OWNER_FILE_NAME));
+        assert!(!is_artwork_runtime_artifact("artwork.sqlite3"));
+        // 作品根是用户的文件夹：只看前缀会把用户自己的同名文件当成运行时产物。
+        assert!(!is_artwork_runtime_artifact(
+            ".lilith-artwork-lock-notes.txt"
+        ));
+        assert!(!is_artwork_runtime_artifact(
+            ".lilith-artwork-owner.json.bak"
+        ));
+    }
+
+    #[test]
+    fn artwork_lock_rejects_a_second_writer_and_is_released_on_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repository");
+        let artwork = directory.path().join("external artwork");
+        fs::create_dir_all(&repository).unwrap();
+        fs::create_dir_all(&artwork).unwrap();
+        fs::write(artwork.join(crate::storage::ARTWORK_DATABASE_NAME), b"").unwrap();
+
+        // 另一个“进程”直接持有作品根锁数据库的写事务。
+        let competitor = Connection::open(artwork.join(ARTWORK_LOCK_FILE_NAME)).unwrap();
+        competitor.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
+            .expect_err("第二个写者必须被拒绝");
+        assert!(matches!(error, OwnerLockError::ArtworkBusy(_)));
+        assert_eq!(error.user_message(), ARTWORK_BUSY_MESSAGE);
+        competitor.execute_batch("ROLLBACK;").unwrap();
+        drop(competitor);
+
+        let lock = ArtworkLock::acquire(&artwork, &repository, "test", "write").unwrap();
+        assert!(artwork.join(ARTWORK_OWNER_FILE_NAME).is_file());
+        // 同进程同一作品根共享锁：第二个句柄不会自锁。
+        let shared = ArtworkLock::acquire(&artwork, &repository, "test", "write").unwrap();
+        drop(shared);
+        assert!(artwork.join(ARTWORK_OWNER_FILE_NAME).is_file());
+        drop(lock);
+        assert!(!artwork.join(ARTWORK_OWNER_FILE_NAME).exists());
+
+        // 锁已释放，新的写者可以取得。
+        let after = ArtworkLock::acquire(&artwork, &repository, "test", "write").unwrap();
+        drop(after);
+    }
+
+    #[test]
+    fn artwork_lock_reports_offline_without_creating_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repository");
+        let artwork = directory.path().join("missing disk");
+        fs::create_dir_all(&repository).unwrap();
+        let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
+            .expect_err("不可达的作品根必须返回离线");
+        assert!(matches!(error, OwnerLockError::ArtworkOffline(_)));
+        assert_eq!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
+        assert!(!artwork.exists(), "离线时不应创建作品文件夹或锁文件");
+    }
+
+    /// 文件夹在、作品库不在也算离线：不能在挂错盘的路径里留下锁库。
+    #[test]
+    fn artwork_lock_treats_a_folder_without_database_as_offline() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repository");
+        let artwork = directory.path().join("wrong disk");
+        fs::create_dir_all(&repository).unwrap();
+        fs::create_dir_all(&artwork).unwrap();
+        let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
+            .expect_err("作品库不在时必须按离线返回，不取锁");
+        assert!(matches!(error, OwnerLockError::ArtworkOffline(_)));
+        assert!(
+            !artwork.join(ARTWORK_LOCK_FILE_NAME).exists(),
+            "离线不能创建锁库"
+        );
+        assert!(!artwork.join(ARTWORK_OWNER_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn artwork_lock_is_not_shared_between_repositories() {
+        let directory = tempfile::tempdir().unwrap();
+        let first_repository = directory.path().join("repository-a");
+        let second_repository = directory.path().join("repository-b");
+        let artwork = directory.path().join("external artwork");
+        fs::create_dir_all(&first_repository).unwrap();
+        fs::create_dir_all(&second_repository).unwrap();
+        fs::create_dir_all(&artwork).unwrap();
+        fs::write(artwork.join(crate::storage::ARTWORK_DATABASE_NAME), b"").unwrap();
+
+        let lock = ArtworkLock::acquire(&artwork, &first_repository, "test", "write").unwrap();
+        // 同一个进程里另一个仓库打开同一个作品也必须被拒：注册表不能把两把
+        // 本该互斥的锁合并成一把。
+        let error = ArtworkLock::acquire(&artwork, &second_repository, "test", "write")
+            .expect_err("另一个仓库必须争锁失败");
+        assert!(matches!(error, OwnerLockError::ArtworkBusy(_)));
+        drop(lock);
     }
 }

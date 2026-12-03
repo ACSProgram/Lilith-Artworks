@@ -168,6 +168,13 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   owner 元数据，后续同进程写者共享同一个 SQLite 锁，最后一个写者释放。这样不同作品的
   写可以在同一进程内并行，而另一个进程仍立即以 `repository_busy` 拒绝。owner 元数据
   增加 `shared` 标记与「(+shared)」操作说明；锁的存活仍只认内核锁。
+- **作品级锁**：外置作品的载荷在仓库之外，仓库 owner lock 覆盖不到“两个仓库同时打开同一作品”。
+  作品作用域写命令在取得仓库 owner lock 后，再按物理作品根取一次跨进程锁
+  （`.lilith-artwork-lock.sqlite3`），两者挂在同一个守卫上，释放时先作品锁、后仓库锁；库内
+  作品不取。锁只在
+  写操作期间持有，存活只认 `BEGIN IMMEDIATE`，进程退出自动释放，元数据侧车仅用于诊断。
+  同一进程内，同一仓库对同一作品根按引用计数共享一把锁；不同仓库仍各自去争同一个锁文件。
+  不同作品可并行；作品根不可达时不建锁文件、直接按离线返回。
 - **有界长任务池与并发档位**：`settings.concurrencyLevel`（`low` / `medium` / `high`，
   默认 `medium`）决定长任务并发上限 1 / 2 / 4；每个作品同一时刻最多一个活动长任务。
   长任务按任务种类登记（`app/scheduling.rs` 的 `TaskKind`），前台命令优先取配额，同优先级
@@ -328,7 +335,7 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 > 必须经开始界面显式升级，提交后主界面打开 v7；新建仓库直接建 v7。`initialize`（v6 建库与
 > 迁移链）仍供无头入口与迁移夹具使用。
 > 计划正文见
-> `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
+> `docs/planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md`。
 
 - **开库按作用域显式区分**：根级仓储（作品树、根投影、根队列）只经 `storage::open_repository(root)`
   打开根库；作品级入口是 `storage::ArtworkHandle`（仓库根 + 作品 ID + 物理作品根），它按根库
@@ -348,7 +355,7 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   在两库各有一份，按「数据库 + 表名」判定归属。`pin_board_texts` 的 `bold` / `italic` /
   `underline` 三列属于 v7 初始形状。根库 `artworks.storage_root` 为外置作品的位置
   （`NULL` 表示库内 `artworks/<id>/`）：批 10 起由导入写入、由作品级路径读取，批 11 起
-  删除与空间统计按位置分流；备份与作品级锁由批 12 收尾（规划对应 `0.4.0-alpha.3`，
+  删除与空间统计按位置分流，批 12 补上备份选择与作品级锁（规划对应 `0.4.0-alpha.3`，
   版本号按实际切分确定）。
   `branch_index` 额外保存调度候选需要的
   `source_path_key`、创建时间、快速检查计数、上次耗时与工作文件大小，以及

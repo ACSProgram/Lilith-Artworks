@@ -14,7 +14,7 @@
   缩略图接口。现行实现边界见 `docs/modules/history-and-backup.md`；依据见
   `docs/planning/archive/plans/2026-10-20-thumbnail-format-expansion.md`。
 - 2026-10-22 作品独立数据库、显式仓库升级、控制总线按作品并行与识别页独立化列入 0.4：正文见
-  `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`。
+  `docs/planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md`。
 - 2026-12-01 0.4 范围与分支模型：保持 `0.4.0-alpha.1`（批 1–6）与 `alpha.2`（批 7–9）
   两段交付；素材板文字粗体/斜体/下划线并入 v7 建表、交互在批 9；旧根库按自检通过后
   自动删除；`main` 停在 `v0.3.0` 作为 0.3 修正线、`dev` 为 0.4 开发线。正文见 0.4 计划

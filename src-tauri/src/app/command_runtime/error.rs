@@ -158,6 +158,15 @@ fn classify_legacy(message: &str) -> (CommandErrorKind, &'static str, bool) {
     if message.contains("已取消") {
         return (CommandErrorKind::Cancelled, "cancelled", false);
     }
+    // 作品根锁的两条稳定文案由 `repository_lock` 定义；作品作用域函数以字符串返回，
+    // 管理页的重定位与转到库内等命令只能靠这两句把它分到「离线、不可重试」与
+    // 「被占用、可重试」，与仓库 owner lock 经 `owner_lock_error` 得到的分类一致。
+    if message.contains(crate::repository_lock::ARTWORK_OFFLINE_MESSAGE) {
+        return (CommandErrorKind::NotFound, "artwork_offline", false);
+    }
+    if message.contains(crate::repository_lock::ARTWORK_BUSY_MESSAGE) {
+        return (CommandErrorKind::Busy, "repository_busy", true);
+    }
     if message.contains("正在被另一个进程写入")
         || message.contains("正在被写入")
         || message.contains("请稍后重试")
@@ -292,6 +301,21 @@ mod tests {
         // 「不能取消」描述的是用户操作不合法，不应被当成任务被取消。
         let error = CommandError::from("该检查点是恢复祖先历史所需的唯一 snapshot，不能取消");
         assert_eq!(error.kind, CommandErrorKind::Internal);
+    }
+
+    /// 作品根锁的文案来自 `repository_lock` 常量：不可达是 `artwork_offline` 且不可
+    /// 重试，被另一个仓库占用是可重试的占用，不能都落到 `operation_failed`。
+    #[test]
+    fn artwork_lock_messages_keep_their_own_classification() {
+        let offline = CommandError::from(crate::repository_lock::ARTWORK_OFFLINE_MESSAGE);
+        assert_eq!(offline.kind, CommandErrorKind::NotFound);
+        assert_eq!(offline.code, "artwork_offline");
+        assert!(!offline.retryable);
+
+        let busy = CommandError::from(crate::repository_lock::ARTWORK_BUSY_MESSAGE);
+        assert_eq!(busy.kind, CommandErrorKind::Busy);
+        assert_eq!(busy.code, "repository_busy");
+        assert!(busy.retryable);
     }
 
     #[test]

@@ -522,12 +522,17 @@ pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkS
     Ok(rows
         .into_iter()
         .map(|(artwork_id, title, storage_root)| {
-            let usage = storage::managed_usage(Path::new(&storage_root));
+            // 与树、备份、管理页共用同一判据：作品根与作品库都在才算可达。
+            let artwork_root = Path::new(&storage_root);
+            let reachable = storage::artwork_root_has_database(artwork_root);
+            let usage = reachable
+                .then(|| storage::managed_usage(artwork_root))
+                .flatten();
             ExternalArtworkStorage {
                 artwork_id,
                 title,
                 storage_root,
-                reachable: usage.is_some(),
+                reachable,
                 managed_bytes: usage.map(|usage| usage.bytes),
                 managed_files: usage.map(|usage| usage.files),
                 other_entries: usage.map(|usage| usage.other_entries),

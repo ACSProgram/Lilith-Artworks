@@ -742,12 +742,28 @@ fn acquire_owner(
         artwork_id,
         WritePriority::Background,
     ) {
-        Ok(lock) => Ok(OwnerAttempt::Owned(OwnerGuard {
-            _owner: Some(Box::new(lock)),
-            _barrier: Some(barrier),
-        })),
+        Ok(lock) => {
+            let artwork_lock = match artwork_id {
+                Some(artwork_id) => repository_lock::ArtworkLock::for_artwork(
+                    &root,
+                    artwork_id,
+                    app_state.process_role(),
+                    operation,
+                )
+                .map_err(|error| error.user_message())?,
+                None => None,
+            };
+            Ok(OwnerAttempt::Owned(OwnerGuard {
+                _owner: Some(Box::new(lock.with_artwork_lock(artwork_lock))),
+                _barrier: Some(barrier),
+            }))
+        }
         Err(OwnerLockError::InProcessBusy) => Ok(OwnerAttempt::Skipped(root)),
         Err(OwnerLockError::Busy(_)) => Err(repository_lock::BUSY_MESSAGE.to_owned()),
+        Err(OwnerLockError::ArtworkBusy(_)) => {
+            Err(repository_lock::ARTWORK_BUSY_MESSAGE.to_owned())
+        }
+        Err(OwnerLockError::ArtworkOffline(_)) => Ok(OwnerAttempt::Skipped(root)),
         Err(error) => Err(error.user_message()),
     }
 }

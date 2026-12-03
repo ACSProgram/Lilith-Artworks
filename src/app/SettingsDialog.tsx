@@ -9,6 +9,7 @@ import { ConfirmDialog } from "../shared/ConfirmDialog";
 import type { AppSettings } from "./types";
 import { BackupSettingsPage } from "./settings/BackupSettingsPage";
 import { DebugSettingsPage } from "./settings/DebugSettingsPage";
+import { ExternalArtworkSettingsPage } from "./settings/ExternalArtworkSettingsPage";
 import { GeneralSettingsPage } from "./settings/GeneralSettingsPage";
 import { PinBoardSettingsPage } from "./settings/PinBoardSettingsPage";
 import { RepositorySettingsPage } from "./settings/RepositorySettingsPage";
@@ -131,6 +132,17 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
                 />
               )}
 
+              {settingsPage === "external" && (
+                <ExternalArtworkSettingsPage
+                  repository={repository}
+                  maintenance={maintenance}
+                  settingsBusy={settingsBusy}
+                  cancelSettingsOperation={maintenance.cancelSettingsOperation}
+                  visibleSettingsRuntime={visibleSettingsRuntime}
+                  cancelPending={cancelPending}
+                />
+              )}
+
               {settingsPage === "backup" && (
                 <BackupSettingsPage
                   draft={draft}
@@ -139,6 +151,11 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
                   update={update}
                   settingsBusy={settingsBusy}
                   backupRepository={maintenance.backupRepository}
+                  backupExternalArtworks={maintenance.backupExternalArtworks}
+                  backupExternalError={maintenance.backupExternalError}
+                  backupExternalSelection={maintenance.backupExternalSelection}
+                  toggleBackupExternalArtwork={maintenance.toggleBackupExternalArtwork}
+                  refreshBackupExternalArtworks={maintenance.refreshBackupExternalArtworks}
                   cancelSettingsOperation={maintenance.cancelSettingsOperation}
                   visibleSettingsRuntime={visibleSettingsRuntime}
                   cancelPending={cancelPending}

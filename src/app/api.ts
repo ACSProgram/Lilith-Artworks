@@ -14,6 +14,10 @@ import type {
   RepositoryScrubReport,
   RepositoryStatus,
   ExternalArtworkStorage,
+  ExternalArtworkDetail,
+  ExternalRelocationReport,
+  ExternalMoveReport,
+  RelocatedArtwork,
   RepositoryStorageDiskScan,
   RepositoryStorageOverview,
   SettingsSnapshot,
@@ -85,8 +89,19 @@ export const appApi = {
     invokeCommand<BackupDisableNoticeTarget | null>("get_backup_disable_notice_target"),
   scrubRepositoryIntegrity: () =>
     invokeCommand<RepositoryScrubReport>("scrub_repository_integrity"),
-  createRepositoryBackup: (destinationParent: string) =>
-    invokeCommand<RepositoryBackupReport>("create_repository_backup", { destinationParent }),
+  createRepositoryBackup: (destinationParent: string, externalArtworkIds: string[] | null) =>
+    invokeCommand<RepositoryBackupReport>("create_repository_backup", {
+      destinationParent,
+      externalArtworkIds,
+    }),
+  listExternalArtworks: () =>
+    invokeCommand<ExternalArtworkDetail[]>("list_external_artworks"),
+  relocateExternalArtwork: (artworkId: string, directory: string) =>
+    invokeCommand<RelocatedArtwork>("relocate_external_artwork", { artworkId, directory }),
+  relocateExternalArtworksInDirectory: (directory: string) =>
+    invokeCommand<ExternalRelocationReport>("relocate_external_artworks_in_directory", { directory }),
+  moveExternalArtworkToInternal: (artworkId: string) =>
+    invokeCommand<ExternalMoveReport>("move_external_artwork_to_internal", { artworkId }),
   getLastRepositoryBackupRun: () =>
     invokeCommand<RepositoryBackupRun | null>("get_last_repository_backup_run"),
   getBackupRuntimeStatus: () =>

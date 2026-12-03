@@ -7,6 +7,8 @@ export interface CleanupFailure {
 export interface CleanupReport {
   cleanedCount: number;
   pendingCount: number;
+  /** 整块跳过队列的作品数（作品文件夹被另一个仓库占用、作品库离线或损坏）；这些条目仍留在队列，不是失败。 */
+  skippedArtworks: number;
   failures: CleanupFailure[];
 }
 

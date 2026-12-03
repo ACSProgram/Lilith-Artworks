@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 作品树、搜索、拖放、回收站 | `docs/modules/library.md` | `src/modules/library/`、`src-tauri/src/library/` |
 | 仓库格式、v7 双库布局、表归属、作品库句柄、根库投影 outbox | `docs/modules/library.md` 的「仓库打开与初始化」与「v7 跨作品功能」 | `src-tauri/src/library/schema/`（`mod.rs`、`v7.rs`、`migrate.rs`、`validate.rs`、`probe.rs`、`source.rs`、`split.rs`）、`src-tauri/src/projection.rs`、`src-tauri/src/storage.rs` |
-| 外置作品、作品根、导入作品文件夹、作品状态与作品库版本守卫 | `docs/modules/library.md` 的「外置作品与作品根」 | `src-tauri/src/storage.rs`（作品根解析、受管条目、句柄、版本守卫）、`src-tauri/src/library/repository/import.rs`、`src-tauri/src/library/repository/tree.rs`（摘要状态）、`src/modules/library/LibraryModule.tsx` |
+| 外置作品、作品根、导入作品文件夹、作品状态与作品库版本守卫、重新定位、转到库内 | `docs/modules/library.md` 的「外置作品与作品根」 | `src-tauri/src/storage.rs`（作品根解析、受管条目、句柄、版本守卫）、`src-tauri/src/library/repository/import.rs`、`src-tauri/src/library/repository/external_admin.rs`（列表/重新定位/转到库内）、`src-tauri/src/library/repository/tree.rs`（摘要状态）、`src/app/settings/ExternalArtworkSettingsPage.tsx`、`src/modules/library/LibraryModule.tsx` |
 | 旧仓库升级、拆库迁移、升级执行器、迁移夹具 | `docs/modules/library.md` 的「仓库打开与初始化」与「开始界面与启动路由」 | `src-tauri/src/library/upgrade/`（暂存、状态、指纹、提交、回退、自检）、`src-tauri/src/library/schema/`（`probe.rs` 只读探测、`source.rs` v1–v5 在线备份与冻结链、`split.rs` v6 → v7 搬运与投影初建）、`src-tauri/src/repository_lock.rs`（维护租约）、`src-tauri/src/platform/file.rs`（原子替换与可用空间） |
 | 开始界面、启动路由、新建/更换仓库、失败决策 | `docs/modules/library.md` 的「开始界面与启动路由」与 `docs/architecture/overview.md` 的「应用生命周期」 | `src/app/startup/`（`StartupScreen.tsx`、`useStartupController.ts`）、`src-tauri/src/app/startup.rs`（命令）、`src-tauri/src/app/usecases/startup.rs`（探测/新建/采用/升级/自检）、`src-tauri/src/library/repository/discovery.rs`（`initialize_v7`、v7 就绪检查） |
 | 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
@@ -22,10 +22,11 @@
 ## 读序
 
 1. 先读所选模块文档和 `docs/planning/current-handoff.md`（当前批次状态）；未完成事项查
-   `docs/planning/todo.md`，历史批次记录见 `docs/planning/archive/`。当前批次为 0.4 时，
-   先读 `docs/planning/0.4-artwork-database-upgrade-scheduling-and-identification-plan-draft-2026-10-22.md`
-   的对应批次。模块文档已同步 v7 双库、升级执行器、跨作品多库、开始界面/启动路由、
-   批 7–9 的锁/调度、识别投影/前台任务与素材板文字样式，以及批 10 的外置作品与作品根。
+   `docs/planning/todo.md`，历史批次记录见 `docs/planning/archive/`。0.4 的计划正文已归档到
+   `docs/planning/archive/plans/2026-10-22-0.4-artwork-database-upgrade-scheduling-and-identification.md`，
+   需要批次背景或验收口径时再查对应章节。模块文档已同步 v7 双库、升级执行器、跨作品多库、
+   开始界面/启动路由、批 7–9 的锁/调度、识别投影/前台任务与素材板文字样式，以及批 10–12 的
+   外置作品、作品根、备份选择与清单 v3、作品级锁和管理页。
 2. 再读前端 `types.ts`/`api.ts` 或 Rust `model.rs`/`commands.rs`，确认 DTO 与命令契约。
 3. 最后读实现。数据库工作进入领域仓储；ChunkFile 格式只在必要时进入 `backup/chunk_file/`（`format.rs` 是字节布局，`store.rs` 是段读取，`snapshot.rs`/`delta.rs` 是写入与链解析），`.clip`/`.psd` 容器边界读 `format/container.rs`，节点缩略图抽取读 `preview/`。
 

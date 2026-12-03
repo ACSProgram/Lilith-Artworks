@@ -1,5 +1,7 @@
 import { useRepositoryBackupMaintenance } from "./useRepositoryBackupMaintenance";
-import type { RepositoryBackupResult } from "./useRepositoryBackupMaintenance";
+import type { RepositoryBackupMaintenance, RepositoryBackupResult } from "./useRepositoryBackupMaintenance";
+import { useExternalArtworksMaintenance } from "./useExternalArtworksMaintenance";
+import type { ExternalArtworksMaintenance } from "./useExternalArtworksMaintenance";
 import { useRepositoryIntegrityMaintenance } from "./useRepositoryIntegrityMaintenance";
 import { useRepositorySpaceMaintenance } from "./useRepositorySpaceMaintenance";
 import { useSettingsOperationRunner } from "./useSettingsOperationRunner";
@@ -15,7 +17,7 @@ import type { SettingsController } from "./useSettingsController";
 
 export type { RepositoryBackupResult };
 
-export interface RepositoryMaintenance {
+export interface RepositoryMaintenance extends RepositoryBackupMaintenance, ExternalArtworksMaintenance {
   settingsOperation: SettingsOperation | null;
   pendingCleanup: PendingCleanupEntry[];
   externalCleanupTarget: PendingCleanupEntry | null;
@@ -61,12 +63,14 @@ export function useRepositoryMaintenance(
   const runner = useSettingsOperationRunner(settings.settingsOpen, notify);
   const space = useRepositorySpaceMaintenance(settings, notify, runner.runSettingsOperation);
   const backup = useRepositoryBackupMaintenance(settings, notify, runner.runSettingsOperation);
+  const external = useExternalArtworksMaintenance(settings, notify, runner.runSettingsOperation);
   const integrity = useRepositoryIntegrityMaintenance(notify, runner.runSettingsOperation);
 
   return {
     ...runner,
     ...space,
     ...backup,
+    ...external,
     ...integrity,
     settingsBusy: settings.busy
       || runner.settingsOperation !== null

@@ -511,7 +511,7 @@ export function RepositoryStoragePanel({
                         <span>
                           {usage.reachable
                             ? `受管 ${formatBytes(usage.managedBytes ?? 0)}`
-                            : "盘未连接"}
+                            : "不可达"}
                           {usage.reachable && (usage.otherEntries ?? 0) > 0
                             ? ` · 另有 ${usage.otherEntries} 个非作品条目`
                             : ""}

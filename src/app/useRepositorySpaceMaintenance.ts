@@ -189,10 +189,19 @@ export function useRepositorySpaceMaintenance(
     try {
       const report = await appApi.retryFileCleanup(ids);
       await refreshPendingCleanup();
+      // 被跳过的作品（文件夹被占用 / 作品库不可用）既不是失败也不是已清理，
+      // 单列出来，否则用户只看到“仍有 N 条待清理”却不知道是哪些没被处理。
+      // 措辞说“未检查”而不说“有东西没删”：跳过发生在读队列之前，本轮并不知道它
+      // 有没有待清理条目。
+      const skipped = report.skippedArtworks > 0
+        ? `，另有 ${report.skippedArtworks} 个作品本轮被跳过、未检查（文件夹被占用或作品库不可用）`
+        : "";
       if (report.failures.length > 0) {
-        notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${report.failures[0].error}`);
+        notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${report.failures[0].error}${skipped}`);
       } else if (report.cleanedCount > 0) {
-        notify(`已清理 ${report.cleanedCount} 个待清理文件。`);
+        notify(`已清理 ${report.cleanedCount} 个待清理文件${skipped}。`);
+      } else if (report.skippedArtworks > 0) {
+        notify(`本轮没有可清理的条目${skipped}。`);
       } else {
         notify("待清理队列已为空。");
       }
