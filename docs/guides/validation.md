@@ -26,12 +26,15 @@
   真实快照写入路径上返回 `ErrorKind::StorageFull`，断言干净失败、仓库不受影响且可重试）。
   两者不引入新依赖、随 `cargo test --lib` 运行、秒级完成，因此进 Windows CI。
 - **升级路径的中断矩阵与夹具冻结**：`library/upgrade/fault.rs`（只在测试构建生效）提供 11 个
-  命名注入点，`upgrade/tests.rs` 逐点断言旧仓库仍可读、构建阶段残留可清理、移库/替换失败可
-  重试、替换后缺少 `done.json` 按 `upgrade_batch_id` 恢复，并在升级后对带真实 ChunkFile 容器的
-  历史节点逐个 `restore`、与提交字节比对。注意：注入返回错误而不是强杀进程，磁盘中间态一致，
-  但维护租约会在展开时释放；租约过期接管由 `repository_lock` 自己的测试覆盖。旧布局夹具冻结在
-  `src-tauri/tests/fixtures/upgrade/v1..v6.sql`，日常测试只读；确实要更新时运行
-  `cargo test --lib regenerate_frozen_migration_fixtures -- --ignored`，审阅 diff 后再提交。
+  命名注入点，`upgrade/tests.rs` 逐点武装——提交路径与 `cleanup_committed` 各自的「清理中」
+  都在用例里真的触发过——断言旧仓库在中断前后逐表行数与内容摘要一致（不是只看能否打开）、
+  构建阶段残留可清理、移库/替换失败可重试、替换后缺少 `done.json` 按 `upgrade_batch_id` 恢复。
+  迁移夹具为作品种上成品、认证、素材板、历史边、清理队列与整仓备份记录，升级后逐表比对源库
+  行数、关键字段与清理队列分流；带真实 ChunkFile 容器的历史节点逐个 `restore`，容器摘要、
+  块数与容器大小都与种子值等值比对，而不是只验摘要长度。注意：注入返回错误而不是强杀进程，
+  磁盘中间态一致，但维护租约会在展开时释放；租约过期接管由 `repository_lock` 自己的测试覆盖。
+  旧布局夹具冻结在 `src-tauri/tests/fixtures/upgrade/v1..v6.sql`，日常测试只读；确实要更新时
+  运行 `cargo test --lib regenerate_frozen_migration_fixtures -- --ignored`，审阅 diff 后再提交。
 - `src-tauri/tests/scope_guard.rs` 是**纯文本守护**（不启动进程、不建临时目录，因此不写
   `headless` 门控）：扫描生产源码，禁止绕过 `ArtworkHandle` 直接 `join` 作品库文件名；确属
   复制/暂存或候选目录的例外必须登记在 `ALLOWED` 并写明理由。它还带一条反向自检，保证判定

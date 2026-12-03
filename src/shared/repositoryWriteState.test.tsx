@@ -74,4 +74,32 @@ describe("useWriteGuard", () => {
     expect(blocked.current.disabled).toBe(true);
     expect(available.current.disabled).toBe(false);
   });
+
+  it("does not disable global writes for an artwork-scoped maintenance task", () => {
+    // 仓库维护屏障只属于全仓任务：作品作用域任务即使带了标记，也只锁住它自己。
+    const runtime: BackupRuntimeStatus = {
+      ...IDLE_BACKUP_RUNTIME,
+      tasks: [{
+        operationId: "verify-1", scope: "artwork", artworkId: "a", taskKind: "idleVerify",
+        kind: "idleVerify", repositoryMaintenance: true, tier: "long", operation: "maintenance", progressLabel: "正在校验",
+        progressCurrent: 1, progressTotal: 4, startedMs: 0,
+      }],
+    };
+    const { result: sameArtwork } = renderHook(
+      () => useWriteGuard({ artworkId: "a", action: "提交" }),
+      { wrapper: wrapperFor(runtime) },
+    );
+    const { result: otherArtwork } = renderHook(
+      () => useWriteGuard({ artworkId: "b", action: "提交" }),
+      { wrapper: wrapperFor(runtime) },
+    );
+    const { result: global } = renderHook(() => useWriteGuard({ action: "新建作品" }), {
+      wrapper: wrapperFor(runtime),
+    });
+
+    // 同一个作品仍被它自己的任务锁住；其它作品与全局写入不受影响。
+    expect(sameArtwork.current.disabled).toBe(true);
+    expect(otherArtwork.current.disabled).toBe(false);
+    expect(global.current.disabled).toBe(false);
+  });
 });

@@ -43,6 +43,7 @@ export const historyApi = {
   resetArtworkHistory: (artworkId: string) =>
     invokeCommand<ArtworkHistory>("reset_artwork_history", { artworkId }),
   runtime: () => invokeCommand<BackupRuntimeStatus>("get_backup_runtime_status"),
-  cancel: (operationId?: string | null) =>
-    invokeCommand<boolean>("cancel_backup_operation", { operationId: operationId ?? null }),
+  /** 只接受定向取消；`null` 在后端表示取消全部，仅退出流程使用。 */
+  cancel: (operationId: string) =>
+    invokeCommand<boolean>("cancel_backup_operation", { operationId }),
 };

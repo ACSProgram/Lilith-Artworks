@@ -78,6 +78,11 @@ interface HistoryControllerOptions {
   cache?: HistoryCache;
 }
 
+/** 本页作品自己的任务：其它作品与跨作品任务不归历史页管。 */
+function taskOfArtwork(runtime: BackupRuntimeStatus, artworkId: string) {
+  return runtime.tasks?.find((task) => task.artworkId === artworkId);
+}
+
 export function useHistoryController({
   artworkId,
   refreshVersion,
@@ -470,10 +475,12 @@ export function useHistoryController({
     // 批级取消：置位后逐节点循环不会再启动下一个节点。原生命令的取消检查点只覆盖
     // 正在执行的那一个，且共享取消标志会在下一条命令取得运行锁时被清零。
     cancelRequested.current = true;
+    // 只取消当前作品的任务；其它作品或跨作品任务不归本页管理。快照里暂时没有本作品
+    // 任务（刚发起、状态还没刷新到）时，`null` 会被后端当成「取消全部」，因此宁可不发
+    // 命令：批级标志仍会拦住后续节点，下一次状态刷新拿到 operationId 后用户可再点一次。
+    const operationId = taskOfArtwork(runtime, artworkId)?.operationId;
+    if (!operationId) return;
     try {
-      // 只取消当前作品的任务；其它作品或跨作品任务不归本页管理。
-      const operationId =
-        runtime.tasks?.find((task) => task.artworkId === artworkId)?.operationId ?? null;
       await historyApi.cancel(operationId);
     } catch (error) {
       reportError(error);
@@ -482,7 +489,7 @@ export function useHistoryController({
 
   // 并发调度后，全局运行状态可能属于其它作品或跨作品任务；历史页只认当前作品的
   // 任务，其它任务不阻塞本页草稿与写按钮。
-  const ownTask = runtime.tasks?.find((task) => task.artworkId === artworkId);
+  const ownTask = taskOfArtwork(runtime, artworkId);
   const scopedRuntime: BackupRuntimeStatus = runtime.tasks?.length
     ? ownTask
       ? {

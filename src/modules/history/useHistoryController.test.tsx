@@ -39,6 +39,31 @@ const runtime = (completionRevision: number): BackupRuntimeStatus => ({
   completionRevision,
 });
 
+/** 运行状态快照里已经出现本作品的精简任务。 */
+const compactingRuntime = (): BackupRuntimeStatus => ({
+  ...runtime(0),
+  busy: true,
+  taskKind: "userOperation",
+  operation: "history",
+  progressLabel: "正在重新整理历史链",
+  progressCurrent: 1,
+  progressTotal: 3,
+  tasks: [{
+    operationId: "compact-1",
+    scope: "artwork",
+    artworkId: "artwork-1",
+    taskKind: "userOperation",
+    kind: "history",
+    repositoryMaintenance: false,
+    tier: "interactive",
+    operation: "history",
+    progressLabel: "正在重新整理历史链",
+    progressCurrent: 1,
+    progressTotal: 3,
+    startedMs: 0,
+  }],
+});
+
 const node = (id: string): HistoryNode => ({
   id,
   createdOnBranchId: "branch-1",
@@ -119,9 +144,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function readyController() {
+async function readyController(status: BackupRuntimeStatus = runtime(0)) {
   historyApi.get.mockResolvedValue(history);
-  historyApi.runtime.mockResolvedValue(runtime(0));
+  historyApi.runtime.mockResolvedValue(status);
   render(<Harness />);
   await act(async () => {
     await Promise.resolve();
@@ -349,7 +374,7 @@ describe("useHistoryController compact cancellation", () => {
 
   it("stops the batch when the cancel request could not reach the running node", async () => {
     const running = deferred<void>();
-    const controller = await readyController();
+    const controller = await readyController(compactingRuntime());
     historyApi.compact.mockImplementationOnce(() => running.promise);
     // 原生侧此刻判定为空闲（取消落在两条命令之间的空档）：命令不会以取消错误退出，
     // 只有批级标志能拦住后面的节点。
@@ -367,6 +392,7 @@ describe("useHistoryController compact cancellation", () => {
       await batch;
     });
 
+    expect(historyApi.cancel).toHaveBeenCalledWith("compact-1");
     expect(historyApi.compact).toHaveBeenCalledTimes(1);
     expect(await batch).toBe(false);
     expect(onError).toHaveBeenCalledWith("精简已取消，剩余 2 个节点未被删除。");
@@ -374,7 +400,7 @@ describe("useHistoryController compact cancellation", () => {
 
   it("reports the remaining count when the running node exits with the cancel error", async () => {
     const running = deferred<void>();
-    const controller = await readyController();
+    const controller = await readyController(compactingRuntime());
     historyApi.compact.mockImplementationOnce(() => running.promise);
     historyApi.cancel.mockResolvedValue(true);
 
@@ -400,7 +426,7 @@ describe("useHistoryController compact cancellation", () => {
 
   it("reports a cancel request that arrived after the operation finished", async () => {
     const running = deferred<void>();
-    const controller = await readyController();
+    const controller = await readyController(compactingRuntime());
     historyApi.compact.mockImplementationOnce(() => running.promise);
     historyApi.cancel.mockResolvedValue(true);
 
@@ -418,5 +444,31 @@ describe("useHistoryController compact cancellation", () => {
 
     expect(await batch).toBe(true);
     expect(onError).toHaveBeenCalledWith("取消请求未被接受，操作已在取消到达前完成。");
+  });
+
+  it("does not cancel every task when the snapshot has no task for this artwork", async () => {
+    // 本地占位认为已忙，但运行状态快照还没轮询到本作品任务：此时没有可定向取消的
+    // 目标，`null` 在后端等于「取消全部」，不能发出去误伤别的作品。
+    const running = deferred<void>();
+    const controller = await readyController();
+    historyApi.compact.mockImplementationOnce(() => running.promise);
+
+    let batch!: Promise<boolean>;
+    await act(async () => {
+      batch = controller.compactNodes([node("n1")]);
+    });
+    // 本地占位已把本页标成忙，但快照里没有本作品的任务，没有可定向取消的 ID。
+    expect(latest!.visibleRuntime.busy).toBe(true);
+    await act(async () => {
+      await controller.cancelOperation();
+    });
+    await act(async () => {
+      running.reject(new Error("操作已取消"));
+      await batch;
+    });
+
+    expect(historyApi.cancel).not.toHaveBeenCalled();
+    expect(await batch).toBe(false);
+    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 1 个节点未被删除。");
   });
 });

@@ -3,7 +3,11 @@ import { IDLE_BACKUP_RUNTIME, useOptionalRuntimeProgress } from "./runtimeProgre
 export function useRepositoryWriteState() {
   const runtime = useOptionalRuntimeProgress()?.runtime ?? IDLE_BACKUP_RUNTIME;
   const tasks = runtime.tasks ?? [];
-  const exclusiveTask = tasks.find((task) => task.repositoryMaintenance);
+  // 仓库级维护屏障只由全仓任务持有；作品作用域任务即使带了标记也只影响它自己，
+  // 不能据此禁用全局写入。
+  const exclusiveTask = tasks.find(
+    (task) => task.scope === "global" && task.repositoryMaintenance,
+  );
 
   const canWrite = (artworkId?: string | null) => {
     if (exclusiveTask) return false;

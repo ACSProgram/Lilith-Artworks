@@ -74,6 +74,17 @@ entries for the reader; they are not a template every entry has to fill.
   repository no longer fails `no such column` when listing artworks, active artworks or backup scope.
 - The pin-board DDS scrub treats a migration-failed artwork as skipped, so its DDS files are no longer
   reported as orphans to be cleaned up.
+- The write guard applies the repository-maintenance bar only to a global task: an artwork-scoped task
+  carrying that flag blocks just its own artwork, so it can no longer disable every write in the
+  application.
+- The history page cancels only its own artwork's task: while the runtime snapshot has no task for this
+  artwork yet, it sends no cancel command at all instead of the null that the backend reads as "cancel
+  every task", so a cancel can no longer reach a background backup on another artwork. The batch-level
+  flag still stops the remaining nodes.
+- Reading the trash list is now guarded by a request epoch as the tree and search already were, so entries
+  from the old repository, or from an overlapping read started earlier, no longer land in the new state
+  after a repository switch. Emptying the trash discards such an in-flight read instead of letting it write
+  the deleted entries back into the list.
 
 ## 0.4.0-alpha.3 - 2026-12-03
 

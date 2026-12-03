@@ -77,6 +77,11 @@ export function useLibraryController({
     invalidate: invalidateSearchReads,
     isCurrent: isCurrentSearchRead,
   } = useRequestEpoch();
+  const {
+    begin: beginTrashRead,
+    invalidate: invalidateTrashReads,
+    isCurrent: isCurrentTrashRead,
+  } = useRequestEpoch();
   /** 仓库身份（切换仓库时递增）；与读取代次分开，后台刷新不使 mutation 失效。 */
   const repositoryGeneration = useRef(0);
   const currentRepositoryGeneration = useCallback(() => repositoryGeneration.current, []);
@@ -110,6 +115,7 @@ export function useLibraryController({
     const repositoryId = ++repositoryGeneration.current;
     const requestId = beginTreeRead();
     invalidateSearchReads();
+    invalidateTrashReads();
     if (!repositoryReady) {
       setTree(EMPTY_TREE);
       setSelectedIds(new Set());
@@ -142,6 +148,7 @@ export function useLibraryController({
     applyTree,
     beginTreeRead,
     invalidateSearchReads,
+    invalidateTrashReads,
     invalidateTreeReads,
     isCurrentRepository,
     isCurrentTreeRead,
@@ -287,15 +294,21 @@ export function useLibraryController({
    * 读取回收站条目与外置作品的清理勾选列表；不接管 busy 与提示，供写操作内部
    * 与公开入口共用。两份读取一起完成：确认框要同时展示“哪些项目”与“哪些外置
    * 作品的文件会跟着清理”。
+   *
+   * 与树、搜索共用同一套窗口守卫：读取发起时记下仓库代次与本次读取代次，切换
+   * 仓库或同一仓库里已有更新的一次读取时，旧结果直接丢弃，不回填回收站状态。
    */
   const readTrash = useCallback(async () => {
+    const repositoryId = currentRepositoryGeneration();
+    const requestId = beginTrashRead();
     const [entries, external] = await Promise.all([
       libraryApi.listTrash(),
       libraryApi.listTrashExternalArtworks(),
     ]);
+    if (!isCurrentTrashRead(requestId) || !isCurrentRepository(repositoryId)) return;
     setTrashEntries(entries);
     setTrashExternalArtworks(external);
-  }, []);
+  }, [beginTrashRead, currentRepositoryGeneration, isCurrentRepository, isCurrentTrashRead]);
 
   const loadTrash = useCallback(async () => {
     const repositoryId = currentRepositoryGeneration();
@@ -344,9 +357,12 @@ export function useLibraryController({
     const report = await libraryApi.emptyTrash(cleanDataArtworkIds);
     if (!isCurrentRepository(repositoryId)) return;
     applyCleanupReport(report);
+    // 清空是权威结果：先让在途读取失效，再清状态。否则清空前发起的那次读取回来时
+    // 仍属当前代次，会把已经删掉的条目写回列表。
+    invalidateTrashReads();
     setTrashEntries([]);
     setTrashExternalArtworks([]);
-  }), [applyCleanupReport, isCurrentRepository, runScopedOperation]);
+  }), [applyCleanupReport, invalidateTrashReads, isCurrentRepository, runScopedOperation]);
 
   return {
     tree,

@@ -1879,6 +1879,12 @@ mod tests {
             )
         });
 
+        foreground_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        // 前台命令取得运行锁时会请求后台任务让位（`cancel_background`）。后台线程必须
+        // 在这之后才登记：抢先登记会让那次让位落到它身上，用例就分不清「取消前台」与
+        // 「前台进站时的让位请求」，并行跑满负载时偶发失败。
         let background_state = state.clone();
         let background_observer = background_state.clone();
         let background = thread::spawn(move || {
@@ -1904,9 +1910,6 @@ mod tests {
                 .unwrap();
         });
 
-        foreground_started_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
         background_started_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
