@@ -15,6 +15,8 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+## 0.4.0-alpha.4 - 2026-12-04
+
 ### Added
 
 - The authenticity page marks a search hit whose artwork is in the trash, so a record found by record
@@ -25,88 +27,85 @@ entries for the reader; they are not a template every entry has to fill.
 
 - External artworks now report why they cannot be used instead of a bare "offline" / "unreachable":
   the backup page, the trash "clean data" checklist and the space page's on-demand summary name the
-  reason (folder missing, `artwork.sqlite3` missing, or unreadable), and the checklist says "no managed
-  data" because that list only asks whether anything of ours is left to clean. Which rows can be
-  included or checked is still decided by the backend; the page only shows the reason.
+  reason (folder missing, `artwork.sqlite3` missing, or unreadable).
 
 ### Fixed
 
+- Listing artworks, active artworks and backup scope works again on a v6 single-database repository,
+  which failed with `no such column` because artwork enumeration applied `migration_failed_reason`
+  where that column does not exist.
 - Permanently deleting a pin board, or emptying the board trash, now removes the whole
-  `boards/<board-id>` directory. The artwork-scope cleanup queue accepts that directory entry — checked
-  when it is enqueued (path inside this artwork, first segment a managed directory, never a managed
-  file) and again before deletion (resolved from the artwork's physical root, boundary re-checked) —
-  so the DDS files no longer stay behind while the entry is refused and re-queued forever.
+  `boards/<board-id>` directory: the artwork-scope cleanup queue accepts that directory entry — the
+  path is checked both when it is queued and again before deletion — so DDS files no longer stay
+  behind while the entry is refused and re-queued forever. `artwork.sqlite3-journal` joined the
+  managed database sidecars, so crash residue no longer leaves a folder that reads as non-empty while
+  its queue entry has already been dequeued.
+- Discarding an upgrade staging deletes the artwork databases already moved into `artworks/<id>/` and
+  reports anything it could not delete, so an old repository is no longer left with per-artwork
+  databases that nothing would clean up. A missing `done.json` is also backfilled once the staging
+  state reached `Committed`, so a failed completion-marker write no longer keeps the staging directory
+  and the old-root backup forever.
+- `storage_root` validation compares real locations instead of path strings, so a junction or symlink
+  that lands in `artworks/<id>/` is rejected at open, and short and long spellings of the same folder
+  no longer count as two different external artworks. Usage summaries, the repository disk scan, the
+  backup inventory and payload collection treat junctions as symlinks instead of following them into
+  the target directory.
 - Verifying an external artwork copy in a backup enumerates the same managed whitelist the copy stage
-  writes, instead of measuring the copy with the repository's rules: a copy carrying an entry outside
-  that whitelist is now reported instead of silently accepted.
-- Importing an empty folder and moving an artwork into the library no longer claim the leftover is gone
-  when the rollback cannot delete it: a half-built `artwork.sqlite3` left in the chosen folder, or a
-  half-copied `artworks/<id>/`, is named in the error with its path instead of disappearing behind a
-  message that still says the directory was removed.
-- Deleting an external artwork with "clean data" checked re-checks reachability on the backend and refuses
-  the whole deletion before any side effect when the folder cannot be read; a cleanup entry whose folder
-  disappears before it runs stays queued with its error instead of being dequeued as a success.
-- Discarding an upgrade staging — before the commit recheck, or because the source root changed under it —
-  deletes the artwork databases already moved into `artworks/<id>/` and reports anything it could not
-  delete, so an old repository is no longer left with per-artwork databases that nothing would clean up.
-- A missing `done.json` is also backfilled when the staging state already reached `Committed`, so a failed
-  completion-marker write no longer keeps the staging directory and the old-root backup forever.
-- `storage_root` validation compares real locations instead of path strings, so a junction or symlink that
-  lands in `artworks/<id>/` is rejected at open, and short and long spellings of the same folder no longer
-  count as two different external artworks. Regression tests now pin the older behaviour as well: usage
-  summaries, the repository disk scan, the backup inventory and payload collection treat junctions as the
-  symlinks Rust reports them to be, instead of following them into the target directory.
-- `artwork.sqlite3-journal` joined the managed database sidecars: cleanup deletes it with the database and
-  usage counts it, so a crash residue no longer leaves a folder that reads as non-empty while its queue
-  entry has already been dequeued.
-- An artwork root that exists but cannot be read (permission denied) is reported as a retryable I/O failure
-  instead of `artwork_offline`; the reachability probe now separates "missing" from "unreadable".
-- Automatic backups and idle integrity checks now observe their own cancellation token, so cancelling a
-  foreground operation no longer aborts a background task working on another artwork. The repository-wide
-  "any task cancelled" flag no longer has a production reader; shutdown cancels each task token directly.
-- A targeted cancel now also reaches a long task that is still queued for a concurrency permit: the command
-  is registered when it starts, the queue wait reads that registration, and the pending cancel is honoured
-  again when the task actually registers, so a cancel is no longer lost because the task had not started.
-- The maintenance-lease heartbeat measures its interval on the monotonic clock and only refreshes while the
-  record still names its own batch. When another process takes the lease over after a wall-clock jump, the
-  upgrade stops at the next checkpoint — before moving another artwork database, replacing the root database,
-  discarding the staging area, or rolling back — instead of continuing to rewrite the repository.
+  writes, so a copy carrying an entry outside that whitelist is now reported instead of silently
+  accepted.
+- Importing an empty folder and moving an artwork into the library no longer claim the leftover is
+  gone when the rollback cannot delete it: a half-built `artwork.sqlite3` left in the chosen folder,
+  or a half-copied `artworks/<id>/`, is named in the error with its path instead of disappearing
+  behind a message that still says the directory was removed.
+- Deleting an external artwork with "clean data" checked re-checks reachability on the backend and
+  refuses the whole deletion before any side effect when the folder cannot be read; a cleanup entry
+  whose folder disappears before it runs stays queued with its error instead of being dequeued as a
+  success.
+- An artwork root that exists but cannot be read (permission denied) is reported as a retryable I/O
+  failure instead of `artwork_offline`; the reachability probe now separates "missing" from
+  "unreadable".
+- Batch relocation no longer drops folders it cannot read: a corrupt `artwork.sqlite3`, or one without
+  an artwork identity, is reported with its path and reason, so "did not match" and "broken database"
+  are distinguishable instead of both shrinking the candidate count.
+- The maintenance-lease heartbeat measures its interval on the monotonic clock and only refreshes while
+  the record still names its own batch. When another process takes the lease over after a wall-clock
+  jump, the upgrade stops at the next checkpoint — before moving another artwork database, replacing
+  the root database, discarding the staging area, or rolling back — instead of continuing to rewrite
+  the repository.
 - Saving settings without changing the repository now checks the maintenance lease before touching the
-  repository, so a save during an upgrade is rejected before any projection replay or `temp/` sweep runs.
-- An external artwork whose root is unreachable is skipped by the scheduler for that round instead of being
-  retried as a branch failure: no failure is recorded, no retry backoff is advanced, and no completion event
-  is emitted, so a folder on an unmounted disk no longer counts against the branch's health. The skipped
-  branch also gets an in-process five-minute backoff: its due time no longer moves, so without it every round
-  picked the same branch and starved the other due branches until the disk came back.
-- The idle integrity check now advances per artwork — shared barrier plus per-artwork gate and lock, rotating
-  by oldest pending node — so a write to one artwork no longer waits for a batch verifying another. An
-  artwork that is offline or being written in this process is skipped while the rest of the batch continues.
-- Repository-format rejections, artwork-version mismatches, duplicate artwork IDs, and folders already used
-  or nested by another artwork now carry a typed class, so the command layer reports `conflict` /
-  `repository_invalid` instead of whatever a Chinese keyword table guessed from the message; a transient
-  `database is locked` while opening the source artwork for move-to-library is retryable `repository_busy`.
-  The wording table stays only as the fallback for errors that still cross layers as strings.
-- Batch relocation no longer drops folders it cannot read: a corrupt `artwork.sqlite3`, or one without an
-  artwork identity, is reported with its path and reason, so "did not match" and "broken database" are
-  distinguishable instead of both shrinking the candidate count.
-- The space overview counts an artwork whose handle cannot be built (its identity is not a valid id) as
-  unavailable, so the record column no longer drops a row whose payload the disk column still accounts for
-  under unrecognized files.
-- Artwork-id enumeration applies `migration_failed_reason` only on a split repository: a v6 single-database
-  repository no longer fails `no such column` when listing artworks, active artworks or backup scope.
-- The pin-board DDS scrub treats a migration-failed artwork as skipped, so its DDS files are no longer
-  reported as orphans to be cleaned up.
+  repository, so a save during an upgrade is rejected before any projection replay or `temp/` sweep
+  runs.
+- Automatic backups and idle integrity checks observe their own cancellation token, so cancelling a
+  foreground operation no longer aborts a background task working on another artwork. A targeted
+  cancel also reaches a long task still queued for a concurrency permit: a pending cancel is honoured
+  again when the task actually registers, so it is no longer lost because the task had not started.
+  The history page likewise cancels only its own artwork's task: while no task exists for this artwork
+  it sends no cancel at all, instead of one the backend reads as "cancel every task"; the batch-level
+  flag still stops the remaining nodes.
+- An external artwork whose root is unreachable is skipped by the scheduler for that round instead of
+  being retried as a branch failure: no failure is recorded, no retry backoff is advanced, and no
+  completion event is emitted, so a folder on an unmounted disk no longer counts against the branch's
+  health. The skipped branch also gets an in-process five-minute backoff, so it no longer starves the
+  other due branches until the disk comes back.
+- The idle integrity check now advances per artwork, so a write to one artwork no longer waits for a
+  batch verifying another. An artwork that is offline or being written in this process is skipped
+  while the rest of the batch continues.
+- Repository-format rejections, artwork-version mismatches, duplicate artwork IDs, and folders already
+  used or nested by another artwork now carry a typed class, so the command layer reports `conflict` /
+  `repository_invalid` instead of guessing from the message wording; a transient `database is locked`
+  while opening the source artwork for move-to-library is retryable `repository_busy`.
 - The write guard applies the repository-maintenance bar only to a global task: an artwork-scoped task
   carrying that flag blocks just its own artwork, so it can no longer disable every write in the
   application.
-- The history page cancels only its own artwork's task: while the runtime snapshot has no task for this
-  artwork yet, it sends no cancel command at all instead of the null that the backend reads as "cancel
-  every task", so a cancel can no longer reach a background backup on another artwork. The batch-level
-  flag still stops the remaining nodes.
-- Reading the trash list is now guarded by a request epoch as the tree and search already were, so entries
-  from the old repository, or from an overlapping read started earlier, no longer land in the new state
-  after a repository switch. Emptying the trash discards such an in-flight read instead of letting it write
-  the deleted entries back into the list.
+- The space overview counts an artwork whose handle cannot be built (its identity is not a valid id) as
+  unavailable, so the record column no longer drops a row whose payload the disk column still accounts
+  for under unrecognized files.
+- The pin-board DDS scrub treats a migration-failed artwork as skipped, so its DDS files are no longer
+  reported as orphans to be cleaned up.
+- Reading the trash list is now guarded by a request epoch as the tree and search already were, so
+  entries from the old repository, or from an overlapping read started earlier, no longer land in the
+  new state after a repository switch. Emptying the trash discards such an in-flight read instead of
+  letting it write the deleted entries back into the list.
 
 ## 0.4.0-alpha.3 - 2026-12-03
 

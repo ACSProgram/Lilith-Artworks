@@ -7,21 +7,18 @@
 
 ## 当前版本
 
-`dev` 上已切 `0.4.0-alpha.3`（过渡版本，未打标签）；五处版本字段、`CHANGELOG.md` 带日期小节、
-`verify-metadata.mjs` 的版本→schema 登记（v7）与 README 版本 badge 已同步。
-
-`0.4.0-alpha.4` 尚未切版本。缺陷修复与架构收口 / 重复消除两部分改动都已落地并通过自动验证，
-当前只在工作区（已暂存、未提交）；`CHANGELOG.md` 的 `Unreleased` 正在收集这两部分。实施记录见
-`archive/records/2026-12-04-0.4-alpha4-closeout.md` 与
+`dev` 上已切 `0.4.0-alpha.4`（过渡版本，未打标签）；五处版本字段、`CHANGELOG.md` 带日期小节、
+`verify-metadata.mjs` 的版本→schema 登记（v7）与 README 版本 badge 已同步。缺陷修复与架构
+收口 / 重复消除两部分的实施记录见 `archive/records/2026-12-04-0.4-alpha4-closeout.md` 与
 `archive/plans/2026-12-04-0.4-architecture-consolidation.md`。
 
 ## 下一步
 
-1. **提交并切 alpha.4**：先提交工作区的改动，再按 `docs/guides/release-policy.md` 决定版本号、
-   标签与切分时机；切版本时把 `CHANGELOG.md` 的 `Unreleased` 落成带日期小节，并同步五处版本
-   字段与 `verify-metadata.mjs` 的登记。
-2. 验收缺口按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时执行，
-   口径见 `docs/guides/validation.md`。修复缺陷不等于通过验收。
+1. **补验收缺口**：按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时
+   执行，口径见 `docs/guides/validation.md`。修复缺陷与切版本不等于验收通过。
+2. **标签决定**：是否为 `0.4.0-alpha.4` 打标签由维护者单独决定；标签必须指向包含该版本切分、
+   文档同步且 Windows CI 通过的提交，推送前先在本机运行 `npm run ci:local` 并通过
+   （`docs/guides/release-policy.md` 的「自动门槛」）。
 3. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
 4. 版本号按实际切分确定，不预先固定 alpha 的数量或后续版本序列；alpha 版本不是正式版。
 
@@ -29,7 +26,7 @@
 
 - 分支模型：`main` = 0.3 发布线（停在 `v0.3.0` → `01d7c12`，只接 0.3 线修正）；`dev` =
   0.4 开发线，从 `01d7c12` 继续。
-- 版本：五处版本字段为 `0.4.0-alpha.3`（过渡版本，未打标签）；最新标签仍是 `v0.3.0` →
+- 版本：五处版本字段为 `0.4.0-alpha.4`（过渡版本，未打标签）；最新标签仍是 `v0.3.0` →
   `01d7c12`。已切版本都对应 repository schema v7；批 10–12 与 alpha.4 不新增表或列，
   `artworks.storage_root` 与根队列 `external_directory` 仍用 v7 预留位。
 - repository schema v7（每作品一库；0.3.0 基线是 v6，v4 → v5 随 0.3 alpha3、v5 → v6 随

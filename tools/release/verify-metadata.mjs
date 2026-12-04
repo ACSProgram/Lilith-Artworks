@@ -74,6 +74,7 @@ const schemaByVersion = new Map([
   ["0.4.0-alpha.1", "7"],
   ["0.4.0-alpha.2", "7"],
   ["0.4.0-alpha.3", "7"],
+  ["0.4.0-alpha.4", "7"],
 ]);
 const expectedSchema = schemaByVersion.get(expected);
 if (!expectedSchema) {
