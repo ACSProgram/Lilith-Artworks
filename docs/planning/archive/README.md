@@ -82,6 +82,7 @@
 | [2026-12-01-0.4-alpha1-acceptance.md](reviews/2026-12-01-0.4-alpha1-acceptance.md) | 0.4.0-alpha.1 的验收核查：自动检查结果、已核实实现、五处 v7 跨库缺陷、§11 验收用例缺口与文档同步项；结论为未通过、未切版本。 |
 | [2026-12-03-0.4-alpha3-code-review.md](reviews/2026-12-03-0.4-alpha3-code-review.md) | 0.4.0-alpha.3（批 10–12 外置作品）的只读代码审查：未发现 P0，1 条 P1（`external_directory` 清理不核对作品身份）与 13 条 P2（回滚诚实性、Windows junction、错误分类、升级测试断言、回收站代次守卫），附已核对正常的点与未覆盖范围。 |
 | [2026-12-03-0.4-alpha1-2-code-review.md](reviews/2026-12-03-0.4-alpha1-2-code-review.md) | 0.4.0-alpha.1–alpha.2 基础部分（批 1–9）的只读代码审查：未发现 P0，1 条 P1（升级事件仓库 key 两端不同源）与 11 条 P2；逐项核实作品隔离审计 A1/A2/A6 只落一半、B1/B3 完整落实，附已核对正常的点与未覆盖范围。 |
+| [2026-12-04-0.4-architecture-review.md](reviews/2026-12-04-0.4-architecture-review.md) | 0.4 全量（`01d7c12..ec191d9`）的架构与文档一致性审查：不复列缺陷，只看收拢/抽象/补丁痕迹，给出「做 / 以后做 / 不做」判断（唯一现在做为维护任务谓词收拢）、直接修正 21 处文档与用户文档表述，并列 8 条待维护者决策。 |
 
 ## records
 

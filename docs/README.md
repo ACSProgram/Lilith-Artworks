@@ -36,6 +36,10 @@
   面向开发者与审计。
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
+- [0.4.0-alpha.4 架构收口与重复消除计划](planning/2026-12-04-0.4-architecture-consolidation.md)：
+  同一版本追加的 A/B 两批：作品访问校验收成一个入口、识别搜索标注回收站、可达判据改名、
+  维护种类单点，以及备份候选、外置候选 SQL、投影谓词等全部值得做的去重项；含每项规模、
+  风险与验证方式。
 - [0.4 alpha.4 缺陷修复计划](planning/archive/plans/2026-12-03-0.4-alpha4-defect-remediation.md)：
   已归档的实施依据：两轮代码审查剩余的 20 条 P2 与两项收编补强，按 A–G 七批排的修法与验证
   方式；收尾与验证结果见 `planning/archive/records/2026-12-04-0.4-alpha4-closeout.md`。

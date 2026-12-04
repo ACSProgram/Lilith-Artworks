@@ -14,16 +14,20 @@ alpha.4 的缺陷修复都已落地，alpha.4 尚未切版本。
 `0.4.0-alpha.4` 是专门的缺陷修复版本：两轮代码审查剩余的 20 条 P2、两项从 `todo.md` 收编的
 补强，以及复核时发现的离线作品调度饥饿，全部实施并通过自动验证。记录见
 `archive/plans/2026-12-03-0.4-alpha4-defect-remediation.md` 与
-`archive/records/2026-12-04-0.4-alpha4-closeout.md`。
+`archive/records/2026-12-04-0.4-alpha4-closeout.md`。同一版本还追加架构收口与重复消除
+（`2026-12-04-0.4-architecture-consolidation.md` 的 A/B 两批，约 30–40 个文件、940–1400 行）；
+两批完成后一并切版本。
 
 ## 下一步
 
-1. **切 alpha.4**：版本号、标签与切分时机由维护者决定；切版本时把 `CHANGELOG.md` 的
+1. **实施架构收口**：按 `2026-12-04-0.4-architecture-consolidation.md` 完成 A 批（结构收口）与
+   B 批（重复消除）；A2 先于 B3，其余可并行。
+2. **切 alpha.4**：版本号、标签与切分时机由维护者决定；切版本时把 `CHANGELOG.md` 的
    `Unreleased` 落成带日期小节，并按 `docs/guides/release-policy.md` 同步五处版本字段与登记。
-2. 验收缺口按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时执行，
+3. 验收缺口按 `todo.md` 的「0.4 验收待补」补齐；人工验收与压力测试仍只在维护者安排时执行，
    口径见 `docs/guides/validation.md`。修复缺陷不等于通过验收。
-3. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
-4. 版本号按实际切分确定，不预先固定 alpha 的数量或后续版本序列；alpha 版本不是正式版。
+4. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
+5. 版本号按实际切分确定，不预先固定 alpha 的数量或后续版本序列；alpha 版本不是正式版。
 
 ## 当前基线
 

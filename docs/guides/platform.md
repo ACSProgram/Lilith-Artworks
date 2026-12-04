@@ -89,7 +89,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 
 | 接口 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| `path::display_path` | 剥离 `\\?\` 前缀 | 原样返回（路径不带该前缀） | 同 macOS |
+| `path::display_path` | 剥离 `\\?\` 前缀；verbatim UNC（`\\?\UNC\server\share`）还原为 `\\server\share` | 原样返回（路径不带该前缀） | 同 macOS |
 | `path::path_namespace` / `ensure_not_device_path` | 全量实现（设备命名空间拒绝） | 走同一套词法判断，POSIX 路径不会命中 Windows 前缀，实际总是放行 | 同 macOS |
 | `path::equivalence_key` | 统一分隔符 + 大小写折叠 | 统一分隔符；是否折叠大小写留待移植时按 macOS 文件系统语义决定 | 统一分隔符（保留大小写） |
 | `path::storage_root_key` | 先去尾部分隔符，再按 `equivalence_key` 归一 | 同 Windows（去掉尾部 `/` 后按同一规则归一） | 同 macOS |
