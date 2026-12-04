@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::{
     app::{
-        command_runtime::{CommandContext, CommandError},
+        command_runtime::{CommandContext, CommandError, RepositorySwitchMode},
         contracts::RepositoryScrubProvider,
         settings::AppState,
     },
@@ -236,11 +236,16 @@ pub(crate) fn create_repository(
     // `initialize_v7` 拒绝非空目录并建立 v7 结构。
     std::fs::create_dir_all(&root)
         .map_err(|error| CommandError::from(format!("无法创建作品仓库目录：{error}")))?;
-    context.run_repository_switch(Some(&root), true, || {
-        library::initialize_v7(&root).map_err(CommandError::from)?;
-        persist_repository_path(context.app_state(), &root, true)?;
-        Ok(())
-    })?;
+    context.run_repository_switch(
+        RepositorySwitchMode::LiveRepository,
+        Some(&root),
+        true,
+        || {
+            library::initialize_v7(&root).map_err(CommandError::from)?;
+            persist_repository_path(context.app_state(), &root, true)?;
+            Ok(())
+        },
+    )?;
     Ok(probe_with_owner_check(&root, false))
 }
 
@@ -250,25 +255,30 @@ pub(crate) fn adopt_repository(
     path: &str,
 ) -> Result<StartupState, CommandError> {
     let root = candidate_path(path)?;
-    context.run_repository_switch(Some(&root), true, || {
-        let version = storage::repository_schema_version(&root).map_err(CommandError::from)?;
-        if version < TARGET_SCHEMA_VERSION {
-            return Err(CommandError::new(
-                crate::app::command_runtime::CommandErrorKind::Conflict,
-                "repository_needs_upgrade",
-                format!("作品仓库是 v{version}，需要先升级到 v{TARGET_SCHEMA_VERSION}"),
-                false,
-            ));
-        }
-        if version > TARGET_SCHEMA_VERSION {
-            return Err(CommandError::from(format!(
-                "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}），已拒绝打开"
-            )));
-        }
-        library::open_existing(&root).map_err(CommandError::from)?;
-        persist_repository_path(context.app_state(), &root, true)?;
-        Ok(())
-    })?;
+    context.run_repository_switch(
+        RepositorySwitchMode::LiveRepository,
+        Some(&root),
+        true,
+        || {
+            let version = storage::repository_schema_version(&root).map_err(CommandError::from)?;
+            if version < TARGET_SCHEMA_VERSION {
+                return Err(CommandError::new(
+                    crate::app::command_runtime::CommandErrorKind::Conflict,
+                    "repository_needs_upgrade",
+                    format!("作品仓库是 v{version}，需要先升级到 v{TARGET_SCHEMA_VERSION}"),
+                    false,
+                ));
+            }
+            if version > TARGET_SCHEMA_VERSION {
+                return Err(CommandError::from(format!(
+                    "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}），已拒绝打开"
+                )));
+            }
+            library::open_existing(&root).map_err(CommandError::from)?;
+            persist_repository_path(context.app_state(), &root, true)?;
+            Ok(())
+        },
+    )?;
     Ok(probe_with_owner_check(&root, false))
 }
 
@@ -299,15 +309,20 @@ pub(crate) fn run_upgrade(
     ) {
         persist_repository_path(context.app_state(), &root, false)?;
     }
-    let report = context.run_repository_switch(None, true, || {
-        library::upgrade::run(
-            &root,
-            &request,
-            &|label, current, total| context.report_progress(label, current, total),
-            context.cancel(),
-        )
-        .map_err(CommandError::from)
-    })?;
+    let report = context.run_repository_switch(
+        RepositorySwitchMode::MaintenanceAllowed,
+        None,
+        true,
+        || {
+            library::upgrade::run(
+                &root,
+                &request,
+                &|label, current, total| context.report_progress(label, current, total),
+                context.cancel(),
+            )
+            .map_err(CommandError::from)
+        },
+    )?;
     Ok(report)
 }
 
@@ -320,9 +335,10 @@ pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, C
     let old_root_kept = library::upgrade::status(&root)
         .map(|report| report.old_root_kept)
         .unwrap_or(false);
-    let result = context.run_repository_switch(None, true, || {
-        library::upgrade::self_check(&root).map_err(CommandError::from)
-    });
+    let result =
+        context.run_repository_switch(RepositorySwitchMode::MaintenanceAllowed, None, true, || {
+            library::upgrade::self_check(&root).map_err(CommandError::from)
+        });
     let report = match result {
         Ok(()) => {
             context.app_state().mark_startup_self_check_passed();
@@ -347,7 +363,7 @@ pub(crate) fn clear_stale_maintenance(
     path: &str,
 ) -> Result<StartupState, CommandError> {
     let root = candidate_path(path)?;
-    context.run_repository_switch(None, true, || {
+    context.run_repository_switch(RepositorySwitchMode::MaintenanceAllowed, None, true, || {
         repository_lock::clear_expired_maintenance(&root).map_err(CommandError::from)
     })?;
     Ok(probe_with_owner_check(&root, false))

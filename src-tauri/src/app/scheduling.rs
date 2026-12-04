@@ -101,6 +101,19 @@ pub(crate) enum TaskKind {
 }
 
 impl TaskKind {
+    /// 整仓维护类任务：运行状态用它决定是否标记 `repositoryMaintenance`，协调器
+    /// 用它决定命令边界是否发维护事件。两处共用这一份清单，新增维护种类只改这里。
+    pub(crate) fn is_repository_maintenance(self) -> bool {
+        matches!(
+            self,
+            Self::RepositoryBackup
+                | Self::RepositoryScan
+                | Self::IndexRebuild
+                | Self::IdleVerify
+                | Self::AutomaticBackup
+        )
+    }
+
     pub(crate) fn tier(self) -> TaskTier {
         match self {
             Self::Restore
@@ -181,6 +194,31 @@ mod tests {
         assert_eq!(low.backup_copy_buffer, 128 * 1024);
         assert_eq!(medium.backup_copy_buffer, 256 * 1024);
         assert_eq!(high.backup_copy_buffer, 1024 * 1024);
+    }
+
+    #[test]
+    fn repository_maintenance_kinds_are_one_list() {
+        for kind in [
+            TaskKind::RepositoryBackup,
+            TaskKind::RepositoryScan,
+            TaskKind::IndexRebuild,
+            TaskKind::IdleVerify,
+            TaskKind::AutomaticBackup,
+        ] {
+            assert!(kind.is_repository_maintenance(), "{kind:?}");
+        }
+        for kind in [
+            TaskKind::Generic,
+            TaskKind::ManualCommit,
+            TaskKind::Restore,
+            TaskKind::Compact,
+            TaskKind::Checkpoint,
+            TaskKind::BranchBackup,
+            TaskKind::PublicationSign,
+            TaskKind::Upgrade,
+        ] {
+            assert!(!kind.is_repository_maintenance(), "{kind:?}");
+        }
     }
 
     #[test]

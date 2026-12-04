@@ -1,4 +1,5 @@
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
+import type { ManagedUsageSummary } from "../shared/storageUsage";
 
 export type Theme = "system" | "light" | "dark";
 export type ContentDensity = "comfortable" | "compact";
@@ -362,15 +363,13 @@ export interface RepositoryStorageDiskScan {
   unavailableArtworks: string[];
 }
 
-/** 外置作品的按需占用：只统计受管条目，离线作品只回报不可达。 */
-export interface ExternalArtworkStorage {
+/** 外置作品的按需占用：只统计受管条目，离线作品只回报不可用的原因。 */
+export interface ExternalArtworkStorage extends ManagedUsageSummary {
   artworkId: string;
   title: string;
   storageRoot: string;
-  reachable: boolean;
-  managedBytes: number | null;
-  managedFiles: number | null;
-  otherEntries: number | null;
+  /** 不能纳入备份、也没有占用统计的原因；`null` 表示作品根与作品库都在。 */
+  unavailableReason: string | null;
 }
 
 /** 外置作品管理页的状态。树里只分“就绪/离线”，管理页真开作品库后还能区分身份与损坏。 */
@@ -384,7 +383,7 @@ export type ExternalArtworkState =
   | "versionMismatch"
   | "notMigrated";
 
-export interface ExternalArtworkDetail {
+export interface ExternalArtworkDetail extends ManagedUsageSummary {
   artworkId: string;
   title: string;
   storageRoot: string;
@@ -392,9 +391,6 @@ export interface ExternalArtworkDetail {
   state: ExternalArtworkState;
   detail: string | null;
   schemaVersion: number | null;
-  managedBytes: number | null;
-  managedFiles: number | null;
-  otherEntries: number | null;
 }
 
 export interface RelocatedArtwork {

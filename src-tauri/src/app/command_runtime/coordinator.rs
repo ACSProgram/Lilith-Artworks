@@ -81,6 +81,18 @@ struct Inner {
     observer: Arc<dyn OperationObserver>,
 }
 
+/// 切换入口对维护租约的态度。
+///
+/// 换仓库时会为目标仓库取 owner lock，维护租约检查在取锁里完成；不换仓库的入口
+/// 没有这道锁，因此由 [`OperationCoordinator::run_repository_switch`] 按这个模式补检。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepositorySwitchMode {
+    /// 普通读写入口（设置保存）：仓库上有维护租约就拒绝。
+    LiveRepository,
+    /// 升级与它的收尾（自检、清除过期租约）：维护租约正是这次操作的一部分。
+    MaintenanceAllowed,
+}
+
 impl OperationCoordinator {
     pub(crate) fn new(
         app_state: AppState,
@@ -401,11 +413,8 @@ impl OperationCoordinator {
             WaitPolicy::Until(Instant::now() + FOREGROUND_WRITE_WAIT),
             &self.gate_cancel(),
         )?;
-        let is_repository_maintenance = artwork_id.is_none()
-            && matches!(
-                task_kind,
-                TaskKind::RepositoryBackup | TaskKind::RepositoryScan | TaskKind::IndexRebuild
-            );
+        let is_repository_maintenance =
+            artwork_id.is_none() && task_kind.is_repository_maintenance();
         let result = self
             .inner
             .backup_state
@@ -459,10 +468,7 @@ impl OperationCoordinator {
                 &self.gate_cancel(),
             )
             .map_err(owner_lock_error)?;
-        let is_repository_maintenance = matches!(
-            task_kind,
-            TaskKind::RepositoryBackup | TaskKind::RepositoryScan | TaskKind::IndexRebuild
-        );
+        let is_repository_maintenance = task_kind.is_repository_maintenance();
         let result = self
             .inner
             .backup_state
@@ -602,9 +608,15 @@ impl OperationCoordinator {
 
     /// 设置保存 / 仓库切换：先取运行分类锁，再取 AppState 的写租约。保存设置
     /// 需要同时替换仓库路径与设置文件，不能先持读 lease。
+    ///
+    /// `mode` 决定不换仓库时是否补检维护租约：此时没有目标仓库、也就没有
+    /// owner lock 帮它检查，普通保存必须在碰仓库之前被拒绝，而升级及其收尾正是
+    /// 在维护租约下运行。补检在切换写租约内、操作之前完成（见
+    /// [`Self::run_switch_body`]），不在各调用点各写一遍。
     pub(crate) fn run_repository_switch<T>(
         &self,
         context: &CommandContext,
+        mode: RepositorySwitchMode,
         target_repository: Option<&Path>,
         foreground: bool,
         operation: impl FnOnce() -> Result<T, CommandError>,
@@ -660,7 +672,7 @@ impl OperationCoordinator {
             self.inner
                 .backup_state
                 .run_foreground_typed_with_operation_id(operation_id, None, || {
-                    self.inner.app_state.with_repository_switch_typed(operation)
+                    self.run_switch_body(context, mode, target_repository, operation)
                 })
         } else {
             self.inner
@@ -669,10 +681,34 @@ impl OperationCoordinator {
                     operation_id,
                     None,
                     BackupTaskKind::UserOperation,
-                    || self.inner.app_state.with_repository_switch_typed(operation),
+                    || self.run_switch_body(context, mode, target_repository, operation),
                 )
         };
         self.finish_write(context, result)
+    }
+
+    /// 进入设置临界区后、碰仓库之前补检维护租约。
+    ///
+    /// 检查必须落在切换写租约之内：只有这样它才和随后的 `prepare_repository`
+    /// 处在同一段临界区里。放在取锁之前会多出一个窗口——先读到「无租约」，
+    /// 再排在运行锁或长任务后面，等升级结束后才写设置；反过来也有另一进程
+    /// 在这段等待里开始升级的可能。升级与它的收尾用
+    /// [`RepositorySwitchMode::MaintenanceAllowed`] 跳过这条检查。
+    fn run_switch_body<T>(
+        &self,
+        context: &CommandContext,
+        mode: RepositorySwitchMode,
+        target_repository: Option<&Path>,
+        operation: impl FnOnce() -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.inner.app_state.with_repository_switch_typed(|| {
+            if mode == RepositorySwitchMode::LiveRepository && target_repository.is_none() {
+                if let Some(root) = context.repository_path()? {
+                    repository_lock::ensure_no_maintenance(&root).map_err(CommandError::busy)?;
+                }
+            }
+            operation()
+        })
     }
 
     fn acquire_barrier(
@@ -1291,12 +1327,13 @@ impl CommandContext {
 
     pub(crate) fn run_repository_switch<T>(
         &self,
+        mode: RepositorySwitchMode,
         target_repository: Option<&Path>,
         foreground: bool,
         operation: impl FnOnce() -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
         self.coordinator
-            .run_repository_switch(self, target_repository, foreground, operation)
+            .run_repository_switch(self, mode, target_repository, foreground, operation)
     }
 
     pub(crate) fn report_progress(&self, label: &str, current: u64, total: u64) {
@@ -1598,18 +1635,23 @@ mod tests {
         let (cancelled_tx, cancelled_rx) = mpsc::channel();
         let handle = thread::spawn(move || {
             running.execute(OperationDomain::Repository, |context| {
-                context.run_repository_switch(None, true, || {
-                    started_tx
-                        .send(context.operation_id().as_str().to_owned())
-                        .unwrap();
-                    context.report_progress("切换仓库", 1, 10);
-                    let deadline = Instant::now() + Duration::from_secs(3);
-                    while !context.is_cancelled() && Instant::now() < deadline {
-                        thread::yield_now();
-                    }
-                    cancelled_tx.send(context.is_cancelled()).unwrap();
-                    Ok::<_, CommandError>(())
-                })
+                context.run_repository_switch(
+                    RepositorySwitchMode::LiveRepository,
+                    None,
+                    true,
+                    || {
+                        started_tx
+                            .send(context.operation_id().as_str().to_owned())
+                            .unwrap();
+                        context.report_progress("切换仓库", 1, 10);
+                        let deadline = Instant::now() + Duration::from_secs(3);
+                        while !context.is_cancelled() && Instant::now() < deadline {
+                            thread::yield_now();
+                        }
+                        cancelled_tx.send(context.is_cancelled()).unwrap();
+                        Ok::<_, CommandError>(())
+                    },
+                )
             })
         });
 
@@ -1631,6 +1673,59 @@ mod tests {
         assert!(backup_state.request_cancel(Some(&operation_id)).unwrap());
         assert!(cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap());
         handle.join().unwrap().unwrap();
+    }
+
+    /// 不换仓库的设置保存要在切换写租约内补检维护租约：普通入口
+    /// （`LiveRepository`）被拒绝，升级及其收尾（`MaintenanceAllowed`）放行。
+    ///
+    /// 补检必须发生在取租约之后：升级自己就在同一个临界区里改仓库，检查若放到
+    /// 排队之前，就会先读到「无租约」再等锁，等升级结束后照样写设置。
+    #[test]
+    fn repository_switch_modes_decide_whether_a_maintenance_lease_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        crate::library::initialize(&root).unwrap();
+        let mut settings = crate::app::settings::AppSettings::default();
+        settings.repository_path = root.to_string_lossy().into_owned();
+        let app_state = AppState::new(
+            settings,
+            directory.path().join("settings.json"),
+            directory.path().join("logs"),
+            None,
+        );
+        let coordinator =
+            OperationCoordinator::new(app_state, BackupState::default(), Arc::new(NoopEventSink));
+        let lease =
+            crate::repository_lock::MaintenanceLease::acquire(&root, "upgrade", "batch", false)
+                .unwrap();
+
+        let error = coordinator
+            .execute(OperationDomain::Settings, |context| {
+                context.run_repository_switch(
+                    RepositorySwitchMode::LiveRepository,
+                    None,
+                    true,
+                    || -> Result<(), CommandError> {
+                        panic!("维护租约存在时普通入口不得执行操作")
+                    },
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "repository_busy", "{error}");
+        assert!(error.to_string().contains("正在进行升级"), "{error}");
+
+        let ran = coordinator
+            .execute(OperationDomain::Settings, |context| {
+                context.run_repository_switch(
+                    RepositorySwitchMode::MaintenanceAllowed,
+                    None,
+                    true,
+                    || Ok::<_, CommandError>(true),
+                )
+            })
+            .unwrap();
+        assert!(ran, "升级入口必须能在自己的维护租约下执行");
+        drop(lease);
     }
 
     #[test]

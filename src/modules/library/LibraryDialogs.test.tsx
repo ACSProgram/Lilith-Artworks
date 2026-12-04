@@ -19,7 +19,7 @@ const external: TrashExternalArtwork = {
   title: "外置作品",
   trashRootId: "entry-1",
   storageRoot: "E:\\Art\\外置作品",
-  reachable: true,
+  hasManagedData: true,
   managedBytes: 2_048,
   managedFiles: 3,
   otherEntries: 1,
@@ -30,7 +30,7 @@ const offline: TrashExternalArtwork = {
   artworkId: "external-2",
   title: "离线作品",
   storageRoot: "F:\\Art\\离线作品",
-  reachable: false,
+  hasManagedData: false,
   managedBytes: null,
   managedFiles: null,
   otherEntries: null,
@@ -104,7 +104,7 @@ describe("TrashDialog", () => {
 
     const checkbox = screen.getByRole("checkbox", { name: /离线作品/ }) as HTMLInputElement;
     expect(checkbox.disabled).toBe(true);
-    expect(screen.getByText("盘未连接")).toBeTruthy();
+    expect(screen.getByText("无受管数据")).toBeTruthy();
   });
 
   it("requires a second confirmation before permanently deleting one entry", () => {

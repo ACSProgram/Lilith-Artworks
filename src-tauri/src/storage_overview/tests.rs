@@ -992,7 +992,7 @@ fn external_artworks_are_reported_separately_from_the_repository_disk_scope() {
     fs::write(external.join("notes.txt"), b"user").unwrap();
     let usage = scan_external_artworks(&fixture.root).unwrap();
     assert_eq!(usage.len(), 1);
-    assert!(usage[0].reachable);
+    assert!(usage[0].unavailable_reason.is_none());
     assert!(usage[0].managed_bytes.unwrap() >= 64);
     assert_eq!(usage[0].other_entries, Some(1));
 }
@@ -1027,7 +1027,7 @@ fn an_external_artwork_without_database_reports_unreachable() {
 
     let usage = scan_external_artworks(&fixture.root).unwrap();
     assert_eq!(usage.len(), 1);
-    assert!(!usage[0].reachable);
+    assert!(usage[0].unavailable_reason.is_some());
     assert_eq!(usage[0].managed_bytes, None);
 }
 
@@ -1060,6 +1060,6 @@ fn an_offline_external_artwork_reports_unreachable_without_failing() {
 
     let usage = scan_external_artworks(&fixture.root).unwrap();
     assert_eq!(usage.len(), 1);
-    assert!(!usage[0].reachable);
+    assert!(usage[0].unavailable_reason.is_some());
     assert_eq!(usage[0].managed_bytes, None);
 }

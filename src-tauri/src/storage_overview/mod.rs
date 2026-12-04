@@ -262,14 +262,16 @@ pub(crate) struct RepositoryStorageDiskScan {
 /// 外置作品的按需占用：受管条目的实际字节与文件数，加上“另有几个非作品条目”。
 ///
 /// 只在用户点「统计外置作品占用」时计算，只统计当前连着的盘；离线作品只回报
-/// 不可达，不报错误。
+/// 不可用的原因，不报错误。备份页的候选也读同一份结果：能否被包含由后端判定，
+/// 前端只展示原因，不再自己按 `reachable` 猜一遍。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExternalArtworkStorage {
     pub(crate) artwork_id: String,
     pub(crate) title: String,
     pub(crate) storage_root: String,
-    pub(crate) reachable: bool,
+    /// 不能纳入备份、也没有占用统计的原因；`None` 表示作品根与作品库都在。
+    pub(crate) unavailable_reason: Option<String>,
     pub(crate) managed_bytes: Option<u64>,
     pub(crate) managed_files: Option<u64>,
     pub(crate) other_entries: Option<u64>,
@@ -502,46 +504,22 @@ pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkS
         return Ok(Vec::new());
     }
     let connection = storage::open_repository(root)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT a.id, n.title, a.storage_root
-               FROM artworks a
-               JOIN library_nodes n ON n.id = a.id
-              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
-              ORDER BY n.title, a.id",
-        )
-        .map_err(storage::database_error)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(storage::database_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(storage::database_error)?;
-    drop(statement);
+    let records = storage::external_artwork_records(&connection)?;
     drop(connection);
 
-    Ok(rows
+    Ok(records
         .into_iter()
-        .map(|(artwork_id, title, storage_root)| {
-            // 与树、备份、管理页共用同一判据：作品根与作品库都在才算可达。
-            let artwork_root = Path::new(&storage_root);
-            let reachable = storage::artwork_root_has_database(artwork_root);
-            let usage = reachable
-                .then(|| storage::managed_usage(artwork_root))
-                .flatten();
+        .map(|record| {
+            // 与树、备份、管理页共用同一探针：作品根与作品库都在才算可用。
+            let probe = storage::probe_external_artwork_root(Path::new(&record.storage_root));
             ExternalArtworkStorage {
-                artwork_id,
-                title,
-                storage_root,
-                reachable,
-                managed_bytes: usage.map(|usage| usage.bytes),
-                managed_files: usage.map(|usage| usage.files),
-                other_entries: usage.map(|usage| usage.other_entries),
+                artwork_id: record.artwork_id,
+                title: record.title,
+                storage_root: record.storage_root,
+                unavailable_reason: probe.unavailable_reason,
+                managed_bytes: probe.usage.map(|usage| usage.bytes),
+                managed_files: probe.usage.map(|usage| usage.files),
+                other_entries: probe.usage.map(|usage| usage.other_entries),
             }
         })
         .collect())

@@ -347,8 +347,9 @@ pub(crate) fn delete_board_permanently(
     transaction
         .execute("DELETE FROM pin_boards WHERE id = ?1", [board_id])
         .map_err(storage::database_error)?;
-    let cleanup_ids = vec![cleanup::enqueue_repository_directory(
+    let cleanup_ids = vec![cleanup::enqueue_artwork_directory(
         &transaction,
+        &artwork_id,
         &board_relative_path(&artwork_id, board_id),
         "pin_board_permanent_deletion",
     )?];
@@ -376,8 +377,9 @@ pub(crate) fn empty_trash(
         transaction
             .execute("DELETE FROM pin_boards WHERE id = ?1", [board_id])
             .map_err(storage::database_error)?;
-        cleanup_ids.push(cleanup::enqueue_repository_directory(
+        cleanup_ids.push(cleanup::enqueue_artwork_directory(
             &transaction,
+            &artwork_id,
             &board_relative_path(&artwork_id, board_id),
             "pin_board_trash_emptied",
         )?);

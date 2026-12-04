@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
@@ -335,14 +336,19 @@ pub(crate) fn search_records(
 ) -> Result<Vec<CertificationRecordSummary>, String> {
     let pattern = format!("%{}%", query.trim());
     if !storage::is_split_repository(root)? {
-        return query_records(
-            &storage::open_repository(root)?,
+        let connection = storage::open_repository(root)?;
+        let records = query_records(
+            &connection,
             "WHERE record.id LIKE ?1 OR record.watermark_id LIKE ?1 OR record.title LIKE ?1
                OR record.creator LIKE ?1 OR record.output_path LIKE ?1
              ORDER BY record.created_ms DESC LIMIT 100",
             &pattern,
-        )
-        .map(|records| records.iter().map(summary_from_record).collect());
+        )?;
+        let trashed = trashed_artwork_ids(&connection)?;
+        return Ok(records
+            .iter()
+            .map(|record| summary_from_record(record, trashed.contains(&record.artwork_id)))
+            .collect());
     }
 
     let connection = storage::open_repository(root)?;
@@ -355,6 +361,20 @@ pub(crate) fn search_records(
         &pattern,
     )?;
     Ok(rows.iter().map(summary_from_index).collect())
+}
+
+/// v6 单库的搜索结果只有 `certification_records`，回收站状态另外从
+/// `library_nodes` 取：拆库后这段查询不在作品库里，不能与记录查询合并。
+fn trashed_artwork_ids(connection: &Connection) -> Result<HashSet<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT id FROM library_nodes WHERE kind = 'artwork' AND trashed_ms IS NOT NULL")
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(storage::database_error)?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(rows)
 }
 
 #[derive(Debug)]
@@ -371,20 +391,25 @@ struct IndexRow {
     created_ms: i64,
     artwork_title: String,
     branch_title: String,
+    artwork_trashed: bool,
 }
 
-/// 根库投影查询，join 作品树与分支投影取展示标题。
+/// 根库投影查询，join 作品树与分支投影取展示标题与回收站状态。
 fn index_rows(connection: &Connection, clause: &str, value: &str) -> Result<Vec<IndexRow>, String> {
     let sql = format!(
         "SELECT index_row.record_id, index_row.artwork_id, index_row.branch_id,
                 index_row.watermark_id, index_row.title, index_row.creator,
                 index_row.output_path, index_row.output_bytes,
                 index_row.validation_state, index_row.created_ms,
-                COALESCE(node.title, ''), COALESCE(branch.title, '')
+                {}, COALESCE(branch.title, ''),
+                {}
            FROM certification_index index_row
-           LEFT JOIN library_nodes node ON node.id = index_row.artwork_id
+           {}
            LEFT JOIN branch_index branch ON branch.branch_id = index_row.branch_id
-           {clause}"
+           {clause}",
+        crate::projection::ARTWORK_NODE_TITLE,
+        crate::projection::ARTWORK_NODE_TRASHED,
+        crate::projection::artwork_node_join("index_row.artwork_id"),
     );
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     // 先收进局部变量：`query_map` 的迭代器借用 `statement`，直接在尾部返回会让它
@@ -404,6 +429,7 @@ fn index_rows(connection: &Connection, clause: &str, value: &str) -> Result<Vec<
                 created_ms: row.get(9)?,
                 artwork_title: row.get(10)?,
                 branch_title: row.get(11)?,
+                artwork_trashed: row.get(12)?,
             })
         })
         .map_err(storage::database_error)?
@@ -460,6 +486,7 @@ fn summary_from_index(row: &IndexRow) -> CertificationRecordSummary {
         id: row.record_id.clone(),
         artwork_id: row.artwork_id.clone(),
         artwork_title: row.artwork_title.clone(),
+        artwork_trashed: row.artwork_trashed,
         branch_id: row.branch_id.clone(),
         branch_title: row.branch_title.clone(),
         watermark_id: row.watermark_id.clone(),
@@ -472,11 +499,15 @@ fn summary_from_index(row: &IndexRow) -> CertificationRecordSummary {
     }
 }
 
-fn summary_from_record(record: &CertificationRecord) -> CertificationRecordSummary {
+fn summary_from_record(
+    record: &CertificationRecord,
+    artwork_trashed: bool,
+) -> CertificationRecordSummary {
     CertificationRecordSummary {
         id: record.id.clone(),
         artwork_id: record.artwork_id.clone(),
         artwork_title: record.artwork_title.clone(),
+        artwork_trashed,
         branch_id: record.branch_id.clone(),
         branch_title: record.branch_title.clone(),
         watermark_id: record.watermark_id.clone(),
@@ -837,6 +868,52 @@ mod tests {
                 rusqlite::params![publication.artwork_id, publication.branch_id, watermark_id],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn split_search_marks_artworks_in_the_trash() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let publication = initialize_split_publication(&root, "拆库作品");
+        insert_split_record(&root, &publication);
+        storage::open_repository(&root)
+            .unwrap()
+            .execute(
+                "UPDATE library_nodes SET trashed_ms = 5 WHERE id = ?1",
+                [&publication.artwork_id],
+            )
+            .unwrap();
+
+        let records = search_records(&root, "Split").unwrap();
+
+        assert_eq!(records.len(), 1);
+        assert!(
+            records[0].artwork_trashed,
+            "回收站作品仍要可搜，结果必须带标记"
+        );
+    }
+
+    #[test]
+    fn single_database_search_marks_artworks_in_the_trash() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        initialize_record_fixture(&root, "artworks/certified.jpg", &"A".repeat(64));
+
+        let records = search_records(&root, "Title").unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].artwork_trashed, "未进回收站时不能标记");
+
+        storage::open_repository(&root)
+            .unwrap()
+            .execute(
+                "UPDATE library_nodes SET trashed_ms = 5 WHERE id = ?1",
+                [crate::authenticity::test_support::FIXTURE_ARTWORK_ID],
+            )
+            .unwrap();
+
+        let records = search_records(&root, "Title").unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].artwork_trashed);
     }
 
     #[test]

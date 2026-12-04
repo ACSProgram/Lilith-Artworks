@@ -42,17 +42,21 @@ pub(crate) fn preview_session_id() -> Option<&'static str> {
     PREVIEW_CACHE_SESSION.get().map(String::as_str)
 }
 
-fn preview_cache_directory(root: &Path) -> AuthenticityResult<PathBuf> {
+/// 会话预览缓存目录：仓库根下的 `temp/`，不是某个作品的临时目录。
+fn preview_cache_directory(repository_root: &Path) -> AuthenticityResult<PathBuf> {
     let session = PREVIEW_CACHE_SESSION.get_or_init(storage::new_id);
-    let directory = root
+    let directory = repository_root
         .join("temp")
         .join(format!("authenticity-preview-{session}"));
     fs::create_dir_all(&directory)?;
     Ok(directory)
 }
 
-pub(crate) fn cache_paths(root: &Path, token: &str) -> AuthenticityResult<(PathBuf, PathBuf)> {
-    let directory = preview_cache_directory(root)?;
+pub(crate) fn cache_paths(
+    repository_root: &Path,
+    token: &str,
+) -> AuthenticityResult<(PathBuf, PathBuf)> {
+    let directory = preview_cache_directory(repository_root)?;
     Ok((
         directory.join(format!("{token}.jpg")),
         directory.join(format!("{token}.json")),
@@ -81,13 +85,13 @@ pub(crate) struct CachedRendition {
 }
 
 pub(super) fn load_cached_rendition(
-    root: &Path,
+    repository_root: &Path,
     operation: &AuthenticityOperation,
     token: &str,
     source_sha256: &str,
     watermark_id: Option<&str>,
 ) -> AuthenticityResult<Option<CachedRendition>> {
-    let (jpeg_path, metadata_path) = cache_paths(root, token)?;
+    let (jpeg_path, metadata_path) = cache_paths(repository_root, token)?;
     if !jpeg_path.is_file() || !metadata_path.is_file() {
         return Ok(None);
     }

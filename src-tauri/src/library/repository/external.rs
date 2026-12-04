@@ -22,9 +22,10 @@ pub(crate) struct TrashExternalArtwork {
     /// 所属回收站根：界面上它决定这条在哪个条目的确认框里出现。
     pub(crate) trash_root_id: String,
     pub(crate) storage_root: String,
-    /// 文件夹现在能不能读到。离线的行不可勾选——删不掉，允许勾只会得到一次失败。
-    pub(crate) reachable: bool,
-    /// 受管条目的字节与文件数；不可达时为空。作品根下非受管条目只计数。
+    /// 文件夹现在有本应用的受管数据可清理（不要求作品库还在）。没有受管数据的
+    /// 行不可勾选——删也删不出东西，允许勾只会得到一次失败。
+    pub(crate) has_managed_data: bool,
+    /// 受管条目的字节与文件数；没有可清理的受管数据时为空。作品根下非受管条目只计数。
     pub(crate) managed_bytes: Option<u64>,
     pub(crate) managed_files: Option<u64>,
     pub(crate) other_entries: Option<u64>,
@@ -61,13 +62,14 @@ pub(crate) fn list_trash_external_artworks(
     Ok(rows
         .into_iter()
         .map(|(artwork_id, title, trash_root_id, storage_root)| {
-            // 目录读不到就是离线：不打开作品库、不创建任何文件，也不去猜原因。
+            // 目录读不到或已经没有受管条目时，这一行没有可清理的数据：不打开作品库、
+            // 不创建任何文件，也不去猜原因。
             let usage = storage::managed_usage(Path::new(&storage_root));
             TrashExternalArtwork {
                 title,
                 trash_root_id: trash_root_id.unwrap_or_else(|| artwork_id.clone()),
                 artwork_id,
-                reachable: usage.is_some(),
+                has_managed_data: usage.is_some(),
                 storage_root,
                 managed_bytes: usage.map(|usage| usage.bytes),
                 managed_files: usage.map(|usage| usage.files),
@@ -123,7 +125,7 @@ mod tests {
         let entry = &listed[0];
         assert_eq!(entry.artwork_id, external_id);
         assert_eq!(entry.trash_root_id, external_id);
-        assert!(entry.reachable);
+        assert!(entry.has_managed_data);
         assert_eq!(
             entry.storage_root,
             display_path(&directory.canonicalize().unwrap())
@@ -144,13 +146,13 @@ mod tests {
         let fixture = SplitFixture::new();
         let (external_id, directory) = external_artwork(&fixture, "moved artwork");
         crate::library::trash_nodes(&fixture.root, std::slice::from_ref(&external_id)).unwrap();
-        // 文件夹被移走（盘未连接）：可达性为假，占用为空，勾选列表据此禁用这一行。
+        // 文件夹被移走（盘未连接）：没有可清理的受管数据，勾选列表据此禁用这一行。
         fs::remove_dir_all(&directory).unwrap();
 
         let listed = list_trash_external_artworks(&fixture.root).unwrap();
 
         assert_eq!(listed.len(), 1);
-        assert!(!listed[0].reachable);
+        assert!(!listed[0].has_managed_data);
         assert_eq!(listed[0].managed_bytes, None);
         assert_eq!(listed[0].other_entries, None);
     }

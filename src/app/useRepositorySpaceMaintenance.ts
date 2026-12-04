@@ -156,7 +156,7 @@ export function useRepositorySpaceMaintenance(
   ), [notify, refreshStorageOverview, runSettingsOperation]);
 
   /**
-   * 外置作品的真实占用：只遍历受管条目，离线作品只回报不可达。逐盘遍历代价高，
+   * 外置作品的真实占用：只遍历受管条目，离线作品只回报不可用的原因。逐盘遍历代价高，
    * 因此不做成磁盘扫描的一部分，只在用户点按钮时按需执行。
    */
   const scanExternalStorage = useCallback(() => runSettingsOperation(
@@ -169,13 +169,13 @@ export function useRepositorySpaceMaintenance(
         // 切换仓库后旧仓库的统计结果不再成立：作废的代次直接丢弃。
         if (!isExternalReadCurrent(epoch)) return;
         setExternalStorage(usage);
-        const reachable = usage.filter((entry) => entry.reachable);
-        const bytes = reachable.reduce((sum, entry) => sum + (entry.managedBytes ?? 0), 0);
+        const available = usage.filter((entry) => entry.unavailableReason === null);
+        const bytes = available.reduce((sum, entry) => sum + (entry.managedBytes ?? 0), 0);
         notify(
           usage.length === 0
             ? "没有外置作品需要统计。"
-            : `外置作品占用：${reachable.length} 个可达，共 ${formatBytes(bytes)}；`
-              + `${usage.length - reachable.length} 个当前不可达。`,
+            : `外置作品占用：${available.length} 个可用，共 ${formatBytes(bytes)}；`
+              + `${usage.length - available.length} 个当前不可用。`,
         );
       } finally {
         if (isExternalReadCurrent(epoch)) setExternalStorageBusy(false);
@@ -185,32 +185,33 @@ export function useRepositorySpaceMaintenance(
 
   const retryCleanup = useCallback(async (ids: string[]) => {
     setCleanupBusy(true);
-    notify(null);
     try {
-      const report = await appApi.retryFileCleanup(ids);
-      await refreshPendingCleanup();
-      // 被跳过的作品（文件夹被占用 / 作品库不可用）既不是失败也不是已清理，
-      // 单列出来，否则用户只看到“仍有 N 条待清理”却不知道是哪些没被处理。
-      // 措辞说“未检查”而不说“有东西没删”：跳过发生在读队列之前，本轮并不知道它
-      // 有没有待清理条目。
-      const skipped = report.skippedArtworks > 0
-        ? `，另有 ${report.skippedArtworks} 个作品本轮被跳过、未检查（文件夹被占用或作品库不可用）`
-        : "";
-      if (report.failures.length > 0) {
-        notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${report.failures[0].error}${skipped}`);
-      } else if (report.cleanedCount > 0) {
-        notify(`已清理 ${report.cleanedCount} 个待清理文件${skipped}。`);
-      } else if (report.skippedArtworks > 0) {
-        notify(`本轮没有可清理的条目${skipped}。`);
-      } else {
-        notify("待清理队列已为空。");
-      }
-    } catch (error) {
-      notify(errorMessage(error));
+      // 清理命令不是后端登记的长任务，因此只接统一闸门：忙态、互斥提示与错误
+      // 文案都由 runner 给，调度与取消仍按命令自己的语义走。
+      await runSettingsOperation("repository-cleanup", async () => {
+        const report = await appApi.retryFileCleanup(ids);
+        await refreshPendingCleanup();
+        // 被跳过的作品（文件夹被占用 / 作品库不可用）既不是失败也不是已清理，
+        // 单列出来，否则用户只看到“仍有 N 条待清理”却不知道是哪些没被处理。
+        // 措辞说“未检查”而不说“有东西没删”：跳过发生在读队列之前，本轮并不知道它
+        // 有没有待清理条目。
+        const skipped = report.skippedArtworks > 0
+          ? `，另有 ${report.skippedArtworks} 个作品本轮被跳过、未检查（文件夹被占用或作品库不可用）`
+          : "";
+        if (report.failures.length > 0) {
+          notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${report.failures[0].error}${skipped}`);
+        } else if (report.cleanedCount > 0) {
+          notify(`已清理 ${report.cleanedCount} 个待清理文件${skipped}。`);
+        } else if (report.skippedArtworks > 0) {
+          notify(`本轮没有可清理的条目${skipped}。`);
+        } else {
+          notify("待清理队列已为空。");
+        }
+      });
     } finally {
       setCleanupBusy(false);
     }
-  }, [notify, refreshPendingCleanup]);
+  }, [notify, refreshPendingCleanup, runSettingsOperation]);
 
   const scanUnreferenced = useCallback(() => runSettingsOperation(
     "unreferenced-scan",
@@ -231,22 +232,21 @@ export function useRepositorySpaceMaintenance(
     const paths = scanCandidates.map((candidate) => candidate.path);
     setScanConfirmOpen(false);
     setCleanupBusy(true);
-    notify(null);
     try {
-      const report = await appApi.cleanupRepositoryUnreferenced(paths);
-      setScanCandidates(null);
-      await refreshPendingCleanup();
-      if (report.failures.length > 0) {
-        notify(`已清理 ${report.cleanedCount} 个文件，${report.failures.length} 个文件未能删除，已加入待清理队列可重试。`);
-      } else {
-        notify(`已清理 ${report.cleanedCount} 个垃圾文件。`);
-      }
-    } catch (error) {
-      notify(errorMessage(error));
+      await runSettingsOperation("unreferenced-cleanup", async () => {
+        const report = await appApi.cleanupRepositoryUnreferenced(paths);
+        setScanCandidates(null);
+        await refreshPendingCleanup();
+        if (report.failures.length > 0) {
+          notify(`已清理 ${report.cleanedCount} 个文件，${report.failures.length} 个文件未能删除，已加入待清理队列可重试。`);
+        } else {
+          notify(`已清理 ${report.cleanedCount} 个垃圾文件。`);
+        }
+      });
     } finally {
       setCleanupBusy(false);
     }
-  }, [notify, refreshPendingCleanup, scanCandidates]);
+  }, [notify, refreshPendingCleanup, runSettingsOperation, scanCandidates]);
 
   /** 仓库内条目由启动重放与「全部重试」处理；外部条目只走逐条确认。 */
   const repositoryCleanupCount = pendingCleanup

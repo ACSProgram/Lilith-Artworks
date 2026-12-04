@@ -6,7 +6,9 @@ import { errorMessage } from "../shared/errors";
 export type SettingsOperation =
   | "repository-scrub"
   | "repository-backup"
+  | "repository-cleanup"
   | "unreferenced-scan"
+  | "unreferenced-cleanup"
   | "storage-scan"
   | "external-storage-scan"
   | "external-relocate"
@@ -27,6 +29,24 @@ const SETTINGS_OPERATION_DOMAINS = new Set(["maintenance", "cleanup"]);
 
 /** 设置页长任务互斥提示：各入口共用同一份文案，避免各写一遍。 */
 const SETTINGS_BUSY_MESSAGE = "已有备份操作正在运行，请等待完成或先取消当前操作。";
+
+/**
+ * 首帧占位文案：后端还没上报进度时，先说明这一步在做什么。
+ *
+ * 用一张全表而不是嵌套三元：新增一个入口时漏写文案会在编译期报错，也不会再往
+ * 已有的链里塞一层。
+ */
+const SETTINGS_OPERATION_LABELS: Record<SettingsOperation, string> = {
+  "repository-scrub": "正在准备完整性检查",
+  "repository-backup": "正在准备创建备份",
+  "repository-cleanup": "正在清理待清理文件",
+  "unreferenced-scan": "正在准备垃圾文件扫描",
+  "unreferenced-cleanup": "正在清理垃圾文件",
+  "storage-scan": "正在准备磁盘占用扫描",
+  "external-storage-scan": "正在准备统计外置作品占用",
+  "external-relocate": "正在准备重新定位外置作品",
+  "external-move-internal": "正在准备把作品转到库内",
+};
 
 /**
  * 运行状态里属于设置页的任务。
@@ -133,19 +153,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
           ...IDLE_BACKUP_RUNTIME,
           busy: true,
           operation: settingsOperation,
-          progressLabel: settingsOperation === "repository-backup"
-            ? "正在准备创建备份"
-            : settingsOperation === "unreferenced-scan"
-              ? "正在准备垃圾文件扫描"
-              : settingsOperation === "storage-scan"
-                ? "正在准备磁盘占用扫描"
-                : settingsOperation === "external-storage-scan"
-                  ? "正在准备统计外置作品占用"
-                  : settingsOperation === "external-relocate"
-                    ? "正在准备重新定位外置作品"
-                    : settingsOperation === "external-move-internal"
-                      ? "正在准备把作品转到库内"
-                      : "正在准备完整性检查",
+          progressLabel: SETTINGS_OPERATION_LABELS[settingsOperation],
         }
         : null;
 

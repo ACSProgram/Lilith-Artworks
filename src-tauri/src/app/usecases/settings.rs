@@ -45,17 +45,12 @@ pub(crate) fn save(
         None
     };
 
-    let next =
-        context.run_repository_switch(target_repository.as_deref(), repository_changed, || {
+    let next = context.run_repository_switch(
+        crate::app::command_runtime::RepositorySwitchMode::LiveRepository,
+        target_repository.as_deref(),
+        repository_changed,
+        || {
             let current_repository = app_state.repository_path().map_err(CommandError::from)?;
-            // 仓库未变时这条路径不取 owner lock，也就没有维护租约检查；升级进行中
-            // 的保存必须在碰仓库（投影重放、temp 清扫）之前被拒绝。
-            if !repository_changed {
-                if let Some(root) = current_repository.as_deref() {
-                    crate::repository_lock::ensure_no_maintenance(root)
-                        .map_err(CommandError::busy)?;
-                }
-            }
             let prepared_repository = prepare_repository(
                 current_repository.as_deref(),
                 &requested_repository,
@@ -81,7 +76,8 @@ pub(crate) fn save(
                     .unwrap_or_default()
             );
             snapshot(&app_state).map_err(CommandError::from)
-        })?;
+        },
+    )?;
 
     context.backup_state().set_automatic_scheduling(!paused);
     let level = crate::app::scheduling::ConcurrencyLevel::parse(&next.settings.concurrency_level);

@@ -555,14 +555,7 @@ impl BackupState {
                 task_kind: task.kind,
                 kind: task.task_kind.as_str().to_owned(),
                 repository_maintenance: task.scope.as_str() == "global"
-                    && matches!(
-                        task.task_kind,
-                        TaskKind::RepositoryBackup
-                            | TaskKind::RepositoryScan
-                            | TaskKind::IndexRebuild
-                            | TaskKind::IdleVerify
-                            | TaskKind::AutomaticBackup
-                    ),
+                    && task.task_kind.is_repository_maintenance(),
                 tier: task.tier,
                 operation: task.operation.clone(),
                 progress_label: task.progress_label.clone(),

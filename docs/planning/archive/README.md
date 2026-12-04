@@ -70,6 +70,7 @@
 | [2026-12-02-artwork-isolation-audit.md](plans/2026-12-02-artwork-isolation-audit.md) | 作品隔离审查整改计划：任务取消、维护状态、纹理缓存与只读识别投影。 |
 | [2026-12-02-repository-backup.md](plans/2026-12-02-repository-backup.md) | 整仓备份修复、升级页统一前台任务、进度与写操作守卫的实施计划和验证记录。 |
 | [2026-12-03-0.4-alpha4-defect-remediation.md](plans/2026-12-03-0.4-alpha4-defect-remediation.md) | 0.4.0-alpha.4 的缺陷修复计划正文：两轮代码审查剩余的 20 条 P2 与两项收编补强，按 A–G 七批排的修法与验证方式；七批全部实施，收尾见 `records/2026-12-04-0.4-alpha4-closeout.md`。 |
+| [2026-12-04-0.4-architecture-consolidation.md](plans/2026-12-04-0.4-architecture-consolidation.md) | 0.4.0-alpha.4 追加的架构收口与重复消除：结构收口 A1–A7、重复消除 B1–B10 的落地位置、与计划的偏差（受管清单改成主文件加目录表、升级残留仍只核身份、TS 摘要字段可选）与验证结论。 |
 
 ## reviews
 

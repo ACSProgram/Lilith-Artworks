@@ -163,9 +163,13 @@ pub(crate) fn artwork_directory(handle: &ArtworkHandle) -> PathBuf {
     handle.root().to_path_buf()
 }
 
+/// 预先建好作品根下的受管目录。
+///
+/// 目录清单从 [`storage::ARTWORK_MANAGED_DIRECTORIES`] 派生：新增一个受管目录时这里
+/// 自动跟上，不再漏建。作品库主文件不是目录，不在这一份清单里。
 pub(crate) fn ensure_directories(handle: &ArtworkHandle) -> Result<(), String> {
     let directory = artwork_directory(handle);
-    for name in ["snapshots", "deltas", "temp"] {
+    for name in storage::ARTWORK_MANAGED_DIRECTORIES {
         fs::create_dir_all(directory.join(name))
             .map_err(|error| format!("无法创建 Artwork 存储目录：{error}"))?;
     }

@@ -1,3 +1,5 @@
+import type { ManagedUsageSummary } from "../../shared/storageUsage";
+
 export type LibraryNodeKind = "group" | "artwork";
 
 export interface PrimaryBranch {
@@ -65,18 +67,17 @@ export interface LibraryTrashEntry {
  * 回收站里可勾选“清理数据”的外置作品。
  *
  * 库内作品的文件夹在仓库里，删元数据就一起删；外置作品的文件夹在用户的另一块盘
- * 上，默认只移出库。`reachable` 为假时禁止勾选——删不掉，允许勾只会得到一次失败。
+ * 上，默认只移出库。`hasManagedData` 为假时禁止勾选——没有可清理的受管数据，
+ * 允许勾只会得到一次失败。
  */
-export interface TrashExternalArtwork {
+export interface TrashExternalArtwork extends ManagedUsageSummary {
   artworkId: string;
   title: string;
   /** 所属回收站根：决定这条出现在哪个条目的确认框里。 */
   trashRootId: string;
   storageRoot: string;
-  reachable: boolean;
-  managedBytes: number | null;
-  managedFiles: number | null;
-  otherEntries: number | null;
+  /** 文件夹现在有本应用的受管数据可清理（不要求作品库还在）。 */
+  hasManagedData: boolean;
 }
 
 export interface CreateArtworkRequest {

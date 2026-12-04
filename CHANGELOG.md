@@ -15,8 +15,30 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Added
+
+- The authenticity page marks a search hit whose artwork is in the trash, so a record found by record
+  or watermark id no longer looks like it belongs to an active artwork. The records stay searchable;
+  only the list gained the label.
+
+### Changed
+
+- External artworks now report why they cannot be used instead of a bare "offline" / "unreachable":
+  the backup page, the trash "clean data" checklist and the space page's on-demand summary name the
+  reason (folder missing, `artwork.sqlite3` missing, or unreadable), and the checklist says "no managed
+  data" because that list only asks whether anything of ours is left to clean. Which rows can be
+  included or checked is still decided by the backend; the page only shows the reason.
+
 ### Fixed
 
+- Permanently deleting a pin board, or emptying the board trash, now removes the whole
+  `boards/<board-id>` directory. The artwork-scope cleanup queue accepts that directory entry — checked
+  when it is enqueued (path inside this artwork, first segment a managed directory, never a managed
+  file) and again before deletion (resolved from the artwork's physical root, boundary re-checked) —
+  so the DDS files no longer stay behind while the entry is refused and re-queued forever.
+- Verifying an external artwork copy in a backup enumerates the same managed whitelist the copy stage
+  writes, instead of measuring the copy with the repository's rules: a copy carrying an entry outside
+  that whitelist is now reported instead of silently accepted.
 - Importing an empty folder and moving an artwork into the library no longer claim the leftover is gone
   when the rollback cannot delete it: a half-built `artwork.sqlite3` left in the chosen folder, or a
   half-copied `artworks/<id>/`, is named in the error with its path instead of disappearing behind a

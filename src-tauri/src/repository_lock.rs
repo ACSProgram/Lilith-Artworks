@@ -1037,12 +1037,12 @@ pub(crate) fn is_artwork_runtime_artifact(name: &str) -> bool {
         .any(|suffix| name.strip_prefix(ARTWORK_LOCK_FILE_NAME) == Some(*suffix))
 }
 
-fn artwork_owner_path(root: &Path) -> PathBuf {
-    root.join(ARTWORK_OWNER_FILE_NAME)
+fn artwork_owner_path(artwork_root: &Path) -> PathBuf {
+    artwork_root.join(ARTWORK_OWNER_FILE_NAME)
 }
 
-fn read_artwork_owner(root: &Path) -> Option<ArtworkOwner> {
-    let text = fs::read_to_string(artwork_owner_path(root)).ok()?;
+fn read_artwork_owner(artwork_root: &Path) -> Option<ArtworkOwner> {
+    let text = fs::read_to_string(artwork_owner_path(artwork_root)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -1052,8 +1052,8 @@ fn write_artwork_owner_file(path: &Path, owner: &ArtworkOwner) -> Result<(), Str
     fs::write(path, bytes).map_err(|error| format!("无法写入作品锁元数据：{error}"))
 }
 
-fn open_artwork_lock_database(root: &Path) -> Result<Connection, OwnerLockError> {
-    let path = root.join(ARTWORK_LOCK_FILE_NAME);
+fn open_artwork_lock_database(artwork_root: &Path) -> Result<Connection, OwnerLockError> {
+    let path = artwork_root.join(ARTWORK_LOCK_FILE_NAME);
     let connection = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,

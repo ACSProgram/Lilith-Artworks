@@ -18,7 +18,7 @@ use super::cache::{
 use super::{auth_checkpoint, elapsed_ms, ensure_not_cancelled, flatten_to_rgb, parse_background};
 
 pub(crate) fn render_cached_rendition(
-    root: &Path,
+    repository_root: &Path,
     state: &AuthenticityState,
     operation: &AuthenticityOperation,
     source: DynamicImage,
@@ -48,7 +48,7 @@ pub(crate) fn render_cached_rendition(
     auth_checkpoint(operation, "认证编码")?;
     let render_ms = elapsed_ms(render_started);
     let encode_started = Instant::now();
-    let (jpeg_path, metadata_path) = cache_paths(root, token)?;
+    let (jpeg_path, metadata_path) = cache_paths(repository_root, token)?;
     let directory = jpeg_path
         .parent()
         .ok_or_else(|| AuthenticityError::Task("发布预览缓存目录无效".into()))?;

@@ -129,51 +129,33 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
         return Ok(Vec::new());
     }
     let connection = storage::open_repository(root)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT n.id, n.title, n.trashed_ms, a.storage_root, a.migration_failed_reason
-               FROM library_nodes n
-               JOIN artworks a ON a.id = n.id
-              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
-              ORDER BY n.trashed_ms IS NOT NULL, n.title, n.id",
-        )
-        .map_err(storage::database_error)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .map_err(storage::database_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(storage::database_error)?;
-    drop(statement);
+    let mut records = storage::external_artwork_records(&connection)?;
     drop(connection);
+    // 管理页把回收站作品排在最后：行集查询按标题排序，这里只按回收站状态做一次
+    // 稳定排序，其余口径与备份候选、空间统计完全一致。
+    records.sort_by_key(|record| record.trashed);
 
-    let mut details = Vec::with_capacity(rows.len());
-    for (artwork_id, title, trashed_ms, storage_root, migration_failed_reason) in rows {
-        let artwork_root = Path::new(&storage_root);
+    let mut details = Vec::with_capacity(records.len());
+    for record in records {
+        let artwork_id = record.artwork_id;
+        let title = record.title;
+        let storage_root = record.storage_root;
+        let migration_failed_reason = record.migration_failed_reason;
         // 作品根或作品库不在都算离线：只看到文件夹不能说明作品数据还在，
-        // 备份与管理页不能被一个空壳目录骗成可达。
-        let present = storage::artwork_root_has_database(artwork_root);
-        let usage = present
-            .then(|| storage::managed_usage(artwork_root))
-            .flatten();
+        // 备份与管理页不能被一个空壳目录骗成可达。原因由探针给出，与管理页的
+        // 状态文案分开：这里只搬运，不再各自猜一遍。
+        let probe = storage::probe_external_artwork_root(Path::new(&storage_root));
         let mut detail = ExternalArtworkDetail {
             artwork_id: artwork_id.clone(),
             title: title.clone(),
             storage_root: storage_root.clone(),
-            trashed: trashed_ms.is_some(),
+            trashed: record.trashed,
             state: ExternalArtworkState::Ready,
             detail: None,
             schema_version: None,
-            managed_bytes: usage.map(|usage| usage.bytes),
-            managed_files: usage.map(|usage| usage.files),
-            other_entries: usage.map(|usage| usage.other_entries),
+            managed_bytes: probe.usage.map(|usage| usage.bytes),
+            managed_files: probe.usage.map(|usage| usage.files),
+            other_entries: probe.usage.map(|usage| usage.other_entries),
         };
         if let Some(reason) = migration_failed_reason {
             detail.state = ExternalArtworkState::NotMigrated;
@@ -181,16 +163,9 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
             details.push(detail);
             continue;
         }
-        if !present {
+        if let Some(reason) = probe.unavailable_reason {
             detail.state = ExternalArtworkState::Offline;
-            detail.detail = Some(if artwork_root.is_dir() {
-                format!(
-                    "作品库不在（缺少 {}），无法按这个文件夹打开作品",
-                    storage::ARTWORK_DATABASE_NAME
-                )
-            } else {
-                "作品文件夹不在（盘可能未连接），无法按这个路径打开作品".to_owned()
-            });
+            detail.detail = Some(reason);
             details.push(detail);
             continue;
         }
@@ -634,10 +609,9 @@ fn apply_relocation(
     let candidate = canonical_candidate_directory(directory)?;
     validate_candidate_directory_root(root, &candidate)?;
     let candidate_path = Path::new(&candidate);
-    let database = candidate_path.join(storage::ARTWORK_DATABASE_NAME);
-    // 没有作品库的文件夹按“离线”处理：不取锁（取了会在用户选错的文件夹里留下
-    // 锁库），先给出这一步的具体原因。
-    if !database.is_file() {
+    // 没有作品库（或作品库不是普通文件）的文件夹按“离线”处理：不取锁（取了会在用户
+    // 选错的文件夹里留下锁库），先给出这一步的具体原因。判据与离线口径同一处。
+    if storage::probe_artwork_root(candidate_path).is_err() {
         return Err("所选文件夹里没有作品库（artwork.sqlite3）".into());
     }
     // 先取作品锁，再打开候选作品库：打开会切 WAL，等于一次写操作，另一个
@@ -646,6 +620,7 @@ fn apply_relocation(
         repository_lock::ArtworkLock::acquire(candidate_path, root, "external-admin", "relocate")
             .map_err(|error| error.user_message())?;
     let expected_version = storage::repository_schema_version(root)?;
+    let database = candidate_path.join(storage::ARTWORK_DATABASE_NAME);
     let connection = storage::open_database(&database)?;
     let candidate_artwork_id = read_candidate_artwork_id(&connection)?;
     if candidate_artwork_id != artwork_id {
@@ -653,7 +628,7 @@ fn apply_relocation(
             "所选文件夹的作品 ID（{candidate_artwork_id}）与作品「{title}」不一致"
         ));
     }
-    storage::verify_artwork_version(&connection, expected_version)?;
+    storage::verify_artwork_database(&connection, artwork_id, Some(expected_version))?;
     drop(connection);
 
     // 指到同一个文件夹是空操作：锁已取，但不改记录、不动待清理队列，避免把
@@ -749,7 +724,7 @@ fn read_candidate_artwork_id(connection: &Connection) -> Result<String, String> 
 }
 
 /// 读不到版本时返回 `None`：扫描阶段只用于跳过明显不匹配的候选，真正的版本校验
-/// 在取到作品根锁之后用 [`storage::verify_artwork_version`] 完成。
+/// 在取到作品根锁之后用 [`storage::verify_artwork_database`] 完成。
 fn read_candidate_schema_version(connection: &Connection) -> Option<i64> {
     connection
         .query_row(
@@ -944,11 +919,17 @@ fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Re
     if check != "ok" {
         return Err(format!("复制后的作品库校验失败：{check}"));
     }
-    storage::verify_artwork_meta(&connection, artwork_id)
-        .map_err(|error| format!("复制后的作品库身份不符：{error}"))?;
-    // 版本以根库为准，不硬编码 v7：换版本时这里不该先一步拒绝。
-    storage::verify_artwork_version(&connection, storage::repository_schema_version(root)?)
-        .map_err(|error| format!("复制后的作品库版本不符：{error}"))
+    storage::verify_artwork_database(
+        &connection,
+        artwork_id,
+        // 版本以根库为准，不硬编码 v7：换版本时这里不该先一步拒绝。
+        Some(storage::repository_schema_version(root)?),
+    )
+    .map_err(|error| match error.class() {
+        storage::ErrorClass::Conflict => format!("复制后的作品库身份不符：{error}"),
+        storage::ErrorClass::RepositoryInvalid => format!("复制后的作品库版本不符：{error}"),
+        _ => format!("复制后的作品库无法核对：{error}"),
+    })
 }
 
 fn replay_pending_cleanup(root: &Path, artwork_root: &Path, artwork_id: &str) {
@@ -1006,10 +987,12 @@ fn discard_artwork_cleanup_queue(
     artwork_id: &str,
 ) -> Result<(), String> {
     let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
-    let connection = storage::open_database(&database)?;
-    storage::verify_artwork_meta(&connection, artwork_id)?;
     // 版本以根库为准，不硬编码 v7。
-    storage::verify_artwork_version(&connection, storage::repository_schema_version(root)?)?;
+    let connection = storage::open_artwork_database(
+        &database,
+        artwork_id,
+        Some(storage::repository_schema_version(root)?),
+    )?;
     let removed = connection
         .execute("DELETE FROM pending_file_cleanup", [])
         .map_err(storage::database_error)?;

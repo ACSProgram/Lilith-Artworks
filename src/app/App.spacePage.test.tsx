@@ -167,7 +167,7 @@ describe("App space page", () => {
         artworkId: "external-artwork",
         title: "External artwork",
         storageRoot: "E:\\Art\\External",
-        reachable: true,
+        unavailableReason: null,
         managedBytes: 4096,
         managedFiles: 2,
         otherEntries: 1,

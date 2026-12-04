@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { appApi } from "./api";
 import { formatBytes } from "../shared/format";
 import { errorMessage } from "../shared/errors";
+import { useAsyncOperation } from "../shared/useAsyncOperation";
 import { useRequestEpoch } from "../shared/useRequestEpoch";
 import type { ExternalArtworkDetail, ExternalMoveReport, ExternalRelocationReport } from "./types";
 import type { SettingsController } from "./useSettingsController";
@@ -32,13 +33,13 @@ export function useExternalArtworksMaintenance(
   runSettingsOperation: (operation: SettingsOperation, action: () => Promise<void>) => Promise<void>,
 ): ExternalArtworksMaintenance {
   const [externalArtworks, setExternalArtworks] = useState<ExternalArtworkDetail[] | null>(null);
-  const [externalArtworksBusy, setExternalArtworksBusy] = useState(false);
   const [externalArtworksError, setExternalArtworksError] = useState<string | null>(null);
   const [lastExternalRelocation, setLastExternalRelocation] =
     useState<ExternalRelocationReport | null>(null);
   const [lastExternalMove, setLastExternalMove] = useState<ExternalMoveReport | null>(null);
-  // 在途读取计数：作废的请求也要在自己结束时收尾，只有最后一个结束才清忙碌态。
-  const activeReads = useRef(0);
+  // 在途读取计数由 `useAsyncOperation` 维护：作废的请求也会在自己的 finally 里
+  // 收尾，只有最后一个结束才清忙碌态。
+  const { busy: externalArtworksBusy, run: runExternalListRead } = useAsyncOperation();
   const {
     begin: beginExternalListRead,
     invalidate: invalidateExternalListReads,
@@ -52,26 +53,16 @@ export function useExternalArtworksMaintenance(
     }
     // 列表会逐个打开作品库，读得慢；离开页面或换仓库后旧响应不能写回 state。
     const request = beginExternalListRead();
-    activeReads.current += 1;
-    setExternalArtworksBusy(true);
     try {
-      const works = await appApi.listExternalArtworks();
+      const works = await runExternalListRead(() => appApi.listExternalArtworks());
       if (!isExternalListReadCurrent(request)) return;
       setExternalArtworks(works);
       setExternalArtworksError(null);
     } catch (error) {
       if (!isExternalListReadCurrent(request)) return;
       setExternalArtworksError(errorMessage(error));
-    } finally {
-      // 作废的请求不再写列表，但仍要收尾自己的忙碌态：作废后如果新读取没有接手
-      // （例如换仓库后新仓库还没就绪），没人会替它清掉，“刷新”就卡在忙碌态。
-      activeReads.current -= 1;
-      if (activeReads.current <= 0) {
-        activeReads.current = 0;
-        setExternalArtworksBusy(false);
-      }
     }
-  }, [beginExternalListRead, isExternalListReadCurrent, settings.repository.ready]);
+  }, [beginExternalListRead, runExternalListRead, isExternalListReadCurrent, settings.repository.ready]);
 
   useEffect(() => {
     // 换仓库或离开页面时让在途读取失效：切页后在途响应不能把旧列表写回来。

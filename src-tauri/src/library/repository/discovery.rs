@@ -332,8 +332,8 @@ fn is_runtime_artifact(root: &Path, path: &Path) -> bool {
 }
 
 fn remove_sqlite_sidecars(database: &Path) -> Result<(), String> {
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = sqlite_sidecar_path(database, suffix);
+    // 主文件是数据库本身；清单与 `database_files` 同一来源，含 `-journal`。
+    for sidecar in storage::database_files(database).into_iter().skip(1) {
         match fs::remove_file(&sidecar) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -348,6 +348,7 @@ fn remove_sqlite_sidecars(database: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {
     let mut value = database.as_os_str().to_os_string();
     value.push(suffix);

@@ -224,7 +224,8 @@ fn claim_existing_artwork(
     // 认领会打开并 checkpoint 作品库，等于一次写：先取作品根锁，另一个仓库
     // 同时认领或写入同一目录时立即拒绝，而不是并发改同一个 artwork.sqlite3。
     let database = directory.join(storage::ARTWORK_DATABASE_NAME);
-    if !database.is_file() {
+    // 与离线口径同一处判定：目录与作品库都要在，作品库还必须是普通文件。
+    if storage::probe_artwork_root(directory).is_err() {
         return Err("作品库不是普通文件；未做任何改动".into());
     }
     let _artwork_lock =
@@ -235,21 +236,12 @@ fn claim_existing_artwork(
     let connection = session.connection();
     let artwork_id = read_artwork_identity(connection)?;
     storage::validate_uuid(&artwork_id, "作品库中的作品 ID")?;
-    let version: i64 = read_meta(connection, "schema_version")?
-        .parse()
-        .map_err(|_| "作品库的版本记录无效".to_owned())?;
     let root_version = storage::repository_schema_version(root)?;
-    if version != root_version {
-        let direction = if version > root_version {
-            "该作品由更新版本的软件创建，请先升级仓库"
-        } else {
-            "该作品的库版本低于当前仓库，需要先升级"
-        };
-        // 版本方向是仓库失效，不是输入问题：调用方据此给出 `repository_invalid`。
-        return Err(storage::ClassifiedError::repository_invalid(format!(
-            "{direction}（作品库 v{version}，仓库 v{root_version}）；未做任何改动"
-        )));
-    }
+    // 身份刚从这里读出来，核对必然通过；真正要挡的是版本不一致。版本方向是仓库
+    // 失效，不是输入问题：调用方据此给出 `repository_invalid`。
+    storage::verify_artwork_database(connection, &artwork_id, Some(root_version)).map_err(
+        |error| storage::ClassifiedError::new(error.class(), format!("{error}；未做任何改动")),
+    )?;
     ensure_consistent_artwork(connection, &artwork_id)?;
     let title = artwork_title(directory)?;
     let now = storage::now_ms()?;
@@ -320,26 +312,30 @@ fn write_claim_rows(
     Ok(())
 }
 
-/// 作品库的两个 sidecar 路径，以及它们是否在本次认领前就已存在。
-fn claim_sidecars(database: &Path) -> [(PathBuf, bool); 2] {
-    ["-wal", "-shm"].map(|suffix| {
-        let mut value = database.as_os_str().to_os_string();
-        value.push(suffix);
-        let path = PathBuf::from(value);
-        let existed = path.exists();
-        (path, existed)
-    })
+/// 作品库的 sidecar 路径，以及它们是否在本次认领前就已存在。
+///
+/// 清单直接取 [`storage::database_files`] 去掉主文件：`-journal` 也是 SQLite 可能
+/// 新建的残留，认领被拒绝时同样不能留在用户的目录里。
+fn claim_sidecars(database: &Path) -> Vec<(PathBuf, bool)> {
+    storage::database_files(database)
+        .into_iter()
+        .skip(1)
+        .map(|path| {
+            let existed = path.exists();
+            (path, existed)
+        })
+        .collect()
 }
 
 /// 认领期间的连接与 sidecar 快照，`Drop` 时统一收尾。
 ///
-/// `open_for_claim` 在只读打开失败时会回退到读写打开，SQLite 可能为此新建 `-wal`
-/// 与 `-shm`。身份、版本、一致性等校验都在打开之后，任何一处拒绝都不能把这两个
-/// 本次新建的文件留在用户的目录里；用 guard 而不是在每个返回点重复收尾，避免以后
+/// `open_for_claim` 在只读打开失败时会回退到读写打开，SQLite 可能为此新建 `-wal`、
+/// `-shm` 或 `-journal`。身份、版本、一致性等校验都在打开之后，任何一处拒绝都不能把
+/// 这些本次新建的文件留在用户的目录里；用 guard 而不是在每个返回点重复收尾，避免以后
 /// 新增校验时又漏一条路径。
 struct ClaimSession {
     connection: Option<Connection>,
-    sidecars: [(PathBuf, bool); 2],
+    sidecars: Vec<(PathBuf, bool)>,
 }
 
 impl ClaimSession {
@@ -372,7 +368,7 @@ impl Drop for ClaimSession {
 ///
 /// `PRAGMA wal_checkpoint` 失败（例如另一进程占用）时不删除，避免丢掉已提交的
 /// WAL 内容；下一次正常关闭 SQLite 会自行收敛。
-fn checkpoint_and_drop_for_claim(connection: Connection, sidecars: &[(PathBuf, bool); 2]) {
+fn checkpoint_and_drop_for_claim(connection: Connection, sidecars: &[(PathBuf, bool)]) {
     let checkpointed = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             row.get::<_, i64>(0)
@@ -1026,6 +1022,25 @@ mod tests {
         PathBuf::from(value)
     }
 
+    /// 认领的快照必须覆盖 `database_files()` 的全部 sidecar：漏掉 `-journal` 会让
+    /// 一次被拒绝的认领在用户目录里留下数据库残留。
+    #[test]
+    fn claim_snapshot_covers_every_database_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join(storage::ARTWORK_DATABASE_NAME);
+        let sidecars = claim_sidecars(&database);
+
+        assert_eq!(sidecars.len(), 3, "{sidecars:?}");
+        for suffix in ["-wal", "-shm", "-journal"] {
+            assert!(
+                sidecars
+                    .iter()
+                    .any(|(path, _)| path == &sidecar_path(&database, suffix)),
+                "缺少 {suffix}：{sidecars:?}"
+            );
+        }
+    }
+
     /// 领域拒绝必须带结构化分类：命令层据此给出 `kind` / `code`，不再按中文措辞猜。
     fn assert_class(error: storage::ClassifiedError, kind: CommandErrorKind, code: &str) {
         let message = error.message().to_owned();
@@ -1076,7 +1091,7 @@ mod tests {
         assert!(error.contains("格式标识不匹配"), "{error}");
         assert_class(error, CommandErrorKind::Repository, "repository_invalid");
 
-        for (version, needle) in [(6, "低于当前仓库"), (8, "更新版本")] {
+        for (version, needle) in [(6, "尚未升级"), (8, "更新版本")] {
             let fixture = SplitFixture::new();
             let directory = external_artwork_directory(&fixture.root, &format!("v{version}"));
             let artwork_id = storage::new_id();

@@ -24,18 +24,21 @@ pub(crate) const ARTWORK_DATABASE_NAME: &str = "artwork.sqlite3";
 /// 这里不反向导入 schema，避免存储层依赖领域建表模块。
 pub(crate) const SPLIT_SCHEMA_VERSION: i64 = 7;
 
-/// 作品根下的受管条目（唯一一处定义）。
+/// 作品根下的受管目录（唯一一处定义）。
+///
+/// 受管条目 = 作品库主文件 + 这些目录 + 作品库 sidecar。清理队列的目录条目只
+/// 接受这里的目录：受管文件（`artwork.sqlite3` 与 sidecar）不能当成目录登记。
+pub(crate) const ARTWORK_MANAGED_DIRECTORIES: [&str; 5] =
+    ["snapshots", "deltas", "temp", "artifacts", "boards"];
+
+/// 作品根下的受管条目：作品库主文件 + [`ARTWORK_MANAGED_DIRECTORIES`]。
 ///
 /// 扫描、清理、空间统计与备份共读这份清单；作品根下其它一切不是作品数据，不读、
-/// 不报、不删、不进备份。作品库的 sidecar 见 [`ARTWORK_DATABASE_SIDECARS`]。
-pub(crate) const ARTWORK_MANAGED_ENTRIES: [&str; 6] = [
-    "artwork.sqlite3",
-    "snapshots",
-    "deltas",
-    "temp",
-    "artifacts",
-    "boards",
-];
+/// 不报、不删、不进备份。清单按「主文件 + 目录表」拼出来，不另抄一份：新增受管
+/// 目录只改上面那一处。作品库的 sidecar 见 [`ARTWORK_DATABASE_SIDECARS`]。
+pub(crate) fn managed_artwork_entries() -> impl Iterator<Item = &'static str> {
+    std::iter::once(ARTWORK_DATABASE_NAME).chain(ARTWORK_MANAGED_DIRECTORIES)
+}
 
 /// 作品库主文件的 SQLite sidecar：与主文件同源，同进受管判定、占用统计、清理与
 /// 备份跳过口径。
@@ -57,7 +60,16 @@ pub(crate) const IGNORED_SYSTEM_FILES: [&str; 3] = ["desktop.ini", "thumbs.db", 
 
 /// 名字是否属于作品根下的受管条目（含作品库 sidecar）。
 pub(crate) fn is_managed_artwork_entry(name: &str) -> bool {
-    ARTWORK_MANAGED_ENTRIES.contains(&name) || ARTWORK_DATABASE_SIDECARS.contains(&name)
+    name == ARTWORK_DATABASE_NAME
+        || ARTWORK_MANAGED_DIRECTORIES.contains(&name)
+        || ARTWORK_DATABASE_SIDECARS.contains(&name)
+}
+
+/// 名字是否是作品根下的受管目录，不含作品库主文件与 sidecar。
+///
+/// 目录型清理条目用它登记：受管文件走文件条目，执行端才能按文件删除。
+pub(crate) fn is_managed_artwork_directory(name: &str) -> bool {
+    ARTWORK_MANAGED_DIRECTORIES.contains(&name)
 }
 
 /// 名字是否是判空时忽略的系统文件（大小写不敏感）。
@@ -158,8 +170,9 @@ pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>,
         return Err(format!("作品库不是普通文件：{}", display_path(&database)));
     }
     let mut files = Vec::new();
-    for name in ARTWORK_MANAGED_ENTRIES {
-        if name == ARTWORK_DATABASE_NAME || name == "temp" {
+    // 只走目录型条目，跳过写入过程的暂存目录 `temp/`。
+    for name in ARTWORK_MANAGED_DIRECTORIES {
+        if name == "temp" {
             continue;
         }
         let path = artwork_root.join(name);
@@ -544,6 +557,76 @@ pub(crate) fn artwork_root_present(root: &Path, artwork_id: &str) -> bool {
     }
 }
 
+/// 根库里登记的一行外置作品：身份、标题、作品根与回收站/迁移失败标记。
+///
+/// 备份候选、空间占用统计与管理页列表读的是同一份行集。各自的过滤、排序与报告
+/// 字段仍留在调用方，这里只提供共用查询，避免三处各写一条同形 SQL 后漂移。
+pub(crate) struct ExternalArtworkRecord {
+    pub(crate) artwork_id: String,
+    pub(crate) title: String,
+    pub(crate) storage_root: String,
+    pub(crate) trashed: bool,
+    pub(crate) migration_failed_reason: Option<String>,
+}
+
+/// 读取根库里全部外置作品行（含回收站），按标题与 ID 排序。
+pub(crate) fn external_artwork_records(
+    connection: &Connection,
+) -> Result<Vec<ExternalArtworkRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT n.id, n.title, a.storage_root, n.trashed_ms, a.migration_failed_reason
+               FROM library_nodes n
+               JOIN artworks a ON a.id = n.id
+              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
+              ORDER BY n.title, n.id",
+        )
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(ExternalArtworkRecord {
+                artwork_id: row.get(0)?,
+                title: row.get(1)?,
+                storage_root: row.get(2)?,
+                trashed: row.get::<_, Option<i64>>(3)?.is_some(),
+                migration_failed_reason: row.get(4)?,
+            })
+        })
+        .map_err(database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(database_error)?;
+    Ok(rows)
+}
+
+/// 外置作品根的运行期探针：不可用的原因与受管占用。
+///
+/// 不可用原因直接面向界面：文件夹不在、作品库不在与读不到分开说，用户才能分清
+/// “盘没插”和“库丢了”。只有探针通过的根才统计占用，避免对不可达的盘做遍历。
+pub(crate) struct ExternalArtworkProbe {
+    pub(crate) unavailable_reason: Option<String>,
+    pub(crate) usage: Option<ManagedUsage>,
+}
+
+pub(crate) fn probe_external_artwork_root(artwork_root: &Path) -> ExternalArtworkProbe {
+    let unavailable_reason = match probe_artwork_root(artwork_root) {
+        Ok(()) => None,
+        Err(error) if artwork_root_unreachable(&error) => Some(if artwork_root.is_dir() {
+            format!("作品库不在（缺少 {}）", ARTWORK_DATABASE_NAME)
+        } else {
+            "作品文件夹不在（盘可能未连接）".to_owned()
+        }),
+        Err(error) => Some(format!("无法读取作品文件夹：{error}")),
+    };
+    let usage = unavailable_reason
+        .is_none()
+        .then(|| managed_usage(artwork_root))
+        .flatten();
+    ExternalArtworkProbe {
+        unavailable_reason,
+        usage,
+    }
+}
+
 /// 仓库相对路径 `artworks/<id>/...` 中的作品 ID；`artworks/<id>` 本身也算该作品的
 /// 目录。不是作品目录时返回 `None`，据此把清理队列、垃圾扫描与磁盘统计的条目归到
 /// 所属作品。
@@ -867,12 +950,11 @@ impl ArtworkHandle {
     /// 身份不一致（同一个文件夹里是另一个作品）通常意味着盘或文件夹插错；版本不一致
     /// 意味着旧程序读新库或新程序读未升级的库。两者都不猜测、不回落到“空作品”。
     pub(crate) fn open(&self) -> Result<Connection, ClassifiedError> {
-        let connection = open_database(&self.database_path())?;
-        verify_artwork_meta(&connection, &self.artwork_id)?;
-        if let Some(expected) = self.expected_schema_version {
-            verify_artwork_version(&connection, expected)?;
-        }
-        Ok(connection)
+        open_artwork_database(
+            &self.database_path(),
+            &self.artwork_id,
+            self.expected_schema_version,
+        )
     }
 
     /// 在一次作品库事务里执行闭包：正常返回则提交，出错则回滚。
@@ -914,7 +996,38 @@ pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, String> {
     identity.ok_or_else(|| "作品数据库缺少 artwork_meta 身份记录，无法核对作品身份".into())
 }
 
-pub(crate) fn verify_artwork_meta(
+/// 例外侧访问作品库的唯一入口：打开数据库，再核对身份与可选版本。
+///
+/// 作品文件不在 `storage_root` 指向的位置、而是别人给的一份作品库副本时（备份校验、
+/// 重新定位、升级暂存、导入认领）都从这里进入。新增一项开库校验只改
+/// [`verify_artwork_database`]，不要求每个调用点各记一次。
+pub(crate) fn open_artwork_database(
+    database: &Path,
+    expected_artwork_id: &str,
+    expected_version: Option<i64>,
+) -> Result<Connection, ClassifiedError> {
+    let connection = open_database(database)?;
+    verify_artwork_database(&connection, expected_artwork_id, expected_version)?;
+    Ok(connection)
+}
+
+/// 已打开连接上的作品库核对：身份必须对得上，给了期望版本时再核对版本。
+///
+/// 先身份后版本：身份不符说明这个库根本属于别人的作品，版本再对也没有意义。
+pub(crate) fn verify_artwork_database(
+    connection: &Connection,
+    expected_artwork_id: &str,
+    expected_version: Option<i64>,
+) -> Result<(), ClassifiedError> {
+    verify_artwork_meta(connection, expected_artwork_id)?;
+    if let Some(expected) = expected_version {
+        verify_artwork_version(connection, expected)?;
+    }
+    Ok(())
+}
+
+/// 核对作品库身份：库内 `artwork_id` 必须等于调用方认定为该作品的那个 ID。
+fn verify_artwork_meta(
     connection: &Connection,
     expected_artwork_id: &str,
 ) -> Result<(), ClassifiedError> {
@@ -944,10 +1057,7 @@ pub(crate) fn verify_artwork_meta(
 /// 高于根库说明它由更新版本创建，低于根库说明它尚未升级；两种情况下按旧列读取
 /// 都会写坏数据，因此直接拒绝并给出可行动的方向。两个方向都属于仓库失效
 /// （`repository_invalid`），不能落到默认的内部错误。
-pub(crate) fn verify_artwork_version(
-    connection: &Connection,
-    expected: i64,
-) -> Result<(), ClassifiedError> {
+fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), ClassifiedError> {
     let version: Option<i64> = connection
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM artwork_meta WHERE key = 'schema_version'",

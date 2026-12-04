@@ -340,7 +340,9 @@ fn validate_artwork_database(
     artwork_id: &str,
 ) -> Result<(), String> {
     validate_database(connection, &format!("作品 {artwork_id} 的作品库"))?;
-    storage::verify_artwork_meta(connection, artwork_id)?;
+    // 目标版本由建库语句固定，这里只核对身份；版本在根库与作品库的迁移结果里
+    // 各自读回比对。
+    storage::verify_artwork_database(connection, artwork_id, None)?;
 
     attach_artwork_source(connection, source_database)?;
     let counts = (|| -> Result<(), String> {

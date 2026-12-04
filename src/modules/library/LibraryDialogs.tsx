@@ -258,12 +258,12 @@ function artifactsChecklist(
       {artworks.map((artwork) => (
         <label
           key={artwork.artworkId}
-          className={`trash-cleanup-row${artwork.reachable ? "" : " is-offline"}`}
+          className={`trash-cleanup-row${artwork.hasManagedData ? "" : " is-offline"}`}
         >
           <input
             type="checkbox"
             checked={selection.has(artwork.artworkId)}
-            disabled={busy || !artwork.reachable}
+            disabled={busy || !artwork.hasManagedData}
             onChange={() => onToggle(artwork.artworkId)}
           />
           <span className="trash-cleanup-copy">
@@ -271,7 +271,7 @@ function artifactsChecklist(
             <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
           </span>
           <span className="trash-cleanup-size">
-            {artwork.reachable ? formatBytes(artwork.managedBytes ?? 0) : "盘未连接"}
+            {artwork.hasManagedData ? formatBytes(artwork.managedBytes ?? 0) : "无受管数据"}
           </span>
         </label>
       ))}

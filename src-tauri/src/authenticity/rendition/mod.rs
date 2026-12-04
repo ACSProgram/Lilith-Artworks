@@ -67,7 +67,7 @@ pub(crate) fn rendition_identity(
 /// `reuse_token` 只有与本次令牌完全一致时才允许命中：发布命令据此确认预览与本次
 /// 参数属于同一次渲染。缓存命中时不保留已解码的源图。
 pub(crate) fn prepare_rendition(
-    root: &Path,
+    repository_root: &Path,
     state: &AuthenticityState,
     operation: &AuthenticityOperation,
     input: &Path,
@@ -79,7 +79,7 @@ pub(crate) fn prepare_rendition(
 ) -> AuthenticityResult<CachedRendition> {
     if reuse_token == Some(identity.cache_token.as_str()) {
         if let Some(cached) = load_cached_rendition(
-            root,
+            repository_root,
             operation,
             &identity.cache_token,
             &target.source_sha256,
@@ -93,7 +93,7 @@ pub(crate) fn prepare_rendition(
         None => image_resource::open(input)?,
     };
     render_cached_rendition(
-        root,
+        repository_root,
         state,
         operation,
         source,

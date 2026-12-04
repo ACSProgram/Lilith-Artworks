@@ -38,6 +38,27 @@ const BRANCH_COLUMNS: &str = "branch_id, artwork_id, title, source_path, source_
 const CERTIFICATION_COLUMNS: &str = "record_id, artwork_id, branch_id, watermark_id,
     title, creator, output_path, output_bytes, validation_state, created_ms";
 
+/// 读取投影时回填作品行的固定列：标题与「作品在回收站」标记。
+///
+/// 回收站状态只有根库的 `library_nodes` 有，投影表自己不带；树、调度、识别与
+/// 清理回查都按同一别名 `node` 引用这两列，口径不再各写一遍。
+pub(crate) const ARTWORK_NODE_TITLE: &str = "COALESCE(node.title, '')";
+pub(crate) const ARTWORK_NODE_TRASHED: &str = "node.trashed_ms IS NOT NULL";
+
+/// 读取投影时补作品行的 JOIN；`artwork_id_column` 是投影表里的作品 ID 列。
+///
+/// 别名固定为 `node`，与 [`ARTWORK_NODE_TITLE`] / [`ARTWORK_NODE_TRASHED`] 配套。
+pub(crate) fn artwork_node_join(artwork_id_column: &str) -> String {
+    format!("LEFT JOIN library_nodes node ON node.id = {artwork_id_column}")
+}
+
+/// 「作品行不在回收站」谓词；`alias` 是 `library_nodes` 在这条查询里的别名。
+///
+/// 调度候选、树读取与节点校验共读这一份判据：回收站里的作品不参与自动备份与校验。
+pub(crate) fn artwork_not_trashed(alias: &str) -> String {
+    format!("{alias}.trashed_ms IS NULL")
+}
+
 struct PendingProjection {
     seq: i64,
     change_kind: String,

@@ -178,7 +178,8 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   回报，不冒充离线。
 - **有界长任务池与并发档位**：`settings.concurrencyLevel`（`low` / `medium` / `high`，
   默认 `medium`）决定长任务并发上限 1 / 2 / 4；每个作品同一时刻最多一个活动长任务。
-  长任务按任务种类登记（`app/scheduling.rs` 的 `TaskKind`），前台命令优先取配额，同优先级
+  长任务按任务种类登记（`app/scheduling.rs` 的 `TaskKind`），整仓维护种类由
+  `TaskKind::is_repository_maintenance` 单一定义；前台命令优先取配额，同优先级
   按 FIFO；交互任务不占长任务配额。`TaskBudget` 同时给出 outbox 重放批量（100 / 200 /
   500 行）、空闲校验每批节点数与时间预算（4 / 8 / 16 个，15 / 30 / 60 秒）与整仓备份
   复制缓冲（128 KiB / 256 KiB / 1 MiB）。档位只调资源用量，不改数据格式或校验口径。
@@ -196,6 +197,10 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   升级执行器之外没有任何路径写这条记录。开始界面通过 `run_startup_upgrade` 使用它；
   headless 的 `upgrade-repository` 走同一执行器。开始界面探测到过期租约时要求用户显式清除
   （`clear_stale_startup_maintenance`）或接管后重试。
+- **租约补检落在切换入口**：`run_repository_switch` 带一个模式参数。换仓库时维护租约由目标仓库的
+  owner lock 检查；`LiveRepository`（设置保存等普通读写）在不换仓库时由入口本身按当前仓库补检
+  一次，普通保存因此不会在升级进行中碰仓库。升级、自检与清除过期租约传 `MaintenanceAllowed`，
+  它们正是要在维护租约下运行，调用点不再各写一遍 `ensure_no_maintenance`。
 - `CommandContext` 携带 `OperationId`、`OperationDomain`、当前运行分类、`CancelToken` 与仓库 key；
   use-case 只能通过它取得已加锁的 `RepositorySession`，不再自行读取设置或拼锁。仓库 key 一般
   取自设置里的仓库；目标不是当前设置仓库的命令（升级到探测到的候选仓库）经
@@ -374,7 +379,9 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   后立即按序号把待处理行幂等 upsert / delete 到 `branch_index` / `certification_index`，
   成功后再删除待处理行；失败只留下 outbox，由打开作品、启动全量重放（升级自检与
   `open_existing` 的 v7 分支都调用 `replay_all`）或后台修复继续收敛。树、搜索、调度候选与
-  备份清单读投影或逐作品库汇总，不把领域详情复制进根库。
+  备份清单读投影或逐作品库汇总，不把领域详情复制进根库。读投影时补作品标题与回收站标记的
+  JOIN、以及「作品行不在回收站」的谓词由同一处提供（`projection::artwork_node_join` /
+  `artwork_not_trashed`），树、调度、识别与清理回查不再各写一份。
 
 ```text
 <repository>/

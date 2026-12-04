@@ -126,6 +126,7 @@
 .record-row strong { font-size: 11px; }
 .record-row small, .record-row code { margin-top: 3px; color: var(--muted); font-size: 9px; }
 .record-row i { padding: 3px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font-size: 8px; font-style: normal; white-space: nowrap; }
+.record-row .record-trashed { margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); border-radius: 3px; color: var(--warning); font-style: normal; }
 .records-empty { padding: 18px; color: var(--muted); font-size: 10px; text-align: center; }
 .identify-layout { display: grid; grid-template-columns: minmax(380px, 1fr) minmax(320px, .85fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; overflow: auto; }
 .identify-preview { grid-template-rows: auto minmax(360px, 1fr) auto auto auto; gap: 10px; }

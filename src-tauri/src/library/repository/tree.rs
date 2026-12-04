@@ -54,8 +54,9 @@ pub(crate) fn search(root: &Path, query: &str) -> Result<Vec<LibrarySearchResult
         .prepare(&format!(
             "SELECT n.id, n.parent_id, n.kind, n.title, {source_path_sql}
              FROM library_nodes n
-             WHERE n.trashed_ms IS NULL
-             ORDER BY n.parent_id, n.position, n.id"
+             WHERE {}
+             ORDER BY n.parent_id, n.position, n.id",
+            crate::projection::artwork_not_trashed("n")
         ))
         .map_err(database_error)?;
     let rows = statement
@@ -442,12 +443,13 @@ fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, Str
         .collect::<HashMap<_, _>>();
 
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT n.id, n.parent_id, n.kind, n.title, n.position, n.updated_ms
              FROM library_nodes n
-             WHERE n.trashed_ms IS NULL
+             WHERE {}
              ORDER BY n.parent_id, n.position, n.id",
-        )
+            crate::projection::artwork_not_trashed("n")
+        ))
         .map_err(database_error)?;
     let mut rows = statement
         .query_map([], |row| {
@@ -541,12 +543,13 @@ fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
     }
 
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT n.id, n.parent_id, n.kind, n.title, n.position, n.updated_ms
              FROM library_nodes n
-             WHERE n.trashed_ms IS NULL
+             WHERE {}
              ORDER BY n.parent_id, n.position, n.id",
-        )
+            crate::projection::artwork_not_trashed("n")
+        ))
         .map_err(database_error)?;
     let mut rows = statement
         .query_map([], |row| {

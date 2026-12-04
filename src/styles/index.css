@@ -521,7 +521,7 @@ button { color: inherit; }
 .settings-backup-external li.is-offline { background: color-mix(in srgb, var(--danger) 8%, transparent); }
 .settings-backup-external label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; }
 .settings-backup-external li.is-offline label { cursor: not-allowed; }
-.settings-backup-external-size { flex: none; color: var(--muted); font-size: 10px; }
+.settings-backup-external-size { flex: none; max-width: 42%; overflow-wrap: anywhere; text-align: right; color: var(--muted); font-size: 10px; }
 
 .storage-overview { padding-bottom: 8px; }
 .storage-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }

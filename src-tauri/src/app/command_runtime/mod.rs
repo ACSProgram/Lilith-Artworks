@@ -13,7 +13,7 @@ mod types;
 // feature 或测试构建中被引用，非该构建下保留再导出是有意为之。
 #[allow(unused_imports)]
 pub(crate) use self::{
-    coordinator::{CommandContext, OperationCoordinator, RepositorySession},
+    coordinator::{CommandContext, OperationCoordinator, RepositorySession, RepositorySwitchMode},
     error::{CommandError, CommandErrorKind, CommandErrorSummary},
     events::{
         AppEvent, AppEventKind, EventSink, NoopEventSink, OperationObserver, OperationOutcome,

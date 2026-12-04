@@ -49,6 +49,11 @@ export interface CertificationRecordSummary {
   id: string;
   artworkId: string;
   artworkTitle: string;
+  /**
+   * 所属作品在回收站。只有搜索命中带这个字段：它来自根库 `library_nodes`，从作品库
+   * 读出的完整记录（`CertificationRecord`）不带，因此是可选字段。
+   */
+  artworkTrashed?: boolean;
   branchId: string;
   branchTitle: string;
   watermarkId: string | null;

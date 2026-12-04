@@ -154,16 +154,17 @@ pub(crate) fn list_pending_verify_nodes(
     }
     let connection = storage::open_repository(root)?;
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT node.artwork_id, node.id
              FROM history_nodes node
              JOIN library_nodes artwork ON artwork.id = node.artwork_id
-             WHERE artwork.trashed_ms IS NULL
+             WHERE {}
                AND node.verified_ms IS NULL
                AND node.verify_error IS NULL
              ORDER BY node.created_ms, node.id
              LIMIT ?1",
-        )
+            crate::projection::artwork_not_trashed("artwork")
+        ))
         .map_err(storage::database_error)?;
     let targets = statement
         .query_map([limit], |row| {
@@ -218,16 +219,17 @@ pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String
     }
     let connection = storage::open_repository(root)?;
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT node.artwork_id, MIN(node.created_ms) AS oldest
              FROM history_nodes node
              JOIN library_nodes artwork ON artwork.id = node.artwork_id
-             WHERE artwork.trashed_ms IS NULL
+             WHERE {}
                AND node.verified_ms IS NULL
                AND node.verify_error IS NULL
              GROUP BY node.artwork_id
              ORDER BY oldest, node.artwork_id",
-        )
+            crate::projection::artwork_not_trashed("artwork")
+        ))
         .map_err(storage::database_error)?;
     let mut works = statement
         .query_map([], |row| {
@@ -276,17 +278,18 @@ pub(crate) fn list_pending_verify_nodes_for_artwork(
     }
     let connection = storage::open_repository(root)?;
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT node.artwork_id, node.id
              FROM history_nodes node
              JOIN library_nodes artwork ON artwork.id = node.artwork_id
-             WHERE artwork.trashed_ms IS NULL
+             WHERE {}
                AND node.artwork_id = ?1
                AND node.verified_ms IS NULL
                AND node.verify_error IS NULL
              ORDER BY node.created_ms, node.id
              LIMIT ?2",
-        )
+            crate::projection::artwork_not_trashed("artwork")
+        ))
         .map_err(storage::database_error)?;
     let targets = statement
         .query_map(params![artwork_id, batch], |row| {
@@ -328,12 +331,15 @@ pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
     }
     storage::open_repository(root)?
         .query_row(
-            "SELECT COUNT(*)
+            &format!(
+                "SELECT COUNT(*)
              FROM history_nodes node
              JOIN library_nodes artwork ON artwork.id = node.artwork_id
-             WHERE artwork.trashed_ms IS NULL
+             WHERE {}
                AND node.verified_ms IS NULL
                AND node.verify_error IS NULL",
+                crate::projection::artwork_not_trashed("artwork")
+            ),
             [],
             |row| row.get(0),
         )

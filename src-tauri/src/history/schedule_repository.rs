@@ -232,12 +232,15 @@ pub(crate) fn next_backup_disable_notice_target(
     if storage::is_split_repository(root)? {
         return storage::open_repository(root)?
             .query_row(
-                "SELECT b.artwork_id, b.branch_id
+                &format!(
+                    "SELECT b.artwork_id, b.branch_id
                  FROM branch_index b
                  JOIN library_nodes n ON n.id = b.artwork_id
-                 WHERE b.backup_disable_notice_pending <> 0 AND n.trashed_ms IS NULL
+                 WHERE b.backup_disable_notice_pending <> 0 AND {}
                  ORDER BY b.updated_ms DESC, b.branch_id
                  LIMIT 1",
+                    crate::projection::artwork_not_trashed("n")
+                ),
                 [],
                 |row| {
                     Ok(BackupDisableNoticeTarget {
@@ -251,12 +254,15 @@ pub(crate) fn next_backup_disable_notice_target(
     }
     storage::open_repository(root)?
         .query_row(
-            "SELECT b.artwork_id, b.id
+            &format!(
+                "SELECT b.artwork_id, b.id
              FROM branches b
              JOIN library_nodes n ON n.id = b.artwork_id
-             WHERE b.backup_disable_notice_pending <> 0 AND n.trashed_ms IS NULL
+             WHERE b.backup_disable_notice_pending <> 0 AND {}
              ORDER BY b.updated_ms DESC, b.id
              LIMIT 1",
+                crate::projection::artwork_not_trashed("n")
+            ),
             [],
             |row| {
                 Ok(BackupDisableNoticeTarget {
@@ -274,34 +280,47 @@ pub(crate) fn next_backup_disable_notice_target(
 const SCHEDULED_COLUMNS: &str = "b.id, b.source_path, b.last_check_ms, b.backup_interval_minutes,
         b.backup_quick_enabled, b.backup_retry_at_ms, b.artwork_id,
         b.last_check_elapsed_ms, b.quick_hit_count, b.last_source_size";
-const SCHEDULED_SCOPE: &str = "FROM branches b JOIN library_nodes n ON n.id = b.artwork_id
-     WHERE b.backup_enabled <> 0 AND n.trashed_ms IS NULL
+/// v6 单库的分支表；回收站判据与树、识别共读 [`crate::projection::artwork_not_trashed`]。
+fn scheduled_scope() -> String {
+    format!(
+        "FROM branches b JOIN library_nodes n ON n.id = b.artwork_id
+     WHERE b.backup_enabled <> 0 AND {}
        AND TRIM(b.source_path) <> ''
-       AND NOT EXISTS(SELECT 1 FROM final_artifacts f WHERE f.branch_id = b.id)";
+       AND NOT EXISTS(SELECT 1 FROM final_artifacts f WHERE f.branch_id = b.id)",
+        crate::projection::artwork_not_trashed("n")
+    )
+}
 
 /// v7 调度候选只读根库投影；`branch_index` 已包含调度需要的字段，不打开作品库。
 const SPLIT_SCHEDULED_COLUMNS: &str = "b.branch_id, b.source_path, b.last_check_ms,
         b.backup_interval_minutes, b.backup_quick_enabled, b.backup_retry_at_ms,
         b.artwork_id, b.last_check_elapsed_ms, b.quick_hit_count, b.last_source_size";
-const SPLIT_SCHEDULED_SCOPE: &str = "FROM branch_index b
+fn split_scheduled_scope() -> String {
+    format!(
+        "FROM branch_index b
      JOIN library_nodes n ON n.id = b.artwork_id
-     WHERE b.backup_enabled <> 0 AND n.trashed_ms IS NULL
+     WHERE b.backup_enabled <> 0 AND {}
        AND TRIM(b.source_path) <> ''
-       AND b.final_artifact_locked = 0";
+       AND b.final_artifact_locked = 0",
+        crate::projection::artwork_not_trashed("n")
+    )
+}
 
 fn scheduled_sql(by_id: bool) -> String {
+    let scope = scheduled_scope();
     if by_id {
-        format!("SELECT {SCHEDULED_COLUMNS} {SCHEDULED_SCOPE} AND b.id = ?1")
+        format!("SELECT {SCHEDULED_COLUMNS} {scope} AND b.id = ?1")
     } else {
-        format!("SELECT {SCHEDULED_COLUMNS} {SCHEDULED_SCOPE} ORDER BY b.id")
+        format!("SELECT {SCHEDULED_COLUMNS} {scope} ORDER BY b.id")
     }
 }
 
 fn split_scheduled_sql(by_id: bool) -> String {
+    let scope = split_scheduled_scope();
     if by_id {
-        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {SPLIT_SCHEDULED_SCOPE} AND b.branch_id = ?1")
+        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {scope} AND b.branch_id = ?1")
     } else {
-        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {SPLIT_SCHEDULED_SCOPE} ORDER BY b.branch_id")
+        format!("SELECT {SPLIT_SCHEDULED_COLUMNS} {scope} ORDER BY b.branch_id")
     }
 }
 
@@ -393,9 +412,15 @@ pub(crate) fn count_scheduled_files(root: &Path) -> Result<usize, String> {
     let split = storage::is_split_repository(root)?;
     let connection = storage::open_repository(root)?;
     let sql = if split {
-        format!("SELECT DISTINCT b.source_path_key, b.source_path {SPLIT_SCHEDULED_SCOPE}")
+        format!(
+            "SELECT DISTINCT b.source_path_key, b.source_path {}",
+            split_scheduled_scope()
+        )
     } else {
-        format!("SELECT DISTINCT b.source_path_key, b.source_path {SCHEDULED_SCOPE}")
+        format!(
+            "SELECT DISTINCT b.source_path_key, b.source_path {}",
+            scheduled_scope()
+        )
     };
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     // 与调度器同一口径：网络位置与设备命名空间的工作文件不参与自动备份，因此

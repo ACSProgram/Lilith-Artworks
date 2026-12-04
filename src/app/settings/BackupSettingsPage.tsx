@@ -148,31 +148,34 @@ export function BackupSettingsPage({
         <div className="settings-backup-external">
           <div className="settings-backup-external-head">
             <strong>包含的外置作品</strong>
-            <small>默认全选；离线的行不可勾选。未勾选的会以“未包含”写进备份清单。</small>
+            <small>默认全选；不可用的行不可勾选，原因显示在行尾。未勾选的会以“未包含”写进备份清单。</small>
           </div>
           <ul>
-            {backupExternalArtworks.map((artwork) => (
-              <li key={artwork.artworkId} className={artwork.reachable ? "" : "is-offline"}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={artwork.reachable && backupExternalSelection.has(artwork.artworkId)}
-                    disabled={!artwork.reachable || settingsBusy}
-                    onChange={(event) => toggleBackupExternalArtwork(artwork.artworkId, event.target.checked)}
-                  />
-                  <span className="settings-external-copy">
-                    <strong>
-                      {artwork.title}
-                      {!artwork.reachable && <small className="settings-external-state is-danger">离线</small>}
-                    </strong>
-                    <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
-                  </span>
-                  <small className="settings-backup-external-size">
-                    {artwork.reachable ? formatBytes(artwork.managedBytes ?? 0) : "不可达"}
-                  </small>
-                </label>
-              </li>
-            ))}
+            {backupExternalArtworks.map((artwork) => {
+              const unavailable = artwork.unavailableReason !== null;
+              return (
+                <li key={artwork.artworkId} className={unavailable ? "is-offline" : ""}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!unavailable && backupExternalSelection.has(artwork.artworkId)}
+                      disabled={unavailable || settingsBusy}
+                      onChange={(event) => toggleBackupExternalArtwork(artwork.artworkId, event.target.checked)}
+                    />
+                    <span className="settings-external-copy">
+                      <strong>
+                        {artwork.title}
+                        {unavailable && <small className="settings-external-state is-danger">不可用</small>}
+                      </strong>
+                      <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
+                    </span>
+                    <small className="settings-backup-external-size">
+                      {unavailable ? artwork.unavailableReason : formatBytes(artwork.managedBytes ?? 0)}
+                    </small>
+                  </label>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

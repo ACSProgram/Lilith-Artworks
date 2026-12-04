@@ -194,6 +194,9 @@ pub(crate) struct CertificationRecordSummary {
     pub(crate) id: String,
     pub(crate) artwork_id: String,
     pub(crate) artwork_title: String,
+    /// 所属作品当前在回收站。搜索结果照旧返回这些记录，只在界面上标注，
+    /// 不把它们从可搜范围里剔除。
+    pub(crate) artwork_trashed: bool,
     pub(crate) branch_id: String,
     pub(crate) branch_title: String,
     pub(crate) watermark_id: Option<String>,

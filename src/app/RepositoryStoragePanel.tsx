@@ -509,10 +509,10 @@ export function RepositoryStoragePanel({
                       <span>记录 {formatBytes(artwork.recordedBytes)}</span>
                       {usage && (
                         <span>
-                          {usage.reachable
+                          {usage.unavailableReason === null
                             ? `受管 ${formatBytes(usage.managedBytes ?? 0)}`
-                            : "不可达"}
-                          {usage.reachable && (usage.otherEntries ?? 0) > 0
+                            : usage.unavailableReason}
+                          {usage.unavailableReason === null && (usage.otherEntries ?? 0) > 0
                             ? ` · 另有 ${usage.otherEntries} 个非作品条目`
                             : ""}
                         </span>

@@ -114,7 +114,7 @@ SQLite:
 - 笔迹几何的 BLOB 布局、长度/点数校验与批量打包口径由 `stroke.rs` 与 `strokeGeometry.ts` 两侧各持一份，任何一侧改动都要同步另一侧与各自测试；单笔点数上限 4096，编码侧超出即拒绝，抽稀与重采样由 `strokeSampling.ts` 在编码前完成；形状（直线/箭头/矩形/椭圆）不带点数据，两端点由包围盒与方向位推出，退化包围盒（水平或垂直线）由前端按线宽膨胀后再存，读侧拒绝零尺寸；
 - DDS 落盘（`persist_dds_file`）会先确保画板目录存在，仓库数据迁移后目录缺失时自动补建；
 - 画板删除 = 软删除（`deleted_at`）；Artwork 进入项目回收站时其画板随之隐藏；Artwork 永久删除时 `pin_boards` 行随外键级联删除，DDS 目录随 `artworks/<artwork-id>` 目录一并进入清理队列；
-- 画板回收站的永久删除/清空经 `pending_file_cleanup` 以 `repository_directory` 条目清理 `boards/<board-id>` 目录，失败保留并在下次启动重试；两者都经共享 `ConfirmDialog` 确认，其中「清空回收站」的最终动作由滑动确认控件承担，单块画板的永久删除沿用点击确认；
+- 画板回收站的永久删除/清空经 `pending_file_cleanup` 以 `repository_directory` 条目清理 `boards/<board-id>` 目录：作品库队列的唯一目录来源，入队统一走 `cleanup::enqueue_artwork_directory`（核对路径属于该作品且首段受管目录），执行端按作品物理根复核受管边界后整目录删除；失败保留并在下次启动重试。两者都经共享 `ConfirmDialog` 确认，其中「清空回收站」的最终动作由滑动确认控件承担，单块画板的永久删除沿用点击确认；
 - 画板结算清除仍为删除状态的条目时，位图条目的 DDS 同样经 `pending_file_cleanup` 以 `repository_file` 条目（原因 `pin_board_finalize`）清理：事务内入队、提交成功后由命令层单遍重放删除。提交失败则入队随事务回滚，记录与 DDS 保持一致；删除失败条目留在队列可重试（`pin_board_finalize` 条目未落库 SHA-256，重放只做引用检查后删除），不阻断结算、不循环重试。文字与笔迹条目没有实体文件，结算只删除条目记录。重放的引用检查走中立契约：本模块的 `PinBoardReferenceInventory` 负责把 `pin_board_bitmaps` 记录映射成 `artworks/<artwork-id>/boards/<board-id>/<item-id>.dds`，cleanup 不再认识画板路径布局——记录删除前 DDS 视为被引用而保留，删除后才可清理；`file_path` 不是规范文件名的坏记录不参与引用，由完整性扫描报告；
 - 无记录的孤儿 DDS（异常退出、手工复制或历史迁移遗留）由 `cleanup::scan_unreferenced` 扫描 `artworks/*/boards/*/` 发现，经设置页「空间」页的「文件清理」区确认后入队清理（该区同时列出待清理队列并支持单条/全部重试）；`pin_board::scrub::scrub_board_dds` 的完整性检查另按记录逐条校验 DDS 内容语义（缺失/损坏）并统计孤儿，只报告不修复；迁移失败或作品库身份记录不可用的作品整块跳过，其 DDS 不计为孤儿。设置页「空间」页的队列与扫描入口见 `docs/modules/history-and-backup.md`。
 

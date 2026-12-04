@@ -316,14 +316,14 @@ fn enqueue_artwork_cleanup(
             if !clean_data.contains(artwork_id) {
                 return Ok(Vec::new());
             }
-            // 与勾选列表同一口径（`list_trash_external_artworks` 的 `reachable`）：
-            // 只读受管条目，不打开作品库。前端把离线行禁用了，但后端不能原样采信——
-            // 直接调命令把离线作品塞进勾选集合时，先删元数据、再让文件侧失败，界面
-            // 会报“删除成功”而数据仍在另一块盘上。拒绝发生在任何副作用之前。
+            // 与勾选列表同一口径（`list_trash_external_artworks` 的 `has_managed_data`）：
+            // 只读受管条目，不打开作品库。前端把没有受管数据的行禁用了，但后端不能原样
+            // 采信——直接调命令把离线作品塞进勾选集合时，先删元数据、再让文件侧失败，
+            // 界面会报“删除成功”而数据仍在另一块盘上。拒绝发生在任何副作用之前。
             if storage::managed_usage(Path::new(&storage_root)).is_none() {
                 return Err(format!(
-                    "作品「{title}」的文件夹当前不可达（盘可能未连接），\
-                     无法清理它的受管数据；请连接后重试，本次没有删除任何作品"
+                    "作品「{title}」的文件夹当前没有可清理的受管数据（盘可能未连接，\
+                     或受管条目已被清空），无法清理；请连接后重试，本次没有删除任何作品"
                 ));
             }
             Ok(vec![cleanup::enqueue_external_directory(
@@ -922,7 +922,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("不可达"), "{error}");
+        assert!(error.contains("没有可清理的受管数据"), "{error}");
         assert!(error.contains("本次没有删除任何作品"), "{error}");
         let still_trashed: bool = fixture
             .root_connection()

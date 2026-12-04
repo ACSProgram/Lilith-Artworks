@@ -308,21 +308,25 @@ struct ExternalWork {
     artwork_id: String,
     title: String,
     storage_root: String,
-    reachable: bool,
+    /// 不能纳入备份的原因；`None` 表示作品根与作品库都在。
+    unavailable_reason: Option<String>,
     usage: Option<storage::ManagedUsage>,
 }
 
-/// 解析备份选择：默认全部可达；勾选的必须全部可达，否则不开始。
+/// 解析备份选择：默认全部可用；勾选的必须全部可用，否则不开始。
 fn resolve_external_selection(
     root: &Path,
     options: &RepositoryBackupOptions,
 ) -> Result<(Vec<ExternalWork>, Vec<ExternalWork>), String> {
     let works = load_external_works(root)?;
-    let all_reachable = works.iter().filter(|work| work.reachable).count();
+    let available = works
+        .iter()
+        .filter(|work| work.unavailable_reason.is_none())
+        .count();
     let selected_ids = match &options.external_artwork_ids {
         None => works
             .iter()
-            .filter(|work| work.reachable)
+            .filter(|work| work.unavailable_reason.is_none())
             .map(|work| work.artwork_id.clone())
             .collect::<Vec<_>>(),
         Some(ids) => ids.clone(),
@@ -335,9 +339,9 @@ fn resolve_external_selection(
         let Some(work) = works.iter().find(|work| &work.artwork_id == id) else {
             return Err(format!("备份选择里包含未知的外置作品：{id}"));
         };
-        if !work.reachable {
+        if let Some(reason) = work.unavailable_reason.as_deref() {
             return Err(format!(
-                "外置作品「{}」当前不可达（作品文件夹或作品库不在），无法包含在本次备份中；\
+                "外置作品「{}」当前不可用（{reason}），无法包含在本次备份中；\
                  请连接磁盘、重新定位后重试，或取消勾选",
                 work.title
             ));
@@ -354,7 +358,7 @@ fn resolve_external_selection(
         .cloned()
         .collect::<Vec<_>>();
     log::info!(
-        "repository backup external selection: reachable={all_reachable}, included={}, excluded={}",
+        "repository backup external selection: available={available}, included={}, excluded={}",
         included.len(),
         excluded.len()
     );
@@ -366,43 +370,21 @@ fn load_external_works(root: &Path) -> Result<Vec<ExternalWork>, String> {
         return Ok(Vec::new());
     }
     let connection = storage::open_repository(root)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT a.id, n.title, a.storage_root
-               FROM artworks a
-               JOIN library_nodes n ON n.id = a.id
-              WHERE n.kind = 'artwork' AND a.storage_root IS NOT NULL
-              ORDER BY n.title, a.id",
-        )
-        .map_err(storage::database_error)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(storage::database_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(storage::database_error)?;
-    drop(statement);
-    Ok(rows
+    let records = storage::external_artwork_records(&connection)?;
+    drop(connection);
+    Ok(records
         .into_iter()
-        .map(|(artwork_id, title, storage_root)| {
-            // 可达 = 作品根与作品库都在；只有文件夹不算——少了作品库，备份
-            // 复制受管条目时会直接失败，不能让它默认被勾选。
-            let artwork_root = Path::new(&storage_root);
-            let reachable = storage::artwork_root_has_database(artwork_root);
-            let usage = reachable
-                .then(|| storage::managed_usage(artwork_root))
-                .flatten();
+        .map(|record| {
+            // 可用 = 作品根与作品库都在；只有文件夹不算——少了作品库，备份复制受管
+            // 条目时会直接失败，不能让它默认被勾选。原因由探针给出，与空间页、管理页
+            // 共用同一份口径。
+            let probe = storage::probe_external_artwork_root(Path::new(&record.storage_root));
             ExternalWork {
-                artwork_id,
-                title,
-                storage_root,
-                reachable,
-                usage,
+                artwork_id: record.artwork_id,
+                title: record.title,
+                storage_root: record.storage_root,
+                unavailable_reason: probe.unavailable_reason,
+                usage: probe.usage,
             }
         })
         .collect())
@@ -599,7 +581,7 @@ pub(crate) fn create_repository_backup(
                 artwork_id: work.artwork_id.clone(),
                 recorded_path: work.storage_root.clone(),
                 included: false,
-                reachable: work.reachable,
+                reachable: work.unavailable_reason.is_none(),
                 bytes: 0,
                 file_count: 0,
                 other_entries: work.usage.map_or(0, |usage| usage.other_entries),
@@ -860,10 +842,17 @@ fn verify_external_artwork_copy(
     if check != "ok" {
         return Err(format!("作品 {artwork_id} 的备份作品库校验失败：{check}"));
     }
-    storage::verify_artwork_meta(&connection, artwork_id)
-        .map_err(|error| format!("作品 {artwork_id} 的备份作品库身份不符，已停止备份：{error}"))?;
-    storage::verify_artwork_version(&connection, expected_version)
-        .map_err(|error| format!("作品 {artwork_id} 的备份作品库版本不符，已停止备份：{error}"))
+    storage::verify_artwork_database(&connection, artwork_id, Some(expected_version)).map_err(
+        |error| match error.class() {
+            storage::ErrorClass::Conflict => {
+                format!("作品 {artwork_id} 的备份作品库身份不符，已停止备份：{error}")
+            }
+            storage::ErrorClass::RepositoryInvalid => {
+                format!("作品 {artwork_id} 的备份作品库版本不符，已停止备份：{error}")
+            }
+            _ => format!("作品 {artwork_id} 的备份作品库无法核对，已停止备份：{error}"),
+        },
+    )
 }
 
 fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, String> {
@@ -1051,6 +1040,71 @@ fn is_database_sidecar(relative: &Path) -> bool {
     })
 }
 
+/// 白名单兜底：副本里出现清单之外的条目就报错。
+///
+/// 复制只按白名单写文件，多出来的目录或文件说明复制写错了位置。这一遍独立于清单
+/// 本身，清单自己写错时也能被它挡住。
+fn collect_artwork_copy_strays(copy_root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut strays = Vec::new();
+    collect_artwork_copy_stray_entries(copy_root, copy_root, &mut strays)?;
+    Ok(strays)
+}
+
+fn collect_artwork_copy_stray_entries(
+    copy_root: &Path,
+    directory: &Path,
+    strays: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("无法读取外置作品副本目录：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("无法读取外置作品副本目录项：{error}"))?;
+    for entry in entries {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            strays.push(path);
+            continue;
+        };
+        // 副本里不该有符号链接（含 junction）或其它非普通条目：它们逃过受管清单，
+        // 恢复时会被当成作品数据之外的意外输入。
+        if !is_allowed_artwork_copy_entry(copy_root, &path)
+            || metadata.is_symlink()
+            || !(metadata.is_dir() || metadata.is_file())
+        {
+            strays.push(path);
+            continue;
+        }
+        if metadata.is_dir() {
+            collect_artwork_copy_stray_entries(copy_root, &path, strays)?;
+        }
+    }
+    Ok(())
+}
+
+/// 副本里的一条路径是否落在受管白名单内（目录与文件同口径）。
+fn is_allowed_artwork_copy_entry(copy_root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(copy_root) else {
+        return false;
+    };
+    // 旧副本可能还留着数据库 sidecar：它不是作品数据，但也不该判成“写错目录”。
+    if is_database_sidecar(relative) {
+        return true;
+    }
+    let mut components = relative.components();
+    let Some(first) = components.next() else {
+        return false;
+    };
+    let first = first.as_os_str().to_string_lossy();
+    if !storage::is_managed_artwork_entry(&first) {
+        return false;
+    }
+    // 作品库主文件只能落在副本根；其余受管条目是目录，允许任意深度。
+    if first == storage::ARTWORK_DATABASE_NAME {
+        return components.next().is_none();
+    }
+    true
+}
+
 /// 根库或任一作品库的主文件。它们在复制后被 checkpoint 与副文件清理改写过，
 /// 清单摘要不能复用复制时的结果。
 fn is_database_main_file(relative: &Path) -> bool {
@@ -1122,10 +1176,9 @@ fn remove_database_sidecars(root: &Path) -> Result<(), String> {
         }
     }
     for database in databases {
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut path = database.as_os_str().to_os_string();
-            path.push(suffix);
-            let path = PathBuf::from(path);
+        // 主文件是数据库本身，这里只清 sidecar；清单与 `database_files` 同一来源，
+        // 新增后缀不会漏掉。
+        for path in storage::database_files(&database).into_iter().skip(1) {
             if path.exists() {
                 fs::remove_file(&path)
                     .map_err(|error| format!("无法清理备份数据库临时文件：{error}"))?;
@@ -1280,7 +1333,9 @@ fn verify_backup_bundle(
         if !artwork_copy.is_dir() {
             return Err(format!("备份缺少外置作品 {} 的副本", external.artwork_id));
         }
-        let actual_files = collect_repository_files(&artwork_copy)?;
+        // 作品根走自己的受管白名单（与复制阶段同一份），不套仓库目录那套全量遍历；
+        // 清单之外的条目由下面的白名单兜底单独复核。
+        let actual_files = storage::managed_payload_files(&artwork_copy)?;
         let actual_paths = actual_files
             .iter()
             .map(|path| {
@@ -1296,6 +1351,13 @@ fn verify_backup_bundle(
             return Err(format!(
                 "备份的外置作品 {} 文件集合与校验清单不匹配",
                 external.artwork_id
+            ));
+        }
+        if let Some(stray) = collect_artwork_copy_strays(&artwork_copy)?.first() {
+            return Err(format!(
+                "备份的外置作品 {} 含清单之外的条目：{}",
+                external.artwork_id,
+                display_path(stray)
             ));
         }
         verify_external_artwork_copy(
@@ -1553,7 +1615,8 @@ mod tests {
 
         let options = RepositoryBackupOptions::with_external_artworks(Some(vec![artwork_id]));
         let error = resolve_external_selection(&fixture.root, &options).unwrap_err();
-        assert!(error.contains("不可达"), "{error}");
+        // 不可用的原因要落到具体那一档，用户才知道该插盘还是该重新定位。
+        assert!(error.contains("作品文件夹不在"), "{error}");
         assert!(error.contains("取消勾选"), "要给出可行动的选择：{error}");
     }
 
@@ -1645,6 +1708,41 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
+    }
+
+    /// 副本里出现受管白名单之外的条目要报出来：复制按清单写，多出来的只能是
+    /// 写错了位置，恢复时会被当成来源不明的数据。
+    #[test]
+    fn verification_rejects_a_stray_entry_in_an_external_copy() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let external = fixture._directory.path().join("external").join("External");
+        fs::create_dir_all(&external).unwrap();
+        let tree = library::import_artwork_and_list(&fixture.root, None, &external, false).unwrap();
+        let artwork_id = tree
+            .nodes
+            .iter()
+            .find(|node| node.kind == "artwork" && node.title == "External")
+            .map(|node| node.id.clone())
+            .expect("导入后应能在作品树里找到作品");
+
+        let destination = fixture._directory.path().join("backups");
+        fs::create_dir(&destination).unwrap();
+        let report = backup_to(&fixture.root, &destination, &CancelToken::standalone()).unwrap();
+
+        let stray = Path::new(&report.backup_path)
+            .join(EXTERNAL_DIRECTORY)
+            .join(&artwork_id)
+            .join("notes.txt");
+        fs::write(&stray, b"stray").unwrap();
+
+        let error = verify_backup_bundle(
+            Path::new(&report.backup_path),
+            &CancelToken::standalone(),
+            BackupVerificationMode::Full,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("清单之外的条目"), "{error}");
     }
 
     fn read_manifest(bundle: &Path) -> RepositoryBackupManifest {

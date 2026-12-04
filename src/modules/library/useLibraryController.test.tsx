@@ -32,7 +32,7 @@ const externalArtwork = (artworkId: string): TrashExternalArtwork => ({
   title: artworkId,
   trashRootId: "trash-1",
   storageRoot: `D:\\${artworkId}`,
-  reachable: true,
+  hasManagedData: true,
   managedBytes: 1,
   managedFiles: 1,
   otherEntries: null,

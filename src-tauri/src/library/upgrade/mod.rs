@@ -22,10 +22,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use serde::Serialize;
 
@@ -620,9 +617,9 @@ fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), St
         return Ok(());
     }
     // 只删除身份能对上的作品库：旧仓库本不该有 `artwork.sqlite3`，但宁可多确认一次。
-    storage::ArtworkHandle::new(root, artwork_id)?
-        .open()
-        .and_then(|connection| storage::verify_artwork_meta(&connection, artwork_id))?;
+    // 这里刻意不核对版本：版本正是升级要改的东西，留在这里的残留可能还是迁移前的形状，
+    // 而身份对得上就足以说明它是这件作品的数据。
+    storage::open_artwork_database(&path, artwork_id, None)?;
     storage::remove_database_files(&path, "升级残留作品库")
 }
 
@@ -863,10 +860,9 @@ fn move_artwork_database(root: &Path, staging: &Staging, artwork_id: &str) -> Re
         .map_err(|error| format!("无法创建作品 {artwork_id} 的目录：{error}"))?;
     let destination = storage::artwork_database_path(root, artwork_id)?;
     if destination.exists() {
-        // 上次提交已经移动过（状态文件可能来不及记录，或记录后被中断）。
-        storage::ArtworkHandle::new(root, artwork_id)?
-            .open()
-            .and_then(|connection| storage::verify_artwork_meta(&connection, artwork_id))?;
+        // 上次提交已经移动过（状态文件可能来不及记录，或记录后被中断）。核对身份即可，
+        // 版本由提交后的自检负责。
+        storage::open_artwork_database(&destination, artwork_id, None)?;
         return Ok(());
     }
     fs::rename(&source, &destination)
@@ -933,10 +929,9 @@ fn checkpoint_database(database: &Path) -> Result<(), String> {
 }
 
 fn remove_sidecars(database: &Path) {
-    for suffix in ["-wal", "-shm"] {
-        let mut value = database.as_os_str().to_os_string();
-        value.push(suffix);
-        let _ = fs::remove_file(PathBuf::from(value));
+    // 主文件是数据库本身；清单与 `database_files` 同一来源，含 `-journal`。
+    for path in storage::database_files(database).into_iter().skip(1) {
+        let _ = fs::remove_file(path);
     }
 }
 

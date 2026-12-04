@@ -110,7 +110,10 @@ export function useRepositoryBackupMaintenance(
       const works = await appApi.scanExternalArtworkStorage();
       if (!isExternalScanCurrent(request)) return;
       setBackupExternalArtworks(works);
-      setBackupExternalSelection(new Set(works.filter((work) => work.reachable).map((work) => work.artworkId)));
+      // 能否包含由后端判定：不可用的行带原因，前端不再自己按可达性再算一遍。
+      setBackupExternalSelection(
+        new Set(works.filter((work) => work.unavailableReason === null).map((work) => work.artworkId)),
+      );
       setBackupExternalError(null);
     } catch (error) {
       if (!isExternalScanCurrent(request)) return;

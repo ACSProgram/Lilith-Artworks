@@ -140,6 +140,32 @@ pub(crate) fn enqueue_repository_directory(
     enqueue(transaction, REPOSITORY_DIRECTORY, path, None, reason)
 }
 
+/// 作品库队列的目录条目：只接受该作品受管目录下的路径。
+///
+/// 作品库队列里出现目录的唯一合法来源是画板目录（`artworks/<id>/boards/<board-id>`）。
+/// 这个入口在登记时就核对路径属于这件作品、且首段是**受管目录**（不是
+/// `artwork.sqlite3` 这类受管文件——执行端按目录删除，文件条目会永远失败留队）；
+/// 挡住「把根库目录或别的作品写进作品队列」。执行端
+/// [`remove_managed_artwork_directory`] 会再校验一次边界。库外取值
+/// （`external_*`）不属于作品队列，仍走根队列的专用入口。
+pub(crate) fn enqueue_artwork_directory(
+    transaction: &Transaction<'_>,
+    artwork_id: &str,
+    path: &str,
+    reason: &str,
+) -> Result<String, String> {
+    let prefix = format!("artworks/{artwork_id}/");
+    let logical = path.trim();
+    let rest = logical
+        .strip_prefix(&prefix)
+        .ok_or_else(|| "作品清理目录必须位于该作品根内".to_owned())?;
+    let first = rest.split('/').next().unwrap_or_default();
+    if !storage::is_managed_artwork_directory(first) {
+        return Err("作品清理目录超出受管条目范围".into());
+    }
+    enqueue(transaction, REPOSITORY_DIRECTORY, logical, None, reason)
+}
+
 pub(crate) fn enqueue_external_file(
     transaction: &Transaction<'_>,
     path: &str,
@@ -381,19 +407,26 @@ fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
     let titles = load_artwork_titles(&connection)?;
     // 根队列的外部文件条目按导出路径回查认证投影，补上所属作品标题。
     let mut statement = connection
-        .prepare(
-            "SELECT record.output_path, artwork.title
+        .prepare(&format!(
+            "SELECT record.output_path, {}
                FROM certification_index record
-               JOIN library_nodes artwork ON artwork.id = record.artwork_id",
-        )
+               {}",
+            crate::projection::ARTWORK_NODE_TITLE,
+            crate::projection::artwork_node_join("record.artwork_id")
+        ))
         .map_err(storage::database_error)?;
     let owners_by_output = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(storage::database_error)?
-        .collect::<Result<HashMap<_, _>, _>>()
-        .map_err(storage::database_error)?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?
+        .into_iter()
+        // 作品行已随永久删除消失时标题是空串：与查不到等价，不能让界面把空标题
+        // 当成已知的显示名。
+        .filter(|(_, title)| !title.is_empty())
+        .collect::<HashMap<_, _>>();
     // 作品行随永久删除一起消失，排队条目在列表时无法再回查作品标题；界面对
     // `external_directory` 条目改用文件夹名作显示名，不在这里做注定查不到的查询。
     for entry in &mut entries {
@@ -1430,13 +1463,13 @@ fn remove_entry(
             &entry.path,
             entry.expected_sha256.as_deref(),
         ),
-        REPOSITORY_DIRECTORY => {
-            if artwork_scope.is_some() {
-                // 作品库队列不应出现目录条目；受管范围的清理只按文件登记。
-                return Err("作品内清理条目的路径类型无效".into());
-            }
-            remove_repository_directory(root, &entry.path)
-        }
+        REPOSITORY_DIRECTORY => match artwork_scope {
+            // 作品队列里的目录条目只可能是画板目录（`boards/<board-id>`）：仍按
+            // 该作品的物理根解析，并在删除前复核落点在该作品的受管条目之内，
+            // 记录被改坏也删不到作品根之外。
+            Some(artwork_id) => remove_managed_artwork_directory(root, artwork_id, &entry.path),
+            None => remove_repository_directory(root, &entry.path),
+        },
         EXTERNAL_FILE => remove_external_file(&entry.path, entry.expected_sha256.as_deref()),
         EXTERNAL_DIRECTORY => {
             remove_external_artwork_directory(root, &entry.path, entry.expected_sha256.as_deref())
@@ -1482,6 +1515,24 @@ fn remove_repository_directory(root: &Path, relative: &str) -> Result<(), String
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("无法删除仓库目录：{error}")),
+    }
+}
+
+/// 作品队列的目录条目：按该作品的物理根解析，落点必须在该作品的受管条目之内。
+///
+/// 画板目录是这条路径的唯一写入方（`boards/<board-id>`）；执行前重新校验受管边界，
+/// 记录被改坏时也不会按任意路径删除。
+fn remove_managed_artwork_directory(
+    root: &Path,
+    artwork_id: &str,
+    relative: &str,
+) -> Result<(), String> {
+    let artwork_root = storage::artwork_directory(root, artwork_id)?;
+    let path = storage::resolve_managed_artwork_path(&artwork_root, artwork_id, relative)?;
+    match fs::remove_dir_all(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("无法删除作品目录：{error}")),
     }
 }
 
@@ -1577,10 +1628,8 @@ fn remove_external_artwork_directory(
 
     let mut removed = 0_usize;
     let mut failures = Vec::new();
-    for name in storage::ARTWORK_MANAGED_ENTRIES {
-        if name == storage::ARTWORK_DATABASE_NAME {
-            continue;
-        }
+    // 先删受管目录，作品库留到后面单独处理。
+    for name in storage::ARTWORK_MANAGED_DIRECTORIES {
         removed += remove_managed_entry(&directory.join(name), &mut failures);
     }
     // 作品库最后删，且只在其它受管条目全部删掉之后：中途失败留队时，下一次重试
@@ -1625,7 +1674,8 @@ fn verify_external_artwork_identity(
         return Ok(());
     };
     let database = directory.join(storage::ARTWORK_DATABASE_NAME);
-    if !database.is_file() {
+    // 与离线判据同一处：目录与作品库都在才算可核对；作品库不是普通文件同样拒绝。
+    if storage::probe_artwork_root(directory).is_err() {
         // 上一轮已经删掉作品库与其余受管条目、条目却因进程中断留在队列里时，
         // 这里没有任何可删的数据：放行让收尾按“空则移除”处理，不把空目录永远
         // 卡在队列里。还有任一受管条目在就不放行——那时删它就是替未知的作品执行删除。
@@ -1649,10 +1699,10 @@ fn verify_external_artwork_identity(
 /// 只用元数据判定，不打开任何文件：身份核对失败时用它区分「已清空、只剩用户文件」
 /// 与「仍是某个作品的数据」。
 fn external_directory_has_managed_entries(directory: &Path) -> bool {
-    for name in storage::ARTWORK_MANAGED_ENTRIES {
-        if fs::symlink_metadata(directory.join(name)).is_ok() {
-            return true;
-        }
+    let has_managed_entry = storage::managed_artwork_entries()
+        .any(|name| fs::symlink_metadata(directory.join(name)).is_ok());
+    if has_managed_entry {
+        return true;
     }
     storage::database_files(&directory.join(storage::ARTWORK_DATABASE_NAME))
         .iter()
@@ -2904,6 +2954,90 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    /// 作品队列的目录条目是画板目录：执行端要按作品根删掉整个目录，而不是像
+    /// 以前那样一律判成无效、把条目永久留在队列里。
+    #[test]
+    fn split_artwork_directory_entries_remove_the_board_directory() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let relative = format!("artworks/{}/boards/7", fixture.artwork_id);
+        let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("1.dds"), b"dds").unwrap();
+
+        let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+        let transaction = connection.transaction().unwrap();
+        let id = enqueue_artwork_directory(
+            &transaction,
+            &fixture.artwork_id,
+            &relative,
+            "pin_board_permanent_deletion",
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+
+        let report = run(&fixture.root, &[id]).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.cleaned_count, 1);
+        assert!(!path.exists(), "画板目录必须整块删掉");
+        let remaining: i64 = fixture
+            .artwork_connection(&fixture.artwork_id)
+            .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    /// 入队断言：作品队列只收该作品受管目录下的路径，别的作品、作品根本身、
+    /// 用户目录与受管文件都不能写成「待清理目录」。
+    ///
+    /// 受管文件（`artwork.sqlite3` 及其 sidecar）在受管条目清单里，但执行端按
+    /// `remove_dir_all` 删除：登记成目录条目只会永久失败留队，所以入队时就要拒绝。
+    #[test]
+    fn artwork_directory_enqueue_rejects_paths_outside_the_managed_scope() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+        let transaction = connection.transaction().unwrap();
+        for path in [
+            format!("artworks/{}", fixture.artwork_id),
+            format!("artworks/{}/notes", fixture.artwork_id),
+            "artworks/other/boards/7".to_owned(),
+            "temp".to_owned(),
+            format!("artworks/{}/artwork.sqlite3", fixture.artwork_id),
+            format!("artworks/{}/artwork.sqlite3-wal", fixture.artwork_id),
+        ] {
+            let error = enqueue_artwork_directory(&transaction, &fixture.artwork_id, &path, "test")
+                .unwrap_err();
+            assert!(error.contains("作品清理目录"), "{path}: {error}");
+        }
+        transaction.rollback().unwrap();
+    }
+
+    /// 记录被改坏后留下的越界目录条目在执行时仍要拒绝，并保留条目可重试。
+    #[test]
+    fn artwork_directory_entry_outside_the_managed_scope_is_refused_at_execution() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let relative = format!("artworks/{}/notes", fixture.artwork_id);
+        let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        fixture
+            .artwork_connection(&fixture.artwork_id)
+            .execute(
+                "INSERT INTO pending_file_cleanup (id, path_kind, path, reason, created_ms)
+                 VALUES ('outside', 'repository_directory', ?1, 'test', 0)",
+                [&relative],
+            )
+            .unwrap();
+
+        let report = run(&fixture.root, &["outside".to_owned()]).unwrap();
+
+        assert_eq!(report.failures.len(), 1, "{report:?}");
+        assert!(report.failures[0].error.contains("受管条目"), "{report:?}");
+        assert!(path.is_dir(), "越界目录不能被删除");
+        assert_eq!(list_pending(&fixture.root).unwrap().len(), 1);
     }
 
     /// `external_directory` 是库外授权：自动重放必须跳过它，只有显式 id 才执行，
