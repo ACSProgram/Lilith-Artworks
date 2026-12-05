@@ -16,6 +16,7 @@ pub(crate) fn mark_unchanged(
     branch_id: &str,
     checked_ms: i64,
 ) -> Result<(), String> {
+    crate::projection::mark_dirty(handle)?;
     handle
         .open_data()?
         .execute(
@@ -41,6 +42,7 @@ pub(crate) fn record_check_result(
     // （内容包括变化、快速检查退回全量或主动强制确认）都完整读过文件，
     // 盲区归零。
     let quick = i64::from(mode == CheckMode::Quick);
+    crate::projection::mark_dirty(handle)?;
     handle
         .open_data()?
         .execute(
@@ -50,20 +52,6 @@ pub(crate) fn record_check_result(
                 quick_hit_count = CASE WHEN ?4 <> 0 THEN quick_hit_count + 1 ELSE 0 END
              WHERE id = ?1",
             params![branch_id, elapsed_ms.max(0), mode.as_str(), quick],
-        )
-        .map_err(storage::database_error)?;
-    crate::projection::apply_after_write(handle);
-    Ok(())
-}
-
-/// 完整确认过工作文件后清零连续快速命中计数。任何提交（含手动提交）无论是否
-/// 产生新节点都已经读过整份文件，因此与自动全量检查一样清掉盲区。
-pub(crate) fn reset_quick_hit_count(handle: &ArtworkHandle, branch_id: &str) -> Result<(), String> {
-    handle
-        .open_data()?
-        .execute(
-            "UPDATE branches SET quick_hit_count = 0 WHERE id = ?1 AND quick_hit_count <> 0",
-            [branch_id],
         )
         .map_err(storage::database_error)?;
     crate::projection::apply_after_write(handle);
@@ -88,17 +76,23 @@ pub(crate) fn load_source_metadata(
         .and_then(|(size, modified)| size.map(|value| (value, modified))))
 }
 
-/// 在全量检查或提交成功后记录工作文件的大小与修改时间，作为快速检查的基线。
+/// 全量检查确认内容与 head 一致后，记录工作文件的大小与修改时间作为快速检查的基线。
+///
+/// 调用方在此前已完整读过整份工作文件，因此同一条 UPDATE 把连续快速命中计数清零：
+/// 下一次自动检查从零重新积累，不再为已经全量确认过的内容计费。
 pub(crate) fn record_source_metadata(
     handle: &ArtworkHandle,
     branch_id: &str,
     length: u64,
     modified_ms: Option<i64>,
 ) -> Result<(), String> {
+    crate::projection::mark_dirty(handle)?;
     handle
         .open_data()?
         .execute(
-            "UPDATE branches SET last_source_size = ?2, last_source_modified_ms = ?3 WHERE id = ?1",
+            "UPDATE branches SET last_source_size = ?2, last_source_modified_ms = ?3,
+                quick_hit_count = 0
+             WHERE id = ?1",
             params![
                 branch_id,
                 i64::try_from(length).map_err(|_| "源文件大小超出范围")?,
@@ -131,9 +125,27 @@ pub(crate) fn record_branch_failure(
 ) -> Result<bool, String> {
     match failure {
         BranchFailure::Ineligible { reason } => {
-            // 原因未变时不写库：调度器每轮都会调用，不能因此产生写入。
-            handle
-                .open_data()?
+            // 原因未变时不写库：调度器每轮都会调用，不能因此产生写入。先读一次再决定
+            // 是否置脏，避免「没有待投影行」的轮次白写一次根库标记。
+            let connection = handle.open_data()?;
+            let current: Option<Option<String>> = connection
+                .query_row(
+                    "SELECT last_error FROM branches WHERE id = ?1",
+                    [branch_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage::database_error)?;
+            let unchanged = match current {
+                None => true,
+                Some(Some(value)) => value == reason,
+                Some(None) => false,
+            };
+            if unchanged {
+                return Ok(false);
+            }
+            crate::projection::mark_dirty(handle)?;
+            connection
                 .execute(
                     "UPDATE branches SET last_error = ?2, consecutive_backup_failures = 0,
                         backup_retry_at_ms = NULL
@@ -145,6 +157,7 @@ pub(crate) fn record_branch_failure(
             Ok(false)
         }
         BranchFailure::Automatic { error, failed_ms } => {
+            crate::projection::mark_dirty(handle)?;
             const MAX_CONSECUTIVE_FAILURES: u32 = 5;
             let mut connection = handle.open_data()?;
             let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -199,6 +212,7 @@ pub(crate) fn acknowledge_backup_disable_notices(
     if storage::is_split_repository(root)? {
         for artwork_id in artwork_ids {
             let handle = ArtworkHandle::new(root, artwork_id)?;
+            crate::projection::mark_dirty(&handle)?;
             let connection = handle.open_data()?;
             connection
                 .execute(

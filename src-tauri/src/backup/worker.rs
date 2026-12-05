@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 use crate::{
     cancel::CancelToken,
     cleanup,
-    history::{self, HistoryCommit},
+    history::{self, HistoryCommit, SourceBaseline},
     platform::path::ensure_not_device_path,
     preview,
     storage::{self, ArtworkHandle},
@@ -488,6 +488,10 @@ pub(crate) fn run_backup(
         snapshot_path: &snapshot_relative,
         delta_path: delta_relative.as_deref(),
         delta_size,
+        source_baseline: Some(SourceBaseline {
+            size: after_preview.length,
+            fingerprint: after_preview.fingerprint,
+        }),
         thumbnail: thumbnail
             .as_ref()
             .map(|thumbnail| thumbnail.bytes.as_slice()),
@@ -512,8 +516,7 @@ pub(crate) fn run_backup(
     // 不影响已成功的提交结果。
     cleanup::replay(root, &cleanup_ids);
     let graph_ms = phase.elapsed().as_millis();
-    // 提交成功，记录基线元数据供快速检查使用。
-    record_source_metadata(&handle, branch_id, &after_preview);
+    // 工作文件基线已在提交事务里和分支状态一起写入，不再单独补一次分支写入。
     log::info!(
         "backup committed: branch_id={branch_id}, history_id={history_id}, commit_kind={commit_kind}, logical_bytes={committed_logical}, snapshot_bytes={committed_chunk}, delta_bytes={committed_delta:?}, format={:?}, chunking={:?}, elapsed_ms={}, prepare_ms={prepare_ms}, snapshot_ms={snapshot_ms}, snapshot_sync_ms={snapshot_sync_ms}, preview_ms={preview_ms}, delta_ms={delta_ms}, delta_input_bytes={delta_input_bytes}, delta_sync_ms={delta_sync_ms}, publish_ms={publish_ms}, graph_ms={graph_ms}",
         options.format,

@@ -71,6 +71,7 @@ impl HistoryFixture {
                 snapshot_path: &snapshot,
                 delta_path: delta.as_deref(),
                 delta_size: delta.as_ref().map(|_| 1),
+                source_baseline: None,
                 thumbnail: None,
                 thumbnail_version: None,
             },

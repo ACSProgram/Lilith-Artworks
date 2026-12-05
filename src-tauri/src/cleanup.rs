@@ -2839,6 +2839,7 @@ mod tests {
                     snapshot_path: snapshot,
                     delta_path: delta,
                     delta_size: delta.map(|_| 7),
+                    source_baseline: None,
                     thumbnail: None,
                     thumbnail_version: None,
                 },

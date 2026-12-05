@@ -34,7 +34,6 @@ pub(crate) fn commit(
         note.chars().count()
     );
     let result = context.run_write_artwork(Some(branch_id), artwork_id, |session| {
-        let handle = super::artwork_handle(session, artwork_id)?;
         let result = backup::worker::run_backup(
             session.root(),
             artwork_id,
@@ -44,14 +43,9 @@ pub(crate) fn commit(
             context.cancel(),
             context.chunk_write_options(),
         );
-        // 经此入口的成功提交无论是否产生新节点都完整读过工作文件，连续快速
-        // 命中计数随之归零；下一次自动检查重新从零开始积累。失败不写分支状态：
-        // `last_error` 只描述自动备份，手动失败由前端在提交区内联提示。
-        if result.is_ok() {
-            if let Err(error) = history::reset_quick_hit_count(&handle, branch_id) {
-                log::warn!("failed to reset quick hit count for branch {branch_id}: {error}");
-            }
-        }
+        // 成功路径的清零与工作文件基线都写在 `history::commit` 的同一事务里，
+        // 这里不再补一次分支写入。失败不写分支状态：`last_error` 只描述自动
+        // 备份，手动失败由前端在提交区内联提示。
         result.map_err(backup_error)
     });
     match &result {
@@ -374,9 +368,10 @@ mod tests {
     //! 工作文件，连续快速命中计数必须归零；失败与取消没有完整读，计数必须原样
     //! 保留——否则一次失败的提交会白白推迟下一次全量内容确认。
     //!
-    //! `reset_quick_hit_count` 本身在 `history::repository`，它的持久化行为由
-    //! `backup::scheduler` 的单测覆盖（`reset_quick_hit_count_clears_the_persisted_value`）；
-    //! 这里补的是**应用层入口**：走 `usecases::backup::commit` 的完整锁序与错误处理路径。
+    //! 清零不再由应用层补写：产生新节点时由 `history::commit` 的事务直接清零，
+    //! 内容未变化时由 `history::record_source_metadata` 在与基线同一条 UPDATE 里
+    //! 清零。这里补的是**应用层入口**：走 `usecases::backup::commit` 的完整锁序与
+    //! 错误处理路径。
 
     use super::*;
     use crate::app::command_runtime::{
@@ -710,12 +705,11 @@ mod tests {
         assert!(!Path::new(&output).exists(), "取消的恢复不得留下输出文件");
     }
 
-    /// 直接调用 `worker::run_backup`（不经 use-case）**不得**触碰该计数：
-    /// 归零只属于「经应用入口完整读过工作文件」的路径，调度器自己的全量确认另有清零点
-    /// （`backup::scheduler` 走 `record_check_result`，由 `history::record_check_result`
-    /// 在全量模式下清零）。
+    /// 清零已经落在 `history::commit` 的提交事务里，因此不论从应用入口还是直接调用
+    /// `worker::run_backup`，只要产生了新节点就完整读过工作文件、计数归零；调度器
+    /// 自己的全量确认另有清零点（`backup::scheduler` 走 `record_check_result`）。
     #[test]
-    fn worker_run_backup_alone_does_not_touch_quick_hit_count() {
+    fn worker_run_backup_clears_quick_hit_count_in_commit() {
         let (_directory, root, source, artwork_id, branch_id) = fixture();
         worker::run_backup(
             &root,
@@ -746,8 +740,8 @@ mod tests {
 
         assert_eq!(
             quick_hits(&root, &branch_id),
-            6,
-            "绕过应用入口的提交不得清零计数"
+            0,
+            "提交事务必须清零连续快速命中计数"
         );
     }
 }

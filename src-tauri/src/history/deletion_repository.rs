@@ -23,6 +23,7 @@ pub(crate) fn delete_subtree(
     history_id: &str,
     branch_id: &str,
 ) -> Result<HistoryDeletion, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id = ensure_subtree_deletable(&transaction, history_id, branch_id)?;
@@ -41,6 +42,7 @@ pub(crate) fn delete_subtree_prechecked(
     branch_id: &str,
     preflight: &SubtreeDeletionPreflight,
 ) -> Result<HistoryDeletion, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id: String = transaction
@@ -337,6 +339,7 @@ pub(crate) fn delete_branch(
     handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<BranchDeletion, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch: Option<(String, Option<String>, bool)> = transaction
@@ -489,6 +492,7 @@ pub(crate) fn reset_artwork_history(
     if facts.is_none_or(|facts| facts.trashed) {
         return Err("找不到 Artwork".into());
     }
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     // 预检是只读的，先不进入事务：v7 的时间戳要写根库，若在作品库事务里再写根库，
     // v6 单库时会出现「读快照升级为写」的 WAL 冲突。
@@ -642,6 +646,7 @@ mod tests {
                 snapshot_path: "artworks/root.snapshot",
                 delta_path: None,
                 delta_size: None,
+                source_baseline: None,
                 thumbnail: None,
                 thumbnail_version: None,
             },
@@ -665,6 +670,7 @@ mod tests {
                 snapshot_path: "artworks/fork.snapshot",
                 delta_path: Some("artworks/fork.delta"),
                 delta_size: Some(1),
+                source_baseline: None,
                 thumbnail: None,
                 thumbnail_version: None,
             },

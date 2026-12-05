@@ -15,6 +15,20 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Changed
+
+- Opening a repository no longer opens every artwork database. The root database now records which
+  artworks may still have pending index changes (`repository_meta.projection_dirty`), and startup
+  replays only those, so a repository with nothing pending opens no artwork database at all. Each
+  artwork write marks itself before touching its own database and the mark is cleared once the index
+  catches up, so an interrupted write still converges on the next open. A repository written by an
+  earlier build has no mark, is replayed once, and is then recorded as an explicit list.
+- A manual commit applies its index changes in a single pass. Branch state, the work-file size and
+  fingerprint the quick check compares against, and the consecutive quick-hit counter are now written
+  inside the commit transaction instead of in two follow-up writes, so a commit no longer rewrites the
+  branch row afterwards and the quick check cannot lose its baseline when the app is closed between the
+  commit and that write.
+
 ## 0.4.0-alpha.4 - 2026-12-04
 
 ### Added

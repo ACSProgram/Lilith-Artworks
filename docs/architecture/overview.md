@@ -377,11 +377,14 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   `certification_records` 触发器在同一写事务里写入 `pending_projection`。
 - **投影 outbox**：`src-tauri/src/projection.rs` 是根库投影的唯一应用入口。作品库业务写提交
   后立即按序号把待处理行幂等 upsert / delete 到 `branch_index` / `certification_index`，
-  成功后再删除待处理行；失败只留下 outbox，由打开作品、启动全量重放（升级自检与
-  `open_existing` 的 v7 分支都调用 `replay_all`）或后台修复继续收敛。树、搜索、调度候选与
-  备份清单读投影或逐作品库汇总，不把领域详情复制进根库。读投影时补作品标题与回收站标记的
-  JOIN、以及「作品行不在回收站」的谓词由同一处提供（`projection::artwork_node_join` /
-  `artwork_not_trashed`），树、调度、识别与清理回查不再各写一份。
+  成功后再删除待处理行。根库 `repository_meta` 的 `projection_dirty` 行记录「可能有待投影
+  变更」的作品 ID（写事务之前置脏、应用成功后清除，缺行时按全部作品处理），启动重放只打开
+  集合里的作品；失败只留下 outbox 与脏标记，由打开作品、启动重放（升级自检与 `open_existing`
+  的 v7 分支都调用 `replay_all`）或后台修复继续收敛。全量校验（`validate_v7_repository`，升级
+  自检与恢复副本校验）逐库扫描时按实际 outbox 校准该标记，修掉正常打开发现不了的漏标。
+  树、搜索、调度候选与备份清单读投影或逐作品库汇总，不把领域详情复制进根库。读投影时补
+  作品标题与回收站标记的 JOIN、以及「作品行不在回收站」的谓词由同一处提供
+  （`projection::artwork_node_join` / `artwork_not_trashed`），树、调度、识别与清理回查不再各写一份。
 
 ```text
 <repository>/

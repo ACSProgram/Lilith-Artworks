@@ -1126,10 +1126,16 @@ mod tests {
     }
 
     #[test]
-    fn reset_quick_hit_count_clears_the_persisted_value() {
+    fn full_read_baseline_clears_quick_hit_count() {
         let (_directory, root, _source, artwork_id, branch_id) = fixture();
         set_quick_hits(&root, &branch_id, 5);
-        history::reset_quick_hit_count(&handle(&root, &artwork_id), &branch_id).unwrap();
+        history::record_source_metadata(
+            &handle(&root, &artwork_id),
+            &branch_id,
+            96 * 1024,
+            Some(7),
+        )
+        .unwrap();
         assert_eq!(quick_hits(&root, &branch_id), 0);
     }
 

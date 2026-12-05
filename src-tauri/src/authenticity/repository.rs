@@ -160,6 +160,7 @@ pub(crate) fn insert_record(
 ) -> Result<CertificationRecord, String> {
     // 根库事实在事务外取：v6 单库时根库就是当前文件，写事务里再开读连接会撞 WAL 快照。
     let artwork_title = artwork_title(handle)?;
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     save_config(&transaction, record.config, record.created_ms)?;
@@ -581,6 +582,7 @@ pub(crate) fn remove_record(
     handle: &ArtworkHandle,
     record_id: &str,
 ) -> Result<Vec<String>, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let stored: Option<(String, String)> = transaction

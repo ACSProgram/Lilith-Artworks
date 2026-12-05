@@ -203,6 +203,9 @@ pub(crate) fn materialization_chain(
 
 /// 提交新历史节点并切换分支 head。
 ///
+/// 同一事务还会清零连续快速命中计数，并在调用方给出 `source_baseline` 时写入工作
+/// 文件大小与快速检查指纹；三者落在同一分支行，提交后只做一轮投影重放。
+///
 /// 提交成功后会释放父节点的 snapshot（父节点不再是 head 或检查点、且没有其它
 /// 分支引用时）。该文件不再在提交后由调用方直接删除，而是在同一事务内入队
 /// `pending_file_cleanup`（引用复查见 `cleanup::enqueue_released_repository_files`），
@@ -219,6 +222,8 @@ pub(crate) fn commit(
         return Err("提交类型无效".into());
     }
     storage::validate_sha256(commit.sha256)?;
+    // 写前置脏：标记先落根库，作品事务提交后投影重放失败或进程中断也不会漏掉。
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch: Option<(String, Option<String>)> = transaction
@@ -295,12 +300,34 @@ pub(crate) fn commit(
             _ => return Err("非根历史节点缺少反向 delta".into()),
         }
     }
+    // 分支状态、工作文件基线与快速命中计数都写在同一事务里：它们落在同一行，
+    // 触发器只会排一条待投影行，提交后的一轮重放即可全部落地。给出基线时按调用方
+    // 读到的值覆盖两列，读不到指纹就写 NULL，让快速检查自然退回全量；没给基线时
+    // 两列保持原值。
+    let (baseline_size, baseline_fingerprint) = match commit.source_baseline {
+        Some(baseline) => (
+            Some(i64::try_from(baseline.size).map_err(|_| "工作文件大小超出范围")?),
+            baseline.fingerprint,
+        ),
+        None => (None, None),
+    };
+    let write_baseline = i64::from(commit.source_baseline.is_some());
     transaction
         .execute(
             "UPDATE branches SET head_history_id = ?2, last_check_ms = ?3, last_success_ms = ?3,
                 last_error = NULL, consecutive_backup_failures = 0, backup_retry_at_ms = NULL,
-                updated_ms = ?3 WHERE id = ?1",
-            params![commit.branch_id, commit.id, commit.created_ms],
+                updated_ms = ?3, quick_hit_count = 0,
+                last_source_size = CASE WHEN ?6 <> 0 THEN ?4 ELSE last_source_size END,
+                last_source_modified_ms = CASE WHEN ?6 <> 0 THEN ?5 ELSE last_source_modified_ms END
+             WHERE id = ?1",
+            params![
+                commit.branch_id,
+                commit.id,
+                commit.created_ms,
+                baseline_size,
+                baseline_fingerprint,
+                write_baseline
+            ],
         )
         .map_err(storage::database_error)?;
     let mut cleanup_ids = Vec::new();
@@ -385,6 +412,7 @@ pub(crate) fn rename_node(
 }
 
 pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Result<(), String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id: Option<String> = transaction
@@ -514,6 +542,7 @@ pub(crate) fn unmark_checkpoint(
     history_id: &str,
     rebuilt_delta: Option<(&str, u64)>,
 ) -> Result<Option<Vec<String>>, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     ensure_checkpoint_releasable(&transaction, history_id)?;
@@ -667,6 +696,7 @@ pub(crate) fn apply_compaction(
     delta_path: &str,
     delta_size: u64,
 ) -> Result<Vec<String>, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let valid: bool = transaction
@@ -737,6 +767,7 @@ pub(crate) fn apply_compaction(
 mod tests {
     use super::*;
     use crate::history::test_support::{queued_paths, HistoryFixture};
+    use crate::history::SourceBaseline;
 
     #[test]
     fn node_source_path_follows_the_branch_work_file() {
@@ -776,6 +807,7 @@ mod tests {
                 snapshot_path: "artworks/child-a.snapshot",
                 delta_path: None,
                 delta_size: None,
+                source_baseline: None,
                 thumbnail: None,
                 thumbnail_version: None,
             },
@@ -809,12 +841,113 @@ mod tests {
                 snapshot_path: "artworks/child-b.snapshot",
                 delta_path: None,
                 delta_size: None,
+                source_baseline: None,
                 thumbnail: None,
                 thumbnail_version: None,
             },
         )
         .unwrap_err();
         assert_eq!(rejected, "非根历史节点缺少反向 delta");
+    }
+
+    /// 提交事务只在调用方给出基线时覆盖工作文件两列：没给就保持原值，给出但读不到
+    /// 指纹时写 NULL，让快速检查自然退回全量。
+    #[test]
+    fn commit_writes_the_source_baseline_only_when_given() {
+        let fixture = HistoryFixture::new();
+        let handle = fixture.handle();
+        handle
+            .open_data()
+            .unwrap()
+            .execute(
+                "UPDATE branches SET last_source_size = 11, last_source_modified_ms = 22
+                 WHERE id = ?1",
+                [&fixture.main_branch_id],
+            )
+            .unwrap();
+
+        // 夹具默认不带基线：两列必须原样保留。
+        fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
+        assert_eq!(
+            stored_baseline(&handle, &fixture.main_branch_id),
+            (Some(11), Some(22))
+        );
+
+        // 带基线但读不到指纹：大小被覆盖，指纹清空。
+        commit(
+            &handle,
+            HistoryCommit {
+                id: "child",
+                branch_id: &fixture.main_branch_id,
+                parent_id: Some("root"),
+                title: "child",
+                note: "",
+                commit_kind: "manual",
+                created_ms: 2,
+                logical_size: 1,
+                chunk_file_size: 1,
+                sha256: &format!("{:064X}", 2),
+                chunk_count: 1,
+                snapshot_path: "artworks/child.snapshot",
+                delta_path: Some("artworks/child-to-root.delta"),
+                delta_size: Some(1),
+                source_baseline: Some(SourceBaseline {
+                    size: 96,
+                    fingerprint: None,
+                }),
+                thumbnail: None,
+                thumbnail_version: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored_baseline(&handle, &fixture.main_branch_id),
+            (Some(96), None)
+        );
+
+        // 指纹可读时两列一起覆盖。
+        commit(
+            &handle,
+            HistoryCommit {
+                id: "grandchild",
+                branch_id: &fixture.main_branch_id,
+                parent_id: Some("child"),
+                title: "grandchild",
+                note: "",
+                commit_kind: "manual",
+                created_ms: 3,
+                logical_size: 1,
+                chunk_file_size: 1,
+                sha256: &format!("{:064X}", 3),
+                chunk_count: 1,
+                snapshot_path: "artworks/grandchild.snapshot",
+                delta_path: Some("artworks/grandchild-to-child.delta"),
+                delta_size: Some(1),
+                source_baseline: Some(SourceBaseline {
+                    size: 128,
+                    fingerprint: Some(7),
+                }),
+                thumbnail: None,
+                thumbnail_version: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored_baseline(&handle, &fixture.main_branch_id),
+            (Some(128), Some(7))
+        );
+    }
+
+    fn stored_baseline(handle: &ArtworkHandle, branch_id: &str) -> (Option<i64>, Option<i64>) {
+        handle
+            .open_data()
+            .unwrap()
+            .query_row(
+                "SELECT last_source_size, last_source_modified_ms FROM branches WHERE id = ?1",
+                [branch_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
     }
 
     #[test]

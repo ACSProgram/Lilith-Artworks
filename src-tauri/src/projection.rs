@@ -9,10 +9,11 @@
 //! - upsert 与 delete 都是幂等的，重复执行结果一致；
 //! - 只复制跨作品热路径需要的字段，详情仍回作品库取。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::{cancel::CancelToken, storage};
@@ -27,6 +28,25 @@ pub(crate) fn set_replay_batch(rows: usize) {
 
 fn replay_batch() -> usize {
     PROJECTION_BATCH.load(Ordering::Relaxed)
+}
+
+// 测试专用的作品库打开计数。
+//
+// 线程局部而不是全局：测试并行跑，全局计数会互相干扰。只统计进入重放的作品，
+// 用来断言「干净作品没有被打开」。
+#[cfg(test)]
+thread_local! {
+    static ARTWORK_OPEN_PROBE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_artwork_open_probe() {
+    ARTWORK_OPEN_PROBE.with(|opens| opens.set(0));
+}
+
+#[cfg(test)]
+fn artwork_open_probe() -> usize {
+    ARTWORK_OPEN_PROBE.with(std::cell::Cell::get)
 }
 
 const BRANCH_COLUMNS: &str = "branch_id, artwork_id, title, source_path, source_path_key,
@@ -59,6 +79,205 @@ pub(crate) fn artwork_not_trashed(alias: &str) -> String {
     format!("{alias}.trashed_ms IS NULL")
 }
 
+/// 根库 `repository_meta` 里「待投影作品」标记的键，值是脏作品 ID 列表。
+///
+/// 一行一个 ID，按 ID 排序。缺这一行表示旧仓库或第一次写入之前：全部作品按脏处理，
+/// 重放一次后收敛成显式集合。标记只回答「可能有待投影行」，命中后仍要开作品库读
+/// outbox 确认——标记与 outbox 不一致时以 outbox 为准。
+const DIRTY_KEY: &str = "projection_dirty";
+
+/// 连接打开的根库是否是 v7 每作品一库。
+fn split_repository(connection: &Connection) -> Result<bool, String> {
+    let version: i64 = connection
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage::database_error)?;
+    Ok(version == storage::SPLIT_SCHEMA_VERSION)
+}
+
+/// 根库里可投影的作品 ID（排除拆库迁移失败的作品）。
+fn all_artwork_ids(connection: &Connection) -> Result<Vec<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT id FROM artworks WHERE migration_failed_reason IS NULL ORDER BY id")
+        .map_err(storage::database_error)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage::database_error)?;
+    Ok(rows)
+}
+
+/// 读取脏集合；`None` 表示根库没有这一行（旧仓库），调用方按全部作品处理。
+fn read_dirty_ids(connection: &Connection) -> Result<Option<Vec<String>>, String> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM repository_meta WHERE key = ?1",
+            [DIRTY_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage::database_error)?;
+    Ok(value.map(|value| {
+        value
+            .lines()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }))
+}
+
+fn write_dirty_ids(connection: &Connection, ids: &[String]) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![DIRTY_KEY, ids.join("\n")],
+        )
+        .map_err(storage::database_error)?;
+    Ok(())
+}
+
+/// 读脏集合，并说明是否需要把它落成显式集合。
+///
+/// 缺行（旧仓库或第一次写入之前）时按全部作品返回并置位，调用方负责把这份显式
+/// 集合写回；已有行时原样返回，由调用方决定是否改写。
+fn dirty_set(connection: &Connection) -> Result<(Vec<String>, bool), String> {
+    match read_dirty_ids(connection)? {
+        Some(ids) => Ok((ids, false)),
+        None => Ok((all_artwork_ids(connection)?, true)),
+    }
+}
+
+/// 把作品 ID 列表转成成员集合，供修剪与逐条比对复用。
+fn known_artworks(all: &[String]) -> HashSet<&str> {
+    all.iter().map(String::as_str).collect()
+}
+
+/// 修剪指向已删除作品的 ID，返回集合是否有改动。
+fn prune_deleted(ids: &mut Vec<String>, known: &HashSet<&str>) -> bool {
+    let before = ids.len();
+    ids.retain(|id| known.contains(id.as_str()));
+    ids.len() != before
+}
+
+/// 在调用方已有的根库事务里把作品加入脏集合。
+///
+/// 新建作品、导入空目录与认领都在根库事务里顺带置脏，不另开事务；置脏失败会随
+/// 整个事务回滚，不会留下「作品已写入但标记没落」的半完成状态。
+pub(crate) fn mark_dirty_in_transaction(
+    transaction: &rusqlite::Transaction<'_>,
+    artwork_id: &str,
+) -> Result<(), String> {
+    let (mut ids, materialized) = dirty_set(transaction)?;
+    let inserted = !ids.iter().any(|id| id == artwork_id);
+    if inserted {
+        ids.push(artwork_id.to_owned());
+        ids.sort();
+    }
+    if materialized || inserted {
+        write_dirty_ids(transaction, &ids)?;
+    }
+    Ok(())
+}
+
+/// 作品写事务之前置脏：根库小事务，写失败即上抛、中止本次作品写入。
+///
+/// 写前标记封住「作品事务已提交、投影还没应用或进程中止」的窗口：标记先落，重放
+/// 就不会漏掉这个作品。v6 单库没有 outbox，直接跳过。
+pub(crate) fn mark_dirty(handle: &storage::ArtworkHandle) -> Result<(), String> {
+    if !handle.is_split() {
+        return Ok(());
+    }
+    let mut connection = storage::open_repository(handle.repository_root())?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    mark_dirty_in_transaction(&transaction, handle.artwork_id())?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 投影应用成功后清掉本作品的标记；缺行时按「全部作品」落成显式集合。
+fn clear_dirty(connection: &mut Connection, artwork_id: &str) -> Result<(), String> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    let (mut ids, materialized) = dirty_set(&transaction)?;
+    let length = ids.len();
+    ids.retain(|id| id != artwork_id);
+    if materialized || ids.len() != length {
+        write_dirty_ids(&transaction, &ids)?;
+    }
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 全量校验后的脏集合校准：按刚读到的 outbox 状态修正**已扫过**的作品。
+///
+/// 正常打开不扫作品库，无法发现「标记干净但 outbox 非空」的漏标；`verify`、升级自检与
+/// 恢复校验本来就会逐库打开仓库内作品，借这次扫描把标记改准。外置作品不在扫描范围，
+/// 保留原标记；已删除作品的 ID 修剪掉。
+pub(crate) fn reconcile_dirty_after_scan(
+    root: &Path,
+    scanned: &[(String, bool)],
+) -> Result<(), String> {
+    let mut connection = storage::open_repository(root)?;
+    if !split_repository(&connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    let all = all_artwork_ids(&transaction)?;
+    let known = known_artworks(&all);
+    let mut ids = read_dirty_ids(&transaction)?.unwrap_or_else(|| all.clone());
+    prune_deleted(&mut ids, &known);
+    for (artwork_id, pending) in scanned {
+        if !known.contains(artwork_id.as_str()) {
+            continue;
+        }
+        let listed = ids.iter().any(|id| id == artwork_id);
+        match (pending, listed) {
+            (true, false) => ids.push(artwork_id.clone()),
+            (false, true) => ids.retain(|id| id != artwork_id),
+            _ => {}
+        }
+    }
+    ids.sort();
+    write_dirty_ids(&transaction, &ids)?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 从根库读「可能有待投影变更」的作品 ID，供跨作品聚合按需开库。
+///
+/// 缺行或读失败按全部作品处理（只用于快速判定，命中后仍要开库确认）；集合里指向
+/// 已删除作品的 ID 在这里跳过并修剪。
+#[allow(dead_code)] // 阶段 4 的备份统计与定向开库复用它。
+pub(crate) fn pending_projection_artwork_ids(root: &Path) -> Result<Vec<String>, String> {
+    let connection = storage::open_repository(root)?;
+    if !split_repository(&connection)? {
+        return Ok(Vec::new());
+    }
+    let all = all_artwork_ids(&connection)?;
+    let mut ids = match read_dirty_ids(&connection) {
+        Ok(Some(ids)) => ids,
+        Ok(None) => return Ok(all),
+        Err(error) => {
+            log::warn!("读取待投影标记失败，按全部作品处理：{error}");
+            return Ok(all);
+        }
+    };
+    if prune_deleted(&mut ids, &known_artworks(&all)) {
+        if let Err(error) = write_dirty_ids(&connection, &ids) {
+            log::warn!("修剪待投影标记失败，保留原值：{error}");
+        }
+    }
+    Ok(ids)
+}
+
 struct PendingProjection {
     seq: i64,
     change_kind: String,
@@ -71,33 +290,61 @@ struct PendingProjection {
 /// 非 v7 仓库没有 outbox，直接返回 0；作品库缺失或损坏时返回错误，由调用方决定
 /// 是否把它记为「该作品不可用」并继续其它作品。
 pub(crate) fn apply_artwork(root: &Path, artwork_id: &str) -> Result<usize, String> {
-    if !storage::is_split_repository(root)? {
+    let mut root_connection = storage::open_repository(root)?;
+    if !split_repository(&root_connection)? {
         return Ok(0);
     }
+    apply_split_artwork(&mut root_connection, root, artwork_id)
+}
+
+/// 在调用方给出的根库连接上应用一个作品；根库连接在整轮重放里复用。
+///
+/// 待处理行按批次应用，全部应用成功后在同一根库连接上清掉该作品的脏标记；任何
+/// 一步失败都保持标记，下一次重放按幂等 upsert 继续收敛。
+fn apply_split_artwork(
+    root_connection: &mut Connection,
+    root: &Path,
+    artwork_id: &str,
+) -> Result<usize, String> {
+    #[cfg(test)]
+    ARTWORK_OPEN_PROBE.with(|opens| opens.set(opens.get() + 1));
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
     let mut artwork_connection = handle.open()?;
-    // 根库连接在整轮重放里复用：一批一次事务已经保证了写入粒度，不必每批重开。
-    let mut root_connection = storage::open_repository(root)?;
     let mut applied = 0;
     loop {
         let rows = load_batch(&artwork_connection)?;
         if rows.is_empty() {
             break;
         }
-        apply_batch(&mut root_connection, &artwork_connection, &rows)?;
+        apply_batch(root_connection, &artwork_connection, &rows)?;
         delete_applied(&mut artwork_connection, &rows)?;
         applied += rows.len();
         if rows.len() < replay_batch() {
             break;
         }
     }
+    clear_dirty(root_connection, artwork_id)?;
     Ok(applied)
 }
 
-/// 作品库提交后的立即重放入口。失败只记日志：待处理行仍在，下次打开、启动或
-/// 后台重放会收敛；不要让投影滞后把已经成功的业务写入变成错误。
+/// 作品库提交后的立即重放入口。失败只记日志：待处理行仍在、标记也保持脏，下次
+/// 打开、启动或后台重放会收敛；不要让投影滞后把已经成功的业务写入变成错误。
 pub(crate) fn apply_after_write(handle: &storage::ArtworkHandle) {
-    if let Err(error) = apply_artwork(handle.repository_root(), handle.artwork_id()) {
+    if !handle.is_split() {
+        return;
+    }
+    let root = handle.repository_root();
+    let mut root_connection = match storage::open_repository(root) {
+        Ok(connection) => connection,
+        Err(error) => {
+            log::warn!(
+                "作品 {} 的投影重放失败，待下次打开或启动继续：{error}",
+                handle.artwork_id()
+            );
+            return;
+        }
+    };
+    if let Err(error) = apply_split_artwork(&mut root_connection, root, handle.artwork_id()) {
         log::warn!(
             "作品 {} 的投影重放失败，待下次打开或启动继续：{error}",
             handle.artwork_id()
@@ -105,17 +352,33 @@ pub(crate) fn apply_after_write(handle: &storage::ArtworkHandle) {
     }
 }
 
-/// 启动时对全部作品库重放待投影变更。
+/// 启动时重放「可能有待投影变更」的作品，干净作品不再打开作品库。
 ///
-/// 单个作品失败只记日志并继续：投影滞后不会让仓库不可打开，下一次打开该作品或
-/// 下一次启动会继续收敛。根库本身不可读时才返回错误。
-#[allow(dead_code)] // 启动路由在批 4/5 接线；批 6 先提供重放入口与测试。
+/// 脏集合从根库读：有标记行就只处理集合里的作品；缺行（旧仓库）或读失败时按全部
+/// 作品处理，并把集合落回根库，成功应用的作品逐个移出。单个作品失败只记日志并
+/// 保留它的标记，下一次打开或启动继续收敛；根库本身不可读时才返回错误。
 pub(crate) fn replay_all(root: &Path) -> Result<(), String> {
-    if !storage::is_split_repository(root)? {
+    let mut root_connection = storage::open_repository(root)?;
+    if !split_repository(&root_connection)? {
         return Ok(());
     }
-    for artwork_id in crate::library::artwork_ids(root)? {
-        if let Err(error) = apply_artwork(root, &artwork_id) {
+    let all = all_artwork_ids(&root_connection)?;
+    // 缺行（旧仓库）与读失败都按全部作品重放，并把集合落成显式列表。
+    let (mut ids, materialized) = match dirty_set(&root_connection) {
+        Ok(set) => set,
+        Err(error) => {
+            log::warn!("读取待投影标记失败，按全部作品重放：{error}");
+            (all.clone(), true)
+        }
+    };
+    let pruned = prune_deleted(&mut ids, &known_artworks(&all));
+    if materialized || pruned {
+        if let Err(error) = write_dirty_ids(&root_connection, &ids) {
+            log::warn!("写入待投影标记失败，本次仍按集合重放：{error}");
+        }
+    }
+    for artwork_id in &ids {
+        if let Err(error) = apply_split_artwork(&mut root_connection, root, artwork_id) {
             log::warn!("作品 {artwork_id} 的投影重放失败，待下次打开或启动继续：{error}");
         }
     }
@@ -910,6 +1173,70 @@ mod tests {
     }
 
     #[test]
+    fn commit_drains_every_pending_change_in_one_replay() {
+        use crate::history::{HistoryCommit, SourceBaseline};
+
+        let fixture = SplitFixture::new();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        // 预置一个非零的快速命中计数：清零落在提交事务里，随同一条待投影行应用。
+        artwork
+            .execute(
+                "UPDATE branches SET quick_hit_count = 4 WHERE id = ?1",
+                [&fixture.branch_id],
+            )
+            .unwrap();
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        let digest = "c".repeat(64);
+        crate::history::commit(
+            &handle,
+            HistoryCommit {
+                id: "00000000-0000-4000-8000-000000000001",
+                branch_id: &fixture.branch_id,
+                parent_id: None,
+                title: "First",
+                note: "",
+                commit_kind: "manual",
+                created_ms: 1,
+                logical_size: 7,
+                chunk_file_size: 7,
+                sha256: &digest,
+                chunk_count: 1,
+                snapshot_path: "artworks/first.lbc",
+                delta_path: None,
+                delta_size: None,
+                source_baseline: Some(SourceBaseline {
+                    size: 7,
+                    fingerprint: Some(9),
+                }),
+                thumbnail: None,
+                thumbnail_version: None,
+            },
+        )
+        .unwrap();
+
+        // 提交事务自己重放了一次：作品库 outbox 已空，根库同时拿到分支状态、
+        // 工作文件基线与清零后的计数。
+        assert_eq!(pending_count(&artwork), 0);
+        let root = fixture.root_connection();
+        let indexed: (Option<i64>, i64) = root
+            .query_row(
+                "SELECT last_source_size, quick_hit_count FROM branch_index WHERE branch_id = ?1",
+                [&fixture.branch_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(indexed, (Some(7), 0));
+        // 提交前置脏、应用成功后清标记：重放一轮后仓库回到干净状态。
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+        // 再重放一次没有可应用的行：证明提交那一轮已经把全部待处理行应用完。
+        assert_eq!(
+            apply_artwork(&fixture.root, &fixture.artwork_id).unwrap(),
+            0
+        );
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+    }
+
+    #[test]
     fn replay_all_covers_every_artwork() {
         let fixture = SplitFixture::new();
         let second = fixture.add_artwork("Second", 1, false);
@@ -920,5 +1247,98 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM branch_index", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2);
+    }
+
+    fn dirty_ids(root: &Path) -> Option<Vec<String>> {
+        read_dirty_ids(&storage::open_repository(root).unwrap()).unwrap()
+    }
+
+    /// 干净作品不进重放：启动不再为没有待投影行的作品逐个开库。
+    #[test]
+    fn replay_all_only_opens_dirty_artworks() {
+        let fixture = SplitFixture::new();
+        let second = fixture.add_artwork("Second", 1, false);
+        fixture.insert_branch(&second, "Main");
+        apply_artwork(&fixture.root, &fixture.artwork_id).unwrap();
+        apply_artwork(&fixture.root, &second).unwrap();
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+
+        reset_artwork_open_probe();
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(artwork_open_probe(), 0, "干净作品不应被打开");
+    }
+
+    /// 标记脏、outbox 已空：重放打开作品确认没有待处理行，然后清掉标记，仓库收敛。
+    #[test]
+    fn dirty_marker_with_empty_outbox_self_heals() {
+        let clean = SplitFixture::new();
+        apply_artwork(&clean.root, &clean.artwork_id).unwrap();
+        write_dirty_ids(&clean.root_connection(), &[clean.artwork_id.clone()]).unwrap();
+        reset_artwork_open_probe();
+        replay_all(&clean.root).unwrap();
+        assert_eq!(artwork_open_probe(), 1);
+        assert_eq!(dirty_ids(&clean.root), Some(Vec::new()));
+    }
+
+    /// 旧仓库没有标记行：全部作品按脏处理；第一次写前置脏会把集合落成显式列表。
+    #[test]
+    fn mark_dirty_materializes_old_repository() {
+        let fixture = SplitFixture::new();
+        let second = fixture.add_artwork("Second", 1, false);
+        fixture.insert_branch(&second, "Main");
+        assert_eq!(dirty_ids(&fixture.root), None);
+
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        mark_dirty(&handle).unwrap();
+
+        let mut expected = vec![fixture.artwork_id.clone(), second];
+        expected.sort();
+        assert_eq!(dirty_ids(&fixture.root), Some(expected));
+    }
+
+    /// 应用失败时标记保持脏，下一次重放继续尝试。
+    #[test]
+    fn failed_apply_keeps_artwork_dirty() {
+        let fixture = SplitFixture::new();
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        mark_dirty(&handle).unwrap();
+        let mut database = fixture.root.join("artworks").join(&fixture.artwork_id);
+        database.push(storage::ARTWORK_DATABASE_NAME);
+        std::fs::rename(&database, database.with_extension("missing")).unwrap();
+
+        assert!(apply_artwork(&fixture.root, &fixture.artwork_id).is_err());
+        assert_eq!(
+            dirty_ids(&fixture.root),
+            Some(vec![fixture.artwork_id.clone()])
+        );
+    }
+
+    /// 全量扫描后的校准能把漏标记的作品补回集合，也能把已排空的作品移出。
+    #[test]
+    fn full_scan_reconcile_repairs_the_marker_both_ways() {
+        let fixture = SplitFixture::new();
+        // 标记干净但 outbox 非空：全量扫描按实际状态补回脏集合，随后重放应用。
+        write_dirty_ids(&fixture.root_connection(), &[]).unwrap();
+        reconcile_dirty_after_scan(&fixture.root, &[(fixture.artwork_id.clone(), true)]).unwrap();
+        assert_eq!(
+            dirty_ids(&fixture.root),
+            Some(vec![fixture.artwork_id.clone()])
+        );
+        reset_artwork_open_probe();
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(artwork_open_probe(), 1);
+        assert_eq!(
+            pending_count(&fixture.artwork_connection(&fixture.artwork_id)),
+            0
+        );
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+
+        // 标记脏但 outbox 已空：全量扫描把该作品移出集合，不必再开库。
+        write_dirty_ids(&fixture.root_connection(), &[fixture.artwork_id.clone()]).unwrap();
+        reconcile_dirty_after_scan(&fixture.root, &[(fixture.artwork_id.clone(), false)]).unwrap();
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+        reset_artwork_open_probe();
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(artwork_open_probe(), 0);
     }
 }

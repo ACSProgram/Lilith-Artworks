@@ -18,8 +18,8 @@ pub(crate) use model::{
     classify_verify_failure, ArtworkBranch, ArtworkHistory, BackupDisableNoticeTarget,
     BranchDeletion, BranchRecord, CheckMode, CompactionTarget, ForkBranchRequest, HistoryCommit,
     HistoryDeletion, HistoryNode, HistoryRecord, NodePreview, NodeVerifyIssue,
-    RenameHistoryNodeRequest, ScheduledBranch, UpdateBranchBackupRequest, VerifyChainNode,
-    VerifyNodeTarget, VERIFY_MISSING_MARKER, VERIFY_UNVERIFIABLE_MARKER,
+    RenameHistoryNodeRequest, ScheduledBranch, SourceBaseline, UpdateBranchBackupRequest,
+    VerifyChainNode, VerifyNodeTarget, VERIFY_MISSING_MARKER, VERIFY_UNVERIFIABLE_MARKER,
 };
 pub(crate) use repository::{
     apply_compaction, artwork_directory, checkpoint_snapshot_holder, commit, compaction_target,
@@ -32,7 +32,7 @@ pub(crate) use schedule_repository::{
     acknowledge_backup_disable_notices, count_scheduled_files, latest_history_write_ms,
     list_scheduled, load_scheduled, load_source_metadata, mark_unchanged,
     next_backup_disable_notice_target, record_branch_failure, record_check_result,
-    record_source_metadata, reset_quick_hit_count, BranchFailure,
+    record_source_metadata, BranchFailure,
 };
 pub(crate) use verification_repository::{
     artwork_verification_inventory, branch_verification_inventory, clear_branch_verify_errors,

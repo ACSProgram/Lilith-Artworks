@@ -97,6 +97,7 @@ pub(crate) fn insert_final_artifact(
     artifact: &NewFinalArtifact<'_>,
     cleanup_id: &str,
 ) -> Result<(), String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let current_head: Option<String> = transaction
@@ -212,6 +213,7 @@ pub(crate) fn remove_artifact(
     handle: &ArtworkHandle,
     branch_id: &str,
 ) -> Result<RemovedPublication, String> {
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artifact: Option<(String, String)> = transaction

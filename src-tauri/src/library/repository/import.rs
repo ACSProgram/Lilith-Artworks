@@ -196,6 +196,12 @@ fn create_artwork_in_place(
         // 投影滞后不影响导入成功：树仍可见，下一次打开或启动会收敛。
         log::warn!("导入作品 {artwork_id} 后投影重建失败，待重放：{error}");
     }
+    // 作品库创建时写首条分支会留下一条待投影行；重建完投影后再把 outbox 排空，
+    // 同时清掉根库脏标记。失败只记日志，标记保持脏，下次打开继续收敛。
+    match storage::ArtworkHandle::new(root, &artwork_id) {
+        Ok(handle) => projection::apply_after_write(&handle),
+        Err(error) => log::warn!("导入作品 {artwork_id} 后无法解析句柄，保留脏标记：{error}"),
+    }
     Ok(artwork_id)
 }
 
@@ -259,6 +265,12 @@ fn claim_existing_artwork(
     )?;
     drop(session);
     storage::invalidate_artwork_roots(root);
+    // 认领只重建投影、不消费 outbox；把作品库里可能带过来的待投影行排空并清掉
+    // 脏标记。失败只记日志，标记保持脏，下次打开继续收敛。
+    match storage::ArtworkHandle::new(root, &artwork_id) {
+        Ok(handle) => projection::apply_after_write(&handle),
+        Err(error) => log::warn!("认领作品 {artwork_id} 后无法解析句柄，保留脏标记：{error}"),
+    }
     Ok(artwork_id)
 }
 
@@ -305,6 +317,7 @@ fn write_claim_rows(
         .map_err(storage::database_error)?;
     // 认领的作品可能已带分支与认证记录：两份根库投影都要按作品库重建，
     // 否则认证搜索会一直漏掉它，直到用户手动重建索引。
+    crate::projection::mark_dirty_in_transaction(&transaction, artwork_id)?;
     projection::write_branch_index(&transaction, artwork_connection, artwork_id)?;
     projection::write_certification_index(&transaction, artwork_connection, artwork_id)?;
     discard_stale_external_cleanup(&transaction, directory_value, "文件夹已重新导入")?;
@@ -556,6 +569,9 @@ fn write_root_rows(
             params![artwork_id, now, storage_root],
         )
         .map_err(storage::database_error)?;
+    // 新建/认领的作品不走 outbox 之后的 apply 路径，必须在同一个根库事务里置脏；
+    // 漏标会让该作品永久跳过重放。
+    crate::projection::mark_dirty_in_transaction(&transaction, artwork_id)?;
     if let Some(storage_root) = storage_root {
         discard_stale_external_cleanup(&transaction, storage_root, "文件夹已重新导入")?;
     }

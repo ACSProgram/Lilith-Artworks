@@ -133,7 +133,9 @@ pub(crate) fn validate_v7_root(root: &Path) -> Result<(), String> {
 /// 校验一个 v7 仓库：根库与全部作品库可打开、身份一致、完整性与外键通过。
 ///
 /// 升级执行器首次打开新仓库后的自检（批 4）复用这里；`migration_failed_reason` 非空的
-/// 作品没有作品库，跳过它们的库校验。
+/// 作品没有作品库，跳过它们的库校验。逐库打开的同时按 `pending_projection` 的实际状态
+/// 校准根库脏标记（`projection::reconcile_dirty_after_scan`）；外置作品不在本次扫描范围，
+/// 保留原标记。
 pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
     let connection = storage::open_database(&storage::database_path(root))?;
     validate_database(&connection, "根库")?;
@@ -144,6 +146,7 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
 
     // 只校验仓库目录内的作品：外置作品的作品库在别的盘上，是否可用由那块盘决定。
     // 整仓备份的副本里也不含它们，不能因为盘没插就让「仓库损坏 / 备份失败」。
+    let mut pending_marks = Vec::new();
     for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
         let artwork = handle
@@ -155,7 +158,16 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
                 "作品 {artwork_id} 的作品库版本不是 v{V7_SCHEMA_VERSION}"
             ));
         }
+        let pending: i64 = artwork
+            .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage::database_error)?;
+        pending_marks.push((artwork_id, pending > 0));
     }
+    // 这次全量扫描顺带校准根库脏标记：正常打开不扫作品库，无法发现漏标；自检与
+    // 恢复校验既然已经逐库打开，就按实际 outbox 状态把标记改准，再交给重放收敛。
+    crate::projection::reconcile_dirty_after_scan(root, &pending_marks)?;
     Ok(())
 }
 

@@ -149,6 +149,7 @@ pub(crate) fn create_branch(
     let artwork_id = handle.artwork_id();
     let (source_display, source_key) =
         storage::normalize_source_path(handle.repository_root(), source_path)?;
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     // 分支行与起点 checkpoint 标记必须同进同退：只插入分支而没固化起点，会让
     // 新分支依赖一个可能在后续提交中释放 snapshot 的父节点。
@@ -226,6 +227,7 @@ pub(crate) fn update_branch(
         )?),
         None => None,
     };
+    crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let branch = transaction

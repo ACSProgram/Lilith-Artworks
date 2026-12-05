@@ -266,6 +266,18 @@ pub(crate) struct BackupDisableNoticeTarget {
     pub(crate) branch_id: String,
 }
 
+/// 提交时随同一事务写入的工作文件基线。
+///
+/// `size` 对应 `branches.last_source_size`；`fingerprint` 存进
+/// `branches.last_source_modified_ms`，`None` 表示本次读不到可用指纹，快速检查会
+/// 自然退回全量。提交路径带上它，是为了让「分支状态」与「工作文件基线」在同一次
+/// 根库投影重放里一起落地。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SourceBaseline {
+    pub(crate) size: u64,
+    pub(crate) fingerprint: Option<i64>,
+}
+
 pub(crate) struct HistoryCommit<'a> {
     pub(crate) id: &'a str,
     pub(crate) branch_id: &'a str,
@@ -281,6 +293,9 @@ pub(crate) struct HistoryCommit<'a> {
     pub(crate) snapshot_path: &'a str,
     pub(crate) delta_path: Option<&'a str>,
     pub(crate) delta_size: Option<u64>,
+    /// 工作文件基线；`None` 表示调用方不在这个事务里写分支的
+    /// `last_source_size` / `last_source_modified_ms`。
+    pub(crate) source_baseline: Option<SourceBaseline>,
     /// Optional derived preview. Stored with the node row and never part of
     /// the ChunkFile content or its digest.
     pub(crate) thumbnail: Option<&'a [u8]>,

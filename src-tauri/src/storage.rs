@@ -903,6 +903,14 @@ impl ArtworkHandle {
         self.external
     }
 
+    /// 该句柄是否落在 v7 每作品一库（构造时读到的根库版本）。
+    ///
+    /// 只用于挑选作品库连接与投影分支；版本不符的仓库在真正打开作品库时仍由
+    /// [`Self::open`] 的版本守卫拒绝。
+    pub(crate) fn is_split(&self) -> bool {
+        !self.legacy_paths
+    }
+
     pub(crate) fn repository_root(&self) -> &Path {
         &self.repository_root
     }

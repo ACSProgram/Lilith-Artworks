@@ -36,7 +36,9 @@
   对比报告）；长期回归对照用 `stress_bench`。
 - 性能现状：2026-12-05 在 `0.4.0-alpha.4` 上复跑压力测试（不含 `manual` 档），可靠性断言全绿，
   但 `stress_bench` 的 P4 / P6 / P7 超严格门、`stress_scale` 的 D3 与 0.3 差一个数量级；成因、
-  证据与修复计划见 `todo.md` 的 P1 与 `2026-12-05-0.4-performance-remediation.md`，本轮未刷新基线。
+  证据与修复计划见 `todo.md` 的 P1 与 `2026-12-05-0.4-performance-remediation.md`。修复计划
+  阶段 1（提交路径收敛）与阶段 2（根库待投影标记、只重放脏作品、复用根连接）已实施并通过库内
+  测试，尚未复跑；阶段 3–6 待实施，基线仍未刷新。
 - 运行要求：Windows + WebView2；素材板另需支持 WebGPU 与 BC7 纹理压缩的图形适配器（见
   `README.md` 的「运行环境」）。
 - 签名：Authenticode 证书当前不可用，按发行政策走未签名发布并在发布说明中披露 SmartScreen

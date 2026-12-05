@@ -259,6 +259,9 @@ fn create_split_artwork(
                 params![artwork_id, now],
             )
             .map_err(database_error)?;
+        // 新建作品一次性重建投影、不走 outbox 之后的 apply：在同一个根库事务里
+        // 置脏，漏标会让该作品永久跳过重放。
+        crate::projection::mark_dirty_in_transaction(&transaction, &artwork_id)?;
         transaction.commit().map_err(database_error)
     })();
     if let Err(error) = root_result {
