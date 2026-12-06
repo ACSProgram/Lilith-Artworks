@@ -37,6 +37,7 @@ pub(crate) use schedule_repository::{
 };
 pub(crate) use schedule_summary::{
     compute as compute_schedule_summary,
+    mark_unknown_logged as mark_schedule_summary_unknown_logged,
     refresh_for_artwork as refresh_schedule_summary_for_artwork,
     refresh_for_handle as refresh_schedule_summary, store as store_schedule_summary,
     ArtworkScheduleSummary,

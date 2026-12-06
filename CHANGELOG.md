@@ -33,11 +33,12 @@ entries for the reader; they are not a template every entry has to fill.
   history write time and oldest pending-verification time), refreshed when history content changes or
   verification completes, so the scheduler and idle verification read it and open artwork databases
   only for real candidates; a repository with nothing pending now opens no artwork database per round.
-  A missing summary is treated as "may have a candidate", and a failed refresh is stored as an explicit
-  unknown value that is read the same way instead of trusting a stale "nothing pending", so no
-  verification is skipped; such a refresh failure is logged and never turns an already committed
-  checkpoint replacement into an error, and an unreachable artwork root is backed off for five minutes
-  instead of being retried every round.
+  A missing summary is treated as "may have a candidate", and a failed refresh or index replay is
+  stored as an explicit unknown value that is read the same way instead of trusting a stale "nothing
+  pending", so no verification is skipped; a stored value that cannot be parsed decodes the same way
+  rather than as a definite "nothing pending"; such a refresh failure is logged and never turns an
+  already committed checkpoint replacement into an error, and an unreachable artwork root is backed
+  off for five minutes instead of being retried every round.
 - File cleanup, its queue list and the pending count no longer open every artwork database. The root
   database records which artworks may still hold cleanup entries (`repository_meta.cleanup_dirty`),
   marked before the artwork write that enqueues them and recalibrated from each artwork's actual queue
@@ -52,8 +53,9 @@ entries for the reader; they are not a template every entry has to fill.
   the marked in-repository artworks otherwise.
 - The storage overview keeps an in-process cache per repository. It is reused while the root database
   and every artwork database (including their WAL files) are unchanged, so reopening the page opens no
-  artwork database; any commit, deletion, import or publication changes at least one of those files
-  and invalidates it. The refresh button forces a recomputation.
+  database at all; any commit, deletion, import or publication changes at least one of those files and
+  invalidates it. The file timestamps are taken before any database is read, so a write during a
+  recomputation cannot be captured as a fresh cache. The refresh button forces a recomputation.
 
 ## 0.4.0-alpha.4 - 2026-12-04
 

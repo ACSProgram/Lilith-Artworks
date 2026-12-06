@@ -507,36 +507,28 @@ impl VerificationWriter {
     pub(crate) fn finish(mut self) -> Result<(), String> {
         self.commit_pending()?;
         // 校验结论改变待校验集合：按作品库权威值回写根库摘要。失败只记日志——
-        // 摘要缺行时读侧按「未知」保守处理，下一次历史写入会把它改准。
+        // 重算或回写失败都会尽力标成「未知」，读侧按可能有候选处理，下一次历史
+        // 写入会把它改准。
         let Some((root, artwork_id)) = self.summary_target.take() else {
             return Ok(());
         };
-        let summary = match super::schedule_summary::compute(&self.connection) {
-            Ok(summary) => summary,
-            Err(error) => {
-                log::warn!("回写作品 {artwork_id} 的校验摘要失败，标成未知待下一次重算：{error}");
-                drop(self.connection);
-                if let Ok(root_connection) = crate::storage::open_repository(&root) {
-                    if let Err(mark_error) =
-                        super::schedule_summary::store_unknown(&root_connection, &artwork_id)
-                    {
-                        log::warn!(
-                            "标记作品 {artwork_id} 的调度摘要为未知失败，保留旧值：{mark_error}"
-                        );
-                    }
-                }
-                return Ok(());
-            }
-        };
+        let summary = super::schedule_summary::compute(&self.connection);
         // 先释放作品库连接再开根库，避免持有两个库连接时与投影重放交叉。
         drop(self.connection);
-        let result = crate::storage::open_repository(&root)
-            .map_err(|error| format!("{error}"))
-            .and_then(|root_connection| {
-                super::schedule_summary::store(&root_connection, &artwork_id, &summary)
-            });
+        let root_connection = crate::storage::open_repository(&root);
+        let result = match (&summary, &root_connection) {
+            (Ok(summary), Ok(connection)) => {
+                super::schedule_summary::store_or_mark_unknown(connection, &artwork_id, summary)
+            }
+            // 重算失败同样不能让旧值继续生效：直接标成「未知」。
+            (Err(error), Ok(connection)) => {
+                super::schedule_summary::mark_unknown_logged(connection, &artwork_id);
+                Err(error.clone())
+            }
+            (_, Err(error)) => Err(format!("根库不可用：{error}")),
+        };
         if let Err(error) = result {
-            log::warn!("回写作品 {artwork_id} 的校验摘要失败，保留旧值，下一次写入会改准：{error}");
+            log::warn!("回写作品 {artwork_id} 的校验摘要失败，下一次重算会改准：{error}");
         }
         Ok(())
     }

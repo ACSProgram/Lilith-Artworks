@@ -43,16 +43,16 @@ const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
 const EXIT_CANCELLED: i32 = 2;
 
-/// 进程级闸门。两处为测试而设的标记点（[`commit_marker`] 与 [`auth_checkpoint`]）
-/// 需要它，而它们位于领域函数内部、拿不到调用栈上的闸门。一个无头进程只执行一条
-/// 命令，因此进程级单例足够，不必层层传参。
+/// 进程级闸门。三处为测试而设的标记点（[`commit_marker`]、[`auth_checkpoint`] 与
+/// [`projection_checkpoint`]）需要它，而它们位于领域函数内部、拿不到调用栈上的闸门。
+/// 一个无头进程只执行一条命令，因此进程级单例足够，不必层层传参。
 static INTERLOCK: OnceLock<Interlock> = OnceLock::new();
 
 /// 「事务已 BEGIN、INSERT 已写、尚未 COMMIT」的强杀/取消标记点。
 ///
-/// 这是为测试而触及产品代码的**两处**标记点之一（另一处是 [`auth_checkpoint`]）：
-/// `history::commit` 在 `transaction.commit()` 之前调用它，调用点本身由
-/// `feature = "headless"` 门控，因此发布产物中不存在、GUI 路径行为逐位不变。
+/// 这是为测试而触及产品代码的**三处**标记点之一（另两处是 [`auth_checkpoint`] 与
+/// [`projection_checkpoint`]）：`history::commit` 在 `transaction.commit()` 之前调用它，
+/// 调用点本身由 `feature = "headless"` 门控，因此发布产物中不存在、GUI 路径行为逐位不变。
 ///
 /// 返回「此刻是否已请求取消」：调用方据此放弃提交，让未提交事务被整体丢弃。
 /// 无头进程没有开闸门时只写一行 marker 并立即返回 `false`。
@@ -68,7 +68,7 @@ pub(crate) fn commit_marker() -> bool {
 
 /// 认证流水线的取消检查点（渲染 / 编码 / 签名）。
 ///
-/// 与 [`commit_marker`] 同一范式，是两处为测试而触及产品代码的标记点中的**第二处**：
+/// 与 [`commit_marker`] 同一范式，是三处为测试而触及产品代码的标记点中的**第二处**：
 /// 调用点在领域函数 `authenticity::rendition` 内部、由 `feature = "headless"` 门控，
 /// 发布产物中不存在，GUI 路径行为逐位不变。
 /// 返回「此刻是否已请求取消」，调用方据此放弃发布。
@@ -79,6 +79,26 @@ pub(crate) fn auth_checkpoint(stage: &str) -> bool {
             interlock.checkpoint()
         }
         None => false,
+    }
+}
+
+/// 投影重放的强杀/取消标记点（第三处，与 [`commit_marker`] 同一范式）。
+///
+/// 只埋两个位置：`apply_split_artwork` 里「根库已写入待处理行所指的投影、作品库还没删
+/// 这些行」与「待处理行已删、脏标记还没清」。这两个窗口是重放**唯一**可能留下半应用
+/// 状态的地方，其余步骤要么同事务、要么幂等可重放。
+///
+/// 与其他标记点不同，这里默认**不写**任何 marker：投影重放发生在每条命令的仓库打开
+/// 路径上，无条件写行会让所有既有的按序号定位的取消用例整体错位。只有测试显式传入
+/// `--projection-checkpoints` 时才生效；调用点同样由 `feature = "headless"` 门控。
+/// 返回「此刻是否已请求取消」，调用方据此放弃本次重放（脏标记保持，下次打开继续）。
+pub(crate) fn projection_checkpoint(stage: &str) -> bool {
+    match INTERLOCK.get() {
+        Some(interlock) if interlock.projection_checkpoints => {
+            interlock.stage(stage);
+            interlock.checkpoint()
+        }
+        _ => false,
     }
 }
 
@@ -233,6 +253,7 @@ fn usage() -> String {
          \x20 --marker <file>      逐阶段追加阶段名，供测试决定何时干预\n\
          \x20 --cancel-on-stdin    每个取消检查点写 marker 后阻塞等待 stdin 的\n\
          \x20                      cancel/continue（EOF 视为取消）\n\
+         \x20 --projection-checkpoints 额外发投影重放的强杀/取消标记点（压测专用）\n\
          \x20 --peak-memory <file> 结束时写入自身峰值内存\n",
     );
     // 子命令专用选项只在 --help 里概览，具体取值由调用方与 tests/ 保证。
@@ -281,6 +302,10 @@ struct Options {
     result: Option<PathBuf>,
     marker: Option<PathBuf>,
     cancel_on_stdin: bool,
+    /// 是否发投影重放的强杀/取消标记点（`--projection-checkpoints`）。默认关闭：
+    /// 重放发生在每条命令的仓库打开路径上，默认开启会让既有的按序号定位的取消用例
+    /// 整体错位。只有 `stress_crash` / `stress_cancel` 的投影窗口用例显式打开。
+    projection_checkpoints: bool,
     peak_memory: Option<PathBuf>,
     /// 新写入 ChunkFile 的格式覆盖：`Some(false)` = v1、`Some(true)` = v2、
     /// `None` = 跟随设置默认（无头构造即 v2）。只影响本进程此后写出的
@@ -355,11 +380,17 @@ impl Options {
             .ok_or("缺少子命令")?;
         let mut values = HashMap::new();
         let mut cancel_on_stdin = false;
+        let mut projection_checkpoints = false;
         let mut index = 1;
         while index < args.len() {
             let argument = args[index].clone();
             if argument == "--cancel-on-stdin" {
                 cancel_on_stdin = true;
+                index += 1;
+                continue;
+            }
+            if argument == "--projection-checkpoints" {
+                projection_checkpoints = true;
                 index += 1;
                 continue;
             }
@@ -425,6 +456,7 @@ impl Options {
             result: values.get("result").map(PathBuf::from),
             marker: values.get("marker").map(PathBuf::from),
             cancel_on_stdin,
+            projection_checkpoints,
             peak_memory: values.get("peak-memory").map(PathBuf::from),
             chunk_format,
             values,
@@ -628,6 +660,8 @@ struct Interlock {
     last_stage: Mutex<String>,
     /// 上次写进标记文件的进度阶段名。进度回调逐块触发，标记行只在阶段切换时写。
     written_stage: Mutex<String>,
+    /// 是否发投影重放的标记点；见 [`projection_checkpoint`]。
+    projection_checkpoints: bool,
 }
 
 impl Interlock {
@@ -658,6 +692,7 @@ impl Interlock {
             cancelled: AtomicBool::new(false),
             last_stage: Mutex::new(String::new()),
             written_stage: Mutex::new(String::new()),
+            projection_checkpoints: options.projection_checkpoints,
         })
     }
 

@@ -5,7 +5,8 @@
 //! 到根库投影，成功后再从作品库删除这些行：
 //!
 //! - 根库应用失败（根库忙、进程崩溃、删除确认失败）不影响正确性：待处理行还在，
-//!   下一次打开作品、启动全量重放或后台修复会重新执行；
+//!   下一次打开作品、启动全量重放或后台修复会重新执行；历史写入的重放失败还会把
+//!   该作品的调度摘要标成「未知」，空闲校验因此不会按旧摘要跳过它；
 //! - upsert 与 delete 都是幂等的，重复执行结果一致；
 //! - 只复制跨作品热路径需要的字段，详情仍回作品库取。
 //!
@@ -296,6 +297,15 @@ fn apply_split_artwork(
             break;
         }
         apply_batch(root_connection, &artwork_connection, &rows)?;
+        // 无头测试的强杀标记点：根库投影已提交、作品库待处理行尚未删除。仅存在于
+        // headless 构建，且只有测试显式打开 `--projection-checkpoints` 时才发 marker；
+        // 强杀或取消后待处理行与脏标记都还在，下一次重放按幂等 upsert 重新应用同一批行。
+        #[cfg(feature = "headless")]
+        if crate::headless::projection_checkpoint(&format!(
+            "投影已应用，待处理行未删除 artwork={artwork_id}"
+        )) {
+            return Err("投影重放已取消".into());
+        }
         delete_applied(&mut artwork_connection, &rows)?;
         applied += rows.len();
         if rows.len() < replay_batch() {
@@ -312,6 +322,14 @@ fn apply_split_artwork(
     // 清理标记按队列实际状态复核：写前置脏保住了崩溃窗口，这里让收敛后的普通
     // 提交不必长期留在集合里（每次清理都白开一次库）。
     let cleanup_pending = crate::cleanup::pending_count_with_connection(&artwork_connection)? != 0;
+    // 强杀标记点：待处理行已删、脏标记未清。重开后重放会打开作品库确认队列为空，
+    // 然后清掉标记，不会重复应用；取消时同样保持脏，下一次打开继续收敛。
+    #[cfg(feature = "headless")]
+    if crate::headless::projection_checkpoint(&format!(
+        "待处理行已删除，脏标记未清除 artwork={artwork_id}"
+    )) {
+        return Err("投影重放已取消".into());
+    }
     clear_dirty(
         root_connection,
         artwork_id,
@@ -357,6 +375,15 @@ fn apply_after_write_impl(handle: &storage::ArtworkHandle, refresh_summary: bool
             "作品 {} 的投影重放失败，待下次打开或启动继续：{error}",
             handle.artwork_id()
         );
+        // 历史写入的重放失败时摘要也来不及重算：旧的「确定没有待校验」会让空闲校验
+        // 跳过这个作品。尽力标成「未知」，读侧按可能有候选保守处理；标不进去只记
+        // 日志——根库此时仍可能繁忙，不能反过来让已经提交的业务写入失败。
+        if refresh_summary {
+            crate::history::mark_schedule_summary_unknown_logged(
+                &root_connection,
+                handle.artwork_id(),
+            );
+        }
     }
 }
 
@@ -388,6 +415,7 @@ pub(crate) fn replay_all(root: &Path) -> Result<(), String> {
     for artwork_id in &ids {
         if let Err(error) = apply_split_artwork(&mut root_connection, root, artwork_id, true) {
             log::warn!("作品 {artwork_id} 的投影重放失败，待下次打开或启动继续：{error}");
+            crate::history::mark_schedule_summary_unknown_logged(&root_connection, artwork_id);
         }
     }
     Ok(())
@@ -1259,6 +1287,95 @@ mod tests {
 
     fn dirty_ids(root: &Path) -> Option<Vec<String>> {
         read_dirty_ids(&storage::open_repository(root).unwrap()).unwrap()
+    }
+
+    fn branch_index_count(root: &Path) -> i64 {
+        storage::open_repository(root)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM branch_index", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// 强杀窗口「根库已应用、待处理行尚未删除」：重放会把同一批行再应用一次，
+    /// 幂等 upsert 不产生重复行，随后删行、清标记，仓库收敛。
+    #[test]
+    fn crash_after_projection_applied_replays_the_same_rows_idempotently() {
+        let fixture = SplitFixture::new();
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        mark_dirty(&handle).unwrap();
+        let mut root = fixture.root_connection();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        let rows = load_batch(&artwork).unwrap();
+        assert_eq!(rows.len(), 1);
+        // 半应用：根库已写入投影，作品库待处理行与脏标记都还在（模拟「应用后、
+        // 删除前」强杀）。
+        apply_batch(&mut root, &artwork, &rows).unwrap();
+        drop(root);
+        assert_eq!(pending_count(&artwork), 1);
+        assert_eq!(
+            dirty_ids(&fixture.root),
+            Some(vec![fixture.artwork_id.clone()])
+        );
+        assert_eq!(branch_index_count(&fixture.root), 1);
+
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(pending_count(&artwork), 0, "重放应删掉已应用的待处理行");
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+        assert_eq!(
+            branch_index_count(&fixture.root),
+            1,
+            "重复应用不得产生第二行"
+        );
+    }
+
+    /// 强杀窗口「待处理行已删除、脏标记未清除」：重放只打开作品库确认队列为空，
+    /// 不重复应用任何行，然后清掉标记。
+    #[test]
+    fn crash_before_clearing_the_marker_reapplies_nothing() {
+        let fixture = SplitFixture::new();
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        mark_dirty(&handle).unwrap();
+        let mut root = fixture.root_connection();
+        let mut artwork = fixture.artwork_connection(&fixture.artwork_id);
+        let rows = load_batch(&artwork).unwrap();
+        apply_batch(&mut root, &artwork, &rows).unwrap();
+        delete_applied(&mut artwork, &rows).unwrap();
+        drop(root);
+        assert_eq!(pending_count(&artwork), 0);
+        assert_eq!(
+            dirty_ids(&fixture.root),
+            Some(vec![fixture.artwork_id.clone()])
+        );
+
+        assert_eq!(
+            apply_artwork(&fixture.root, &fixture.artwork_id).unwrap(),
+            0,
+            "待处理行已空，不应再应用任何行"
+        );
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
+        assert_eq!(branch_index_count(&fixture.root), 1);
+    }
+
+    /// 漏标（标记干净、outbox 非空）在普通打开时不会自愈：启动重放不打开作品库，
+    /// 得靠全量校验把标记校准回来，随后重放才收敛。
+    #[test]
+    fn pending_outbox_with_clean_marker_is_repaired_only_by_full_scan() {
+        let fixture = SplitFixture::new();
+        write_dirty_ids(&fixture.root_connection(), &[]).unwrap();
+        let artwork = fixture.artwork_connection(&fixture.artwork_id);
+        assert_eq!(pending_count(&artwork), 1);
+
+        reset_artwork_open_probe();
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(artwork_open_probe(), 0, "普通打开不扫作品库");
+        assert_eq!(pending_count(&artwork), 1, "漏标的待处理行仍在");
+        assert_eq!(branch_index_count(&fixture.root), 0, "根库投影不会凭空补齐");
+
+        reconcile_dirty_after_scan(&fixture.root, &[(fixture.artwork_id.clone(), true)]).unwrap();
+        replay_all(&fixture.root).unwrap();
+        assert_eq!(pending_count(&artwork), 0);
+        assert_eq!(branch_index_count(&fixture.root), 1);
+        assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
     }
 
     /// 干净作品不进重放：启动不再为没有待投影行的作品逐个开库。

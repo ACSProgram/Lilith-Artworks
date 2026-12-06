@@ -9,7 +9,8 @@
 //! - 重开可用（`verify` 完整性与语义校验 + `scrub` 逐块摘要链校验）；
 //! - 同一仓库上重跑同一命令必须成功。
 //!
-//! 覆盖 `docs/planning/todo.md` 第二节「各处理阶段的取消边界」。
+//! 覆盖压力测试计划 `docs/planning/archive/plans/2026-10-04-stress-test.md` §11.1
+//! 的「各处理阶段的取消边界」。
 //!
 //! 运行：`cargo test --features headless --test stress_cancel`
 
@@ -409,6 +410,145 @@ fn a6_repository_scrub_cancellation_leaves_the_repository_unchanged() {
             "small",
             &outcome,
             json!({ "position": label }),
+        );
+    }
+}
+
+/// A7 投影重放检查点清单：打开 `--projection-checkpoints` 时，一次内容有变化的提交
+/// 在 6 枚提交检查点之后多出 2 枚投影检查点，阶段名依次是「投影已应用，待处理行
+/// 未删除」与「待处理行已删除，脏标记未清除」。
+///
+/// 与 A0 同理：`projection.rs` 的调用点一动，序号就整体移动，B6/B7 与 A8 的定位会
+/// 随之错位，这枚测试先失败并指向 `stress_support` 的 `PROJECTION_*` 常量。
+#[test]
+fn a7_projection_checkpoint_sequence_matches_the_documented_boundaries() {
+    let fixture = ArtworkFixture::new();
+    fixture.commit(96 * 1024, 1, "baseline");
+    write_work_file(&fixture.work, 80 * 1024, 2);
+    let outcome = fixture
+        .commit_command()
+        .arg("note", "projection boundary probe")
+        .projection_checkpoints()
+        .gate()
+        .finish();
+    outcome.expect_ok();
+
+    let indexes = outcome
+        .checkpoints
+        .iter()
+        .map(|checkpoint| checkpoint.index)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        indexes,
+        (1..=COMMIT_AND_PROJECTION_CHECKPOINTS).collect::<Vec<_>>(),
+        "提交 + 投影重放的检查点数量变了：核对 `projection.rs` 的两个强杀标记点，\
+         同步 `stress_support` 的 PROJECTION_* 常量与 B6/B7、A8 的注释。\n{}",
+        outcome.describe()
+    );
+    let stages = outcome.checkpoint_stages();
+    assert!(
+        stages[PROJECTION_AFTER_APPLY_CHECKPOINT - 1]
+            .1
+            .contains("投影已应用，待处理行未删除"),
+        "第 7 枚应是「根库已应用、待处理行未删除」：\n{}",
+        outcome.describe()
+    );
+    assert!(
+        stages[PROJECTION_BEFORE_CLEAR_CHECKPOINT - 1]
+            .1
+            .contains("待处理行已删除，脏标记未清除"),
+        "第 8 枚应是「待处理行已删、脏标记未清」：\n{}",
+        outcome.describe()
+    );
+    assert_eq!(fixture.healthy(), 2, "契约探针本身必须是一次成功的提交");
+}
+
+/// A8 投影重放取消：在第 7、8 两个投影检查点各取消一次。
+///
+/// 取消发生在 `history::commit` 已提交之后，`apply_after_write` 只记日志、不回滚，
+/// 因此命令以「cancelled 且 ok」结束（退出码 2）——取消只放弃这一次重放，不撤销
+/// 已成功的业务写入。断言：
+///
+/// - head 前进一格，重开 `verify` + `scrub` 全过；
+/// - 半应用状态（待处理行未删 / 只剩脏标记）在下一次打开收敛：不再发出投影检查点；
+/// - 待清理队列重放一次即排空，仓库无残留临时文件。
+#[test]
+fn a8_projection_replay_cancellation_converges_on_reopen() {
+    let fixture = ArtworkFixture::new();
+    let mut expected_nodes = 0_u64;
+    for target in [
+        PROJECTION_AFTER_APPLY_CHECKPOINT,
+        PROJECTION_BEFORE_CLEAR_CHECKPOINT,
+    ] {
+        let len = 96 * 1024 + target * 16;
+        let seed = 500 + target as u64;
+        write_work_file(&fixture.work, len, seed);
+        let outcome = fixture
+            .commit_command()
+            .arg("note", "projection cancel probe")
+            .projection_checkpoints()
+            .gate()
+            .drive(|index, _stage| index == target);
+
+        assert!(
+            !outcome.timed_out,
+            "等待取消结果时超时（闸门可能没有被驱动）：\n{}",
+            outcome.describe()
+        );
+        assert!(
+            outcome.cancelled(),
+            "取消判定必须如实写到结果里：\n{}",
+            outcome.describe()
+        );
+        assert_eq!(outcome.exit_code, 2, "{}", outcome.describe());
+        assert!(
+            outcome.ok(),
+            "投影重放被取消不应把已提交的业务写入变成失败：\n{}",
+            outcome.describe()
+        );
+        assert_eq!(
+            outcome.checkpoints.len(),
+            target,
+            "取消后不应再产生检查点：\n{}",
+            outcome.describe()
+        );
+
+        expected_nodes += 1;
+        assert_eq!(
+            fixture.healthy(),
+            expected_nodes,
+            "重开后已提交的节点不得丢失：\n{}",
+            outcome.describe()
+        );
+
+        // 收敛判据：再打开一次不应发出投影检查点（脏标记已清、没有作品库被打开）。
+        let probe = headless(&fixture.workspace, "verify")
+            .repository(&fixture.repository)
+            .projection_checkpoints()
+            .finish();
+        probe.expect_ok();
+        assert!(
+            probe.checkpoints.is_empty(),
+            "取消留下的半应用状态必须在下一次打开收敛：\n{}",
+            probe.describe()
+        );
+
+        let cleanup = fixture.command("cleanup").finish();
+        cleanup.expect_ok();
+        assert_eq!(
+            cleanup.data_u64("pendingCount"),
+            0,
+            "待清理队列重放一次后必须排空：\n{}",
+            cleanup.describe()
+        );
+        assert_no_stray(&fixture.repository);
+
+        record(
+            "A8 projection replay cancel",
+            "A",
+            "small",
+            &outcome,
+            json!({ "checkpoint": target }),
         );
     }
 }

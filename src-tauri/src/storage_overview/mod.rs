@@ -127,15 +127,21 @@ fn cached_overview(root: &Path) -> Option<RepositoryStorageOverview> {
     Some(entry.overview.clone())
 }
 
-fn remember_overview(root: &Path, databases: Vec<PathBuf>, overview: &RepositoryStorageOverview) {
+/// 记下这次快照与**读取之前**采集的文件戳。
+///
+/// 戳必须在读取前采集：若建快照期间有写入落库，读到的可能是旧或新内容，但记下的
+/// 戳仍是写入前的版本；下一次调用 stat 时自然对不上，宁可重算一次，也不把缺了新
+/// 写入的快照当成最新缓存。
+fn remember_overview(
+    root: &Path,
+    stamps: Vec<DatabaseStamp>,
+    overview: &RepositoryStorageOverview,
+) {
     let Ok(mut cache) = OVERVIEW_CACHE.lock() else {
         return;
     };
     let entry = OverviewCache {
-        stamps: databases
-            .into_iter()
-            .map(|path| DatabaseStamp::capture(&path))
-            .collect(),
+        stamps,
         overview: overview.clone(),
     };
     if let Some(slot) = cache.iter_mut().find(|(key, _)| key == root) {
@@ -387,15 +393,16 @@ pub(crate) struct ExternalArtworkStorage {
 /// 根库与本次打开过的全部作品库（含各自 `-wal`）的文件戳都没变，任何一次写入都会
 /// 改变其中至少一个文件；命中时只 `stat` 这些文件，不开库。
 pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
+    // 先查缓存：命中时只 `stat` 文件，连根库都不打开。缓存条目只会由 v7 分支写入。
+    if let Some(overview) = cached_overview(root) {
+        return Ok(overview);
+    }
     if !storage::is_split_repository(root)? {
         let connection = storage::open_repository(root)?;
         return overview_from_connection(&connection);
     }
-    if let Some(overview) = cached_overview(root) {
-        return Ok(overview);
-    }
-    let (overview, databases) = overview_split(root)?;
-    remember_overview(root, databases, &overview);
+    let (overview, stamps) = overview_split(root)?;
+    remember_overview(root, stamps, &overview);
     Ok(overview)
 }
 
@@ -405,8 +412,8 @@ pub(crate) fn overview_uncached(root: &Path) -> Result<RepositoryStorageOverview
         let connection = storage::open_repository(root)?;
         return overview_from_connection(&connection);
     }
-    let (overview, databases) = overview_split(root)?;
-    remember_overview(root, databases, &overview);
+    let (overview, stamps) = overview_split(root)?;
+    remember_overview(root, stamps, &overview);
     Ok(overview)
 }
 
@@ -554,20 +561,22 @@ fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String
 /// v7 记录口径：作品树、位置与分组来自根库，领域数据逐作品从作品库读取并在内存合并。
 /// 单个作品库损坏只跳过该作品，列入 `unavailable_artworks`，不让整页失败。
 ///
-/// 同时返回本次打开过的全部数据库路径，供进程内缓存做失效判断——缓存命中时只
-/// `stat` 这些文件，不再开库。
-fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<PathBuf>), String> {
+/// 同时返回读取前采集的数据库版本戳，供进程内缓存做失效判断——缓存命中时只
+/// `stat` 这些文件，不再开库。戳先于读取采集，读取期间发生的写入会让戳对不上，
+/// 下一次宁可重算也不把缺了新写入的快照当成最新。
+fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<DatabaseStamp>), String> {
     let root_database = storage::database_path(root);
+    let mut stamps = vec![DatabaseStamp::capture(&root_database)];
     let root_connection = storage::open_repository(root)?;
     let mut inputs = OverviewInputs {
         library_nodes: load_library_nodes(&root_connection)?,
         artwork_roots: load_artwork_roots(&root_connection)?,
         ..OverviewInputs::default()
     };
+    let artwork_ids = crate::library::artwork_ids_in(&root_connection)?;
     drop(root_connection);
-    let mut databases = vec![root_database];
     let mut unavailable_artworks = Vec::new();
-    for artwork_id in crate::library::artwork_ids(root)? {
+    for artwork_id in artwork_ids {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
             Err(error) => {
@@ -578,8 +587,8 @@ fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<PathBuf
                 continue;
             }
         };
-        // 打不开也算它的版本戳：外置盘重新插上时文件出现，缓存自然失效。
-        databases.push(handle.database_path());
+        // 读取前先记戳：库打不开也算（外置盘重新插上时文件出现，缓存自然失效）。
+        stamps.push(DatabaseStamp::capture(&handle.database_path()));
         let connection = match handle.open_data() {
             Ok(connection) => connection,
             Err(error) => {
@@ -613,7 +622,7 @@ fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<PathBuf
             artwork.reachable = storage::artwork_root_present(root, &artwork.artwork_id);
         }
     }
-    Ok((overview, databases))
+    Ok((overview, stamps))
 }
 
 fn load_artwork_roots(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {

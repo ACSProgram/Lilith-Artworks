@@ -7,7 +7,10 @@
 //! 作品之间按「最旧待查节点」轮转（`BackupState` 里记一个游标），一个作品不会
 //! 长期占满批次；某个作品离线或正被本进程写入时跳过它，其余作品继续。
 
-use std::{path::Path, time::Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
     app::{
@@ -162,6 +165,8 @@ pub(super) fn run_verify_batch(
     let now = storage::now_ms().map_err(VerifyBatchError::Infrastructure)?;
     let unavailable_backoff_ms = UNAVAILABLE_BACKOFF.as_millis() as i64;
     let mut counters = BatchCounters::default();
+    // 跨作品共用：根库静默与到期备份的复查按时间节流，不随节点数增长。
+    let mut gate = GateProbe::new();
     for offset in 0..artworks.len() {
         let artwork_id = &artworks[(rotation_start + offset) % artworks.len()];
         if started.elapsed() >= budget.idle_verify_time_budget {
@@ -174,8 +179,15 @@ pub(super) fn run_verify_batch(
             counters.skipped_artworks += 1;
             continue;
         }
-        if !verify_batch_gate_open(&prepare_root, app_state, state, had_due_backup, None)
-            .map_err(VerifyBatchError::Infrastructure)?
+        if !verify_batch_gate_open(
+            &prepare_root,
+            app_state,
+            state,
+            had_due_backup,
+            None,
+            &mut gate,
+        )
+        .map_err(VerifyBatchError::Infrastructure)?
         {
             log::debug!("idle integrity batch preempted before artwork {artwork_id}");
             break;
@@ -228,6 +240,7 @@ pub(super) fn run_verify_batch(
                         artwork_id,
                         had_due_backup,
                         started,
+                        &mut gate,
                         &mut counters,
                     )
                 })
@@ -296,6 +309,7 @@ fn verify_artwork(
     artwork_id: &str,
     had_due_backup: bool,
     started: Instant,
+    gate: &mut GateProbe,
     counters: &mut BatchCounters,
 ) -> Result<(), String> {
     let remaining = budget
@@ -320,7 +334,14 @@ fn verify_artwork(
     let mut writer: Option<history::VerificationWriter> = None;
     let mut examined = 0_u64;
     for target in &targets {
-        if !verify_batch_gate_open(root, app_state, state, had_due_backup, Some(task_cancel))? {
+        if !verify_batch_gate_open(
+            root,
+            app_state,
+            state,
+            had_due_backup,
+            Some(task_cancel),
+            gate,
+        )? {
             log::debug!(
                 "idle integrity batch preempted at node boundary: history_id={}",
                 target.history_id
@@ -412,14 +433,41 @@ fn writer_for<'a>(
         .ok_or_else(|| "校验结论写入器不可用（内部错误，请报告该缺陷）".to_owned())
 }
 
+/// 一批内两次根库检查（仓库静默与到期自动备份）的最小间隔。
+///
+/// 这两项每次都要打开根库并读全部摘要 / 全部调度候选；空闲校验每批最多 4 / 8 / 16
+/// 个节点，逐节点复查仍会把同一批的根库打开次数翻倍，而且多数节点处理远不到一秒。
+/// 一秒一次足以在批次进行中及时让位，又不会把打开次数绑到节点数上。
+const GATE_DB_RECHECK: Duration = Duration::from_secs(1);
+
+/// 跨作品、跨节点共用的门控探测结果；`Instant` 只比较单调时钟，不受系统时间跳变影响。
+struct GateProbe {
+    checked_at: Option<Instant>,
+    history_quiet: bool,
+    backup_due: bool,
+}
+
+impl GateProbe {
+    fn new() -> Self {
+        Self {
+            checked_at: None,
+            history_quiet: true,
+            backup_due: false,
+        }
+    }
+}
+
 /// 批次开始与每个节点边界共用的门控复查：设置仍开启、窗口仍空闲、没有前台
 /// 等待/手动提交/任务取消，仓库仍静默；非 aging 批次还要确认没有到期自动备份。
+///
+/// 后两项读根库，按 `GATE_DB_RECHECK` 节流；便宜的条件仍逐次复查。
 fn verify_batch_gate_open(
     root: &Path,
     app_state: &AppState,
     state: &BackupState,
     had_due_backup: bool,
     task_cancel: Option<&CancelToken>,
+    probe: &mut GateProbe,
 ) -> Result<bool, String> {
     if !app_state.idle_integrity_check_enabled()
         || !state.window_idle()
@@ -428,16 +476,19 @@ fn verify_batch_gate_open(
     {
         return Ok(false);
     }
-    let now = storage::now_ms()?;
-    if let Some(latest) = history::latest_history_write_ms(root)? {
-        if latest.saturating_add(IDLE_VERIFY_SILENCE_MS) > now {
-            return Ok(false);
-        }
+    let recheck = probe
+        .checked_at
+        .map_or(true, |checked_at| checked_at.elapsed() >= GATE_DB_RECHECK);
+    if recheck {
+        let now = storage::now_ms()?;
+        probe.history_quiet = match history::latest_history_write_ms(root)? {
+            Some(latest) => latest.saturating_add(IDLE_VERIFY_SILENCE_MS) <= now,
+            None => true,
+        };
+        probe.backup_due = !had_due_backup && automatic_backup_due(root, state, now)?;
+        probe.checked_at = Some(Instant::now());
     }
-    if !had_due_backup && automatic_backup_due(root, state, now)? {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(probe.history_quiet && !probe.backup_due)
 }
 
 fn automatic_backup_due(root: &Path, state: &BackupState, now: i64) -> Result<bool, String> {

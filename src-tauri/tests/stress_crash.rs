@@ -11,7 +11,8 @@
 //! `verify`（迁移 + `integrity_check` + 外键 + 语义校验）、`scrub`（逐块摘要链）、
 //! `cleanup`（清理队列重放），以及随后重跑同一命令必须成功。
 //!
-//! 覆盖 `docs/planning/todo.md` 第二节「损坏文件的恢复路径」中的崩溃窗口部分。
+//! 覆盖压力测试计划 `docs/planning/archive/plans/2026-10-04-stress-test.md` §11.1
+//! 的「损坏文件的恢复路径」中的崩溃窗口部分。
 //!
 //! 运行：`cargo test --features headless --test stress_crash`
 
@@ -24,6 +25,203 @@ use std::{fs, path::PathBuf};
 
 use serde_json::json;
 use stress_support::*;
+
+/// 投影重放强杀窗口的重复次数：注入点固定（检查点闸门 + 阶段名），因此重复是为了
+/// 证明不依赖时序运气，而不是抽样。
+const PROJECTION_CRASH_REPEATS: usize = 20;
+
+/// 搜索命中的节点 ID 清单（按返回顺序）。投影重放不影响搜索结果集，用来做前后比对。
+fn search_ids(fixture: &ArtworkFixture, query: &str) -> Vec<String> {
+    let outcome = fixture.command("search").arg("query", query).finish();
+    outcome.expect_ok();
+    outcome
+        .data("results")
+        .as_array()
+        .map(|results| {
+            results
+                .iter()
+                .filter_map(|result| result["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 调度候选数（只读根库投影）。投影重放漏行或多行都会让它偏离。
+fn scheduled_branch_count(fixture: &ArtworkFixture) -> u64 {
+    let outcome = fixture.command("scheduler-scan").finish();
+    outcome.expect_ok();
+    outcome.data_u64("branchCount")
+}
+
+/// 重放一次待清理队列并断言排空（强杀点在提交的清理重放之前，会留下已释放的 snapshot）。
+fn drain_cleanup(fixture: &ArtworkFixture) {
+    let outcome = fixture.command("cleanup").finish();
+    outcome.expect_ok();
+    assert_eq!(
+        outcome.data_u64("pendingCount"),
+        0,
+        "重放一次待清理队列后必须排空：\n{}",
+        outcome.describe()
+    );
+}
+
+/// 收敛判据：再打开一次仓库时不再发出任何投影检查点。
+///
+/// `verify` 本身会走 `open_existing` → 启动重放；干净仓库不打开任何作品库，因此
+/// 一枚检查点都不该出现。反过来，只要脏标记还在，重放就会打开作品并发出检查点。
+fn assert_projection_converged(fixture: &ArtworkFixture) {
+    let probe = headless(&fixture.workspace, "verify")
+        .repository(&fixture.repository)
+        .projection_checkpoints()
+        .finish();
+    probe.expect_ok();
+    assert!(
+        probe.checkpoints.is_empty(),
+        "重开一次后必须收敛：不应再发出投影检查点，\n{}",
+        probe.describe()
+    );
+}
+
+/// B6 提交的投影重放中途强杀：根库投影已写入、作品库待处理行尚未删除。
+///
+/// 这个窗口能收敛靠的是「待处理行还在 + 脏标记还在」：重开会重新打开该作品，按幂等
+/// upsert 再应用同一批行，然后删行、清标记。强杀落在 `history::commit` 已提交之后，
+/// 因此断言分四层：
+///
+/// 1. 业务写入已落盘：head 前进一格，`verify` + `scrub` 全过（强杀不撤销已提交的事务）；
+/// 2. 投影不重不漏：根库分支索引恰好一行（调度候选数与强杀前一致），搜索命中不变；
+/// 3. 收敛：第二次打开不再发出投影检查点；
+/// 4. 同一注入点重复 20 次，每次都成立。
+#[test]
+fn b6_commit_killed_after_projection_applied_converges_on_reopen() {
+    let fixture = ArtworkFixture::new();
+    let before_search = search_ids(&fixture, "Artwork");
+    let before_scheduled = scheduled_branch_count(&fixture);
+    let mut last = None;
+
+    for iteration in 0..PROJECTION_CRASH_REPEATS {
+        let len = 80 * 1024 + iteration * 16;
+        let seed = 300 + iteration as u64;
+        write_work_file(&fixture.work, len, seed);
+        let outcome = fixture
+            .commit_command()
+            .arg("note", "killed after projection applied")
+            .projection_checkpoints()
+            .gate()
+            .start()
+            .kill_at(|_index, stage| stage.contains("投影已应用"));
+        outcome.expect_killed();
+        assert!(
+            outcome
+                .target_stage()
+                .contains("投影已应用，待处理行未删除"),
+            "强杀应落在「根库已应用、待处理行未删除」的窗口：\n{}",
+            outcome.describe()
+        );
+        if iteration == 0 {
+            // 序号契约只钉一次：后续迭代若因为上一次没收敛而让启动重放先发检查点，
+            // 这里或下面的节点数断言会立刻失败。
+            outcome.expect_killed_at(PROJECTION_AFTER_APPLY_CHECKPOINT);
+        }
+
+        assert_eq!(
+            fixture.healthy(),
+            (iteration + 1) as u64,
+            "重开后已提交的节点不得丢失：\n{}",
+            outcome.describe()
+        );
+        drain_cleanup(&fixture);
+        assert_projection_converged(&fixture);
+        assert_no_stray(&fixture.repository);
+        last = Some(outcome);
+    }
+
+    record_crash(
+        "B6 commit killed after projection applied",
+        "B",
+        "small",
+        last.as_ref().expect("循环至少跑一次"),
+        json!({ "repeats": PROJECTION_CRASH_REPEATS }),
+    );
+
+    assert_eq!(
+        search_ids(&fixture, "Artwork"),
+        before_search,
+        "搜索结果集不得因投影重放变化"
+    );
+    assert_eq!(
+        scheduled_branch_count(&fixture),
+        before_scheduled,
+        "根库分支索引必须与实际分支一一对应"
+    );
+}
+
+/// B7 提交的投影重放中途强杀：待处理行已删除、根库脏标记尚未清除。
+///
+/// 这一窗口重放只会打开作品库确认 outbox 为空，然后清掉标记，不重复应用任何行。
+/// 断言与 B6 相同：业务写入已落盘、重开可用、投影不重不漏、第二次打开收敛；
+/// 同样重复 20 次。
+#[test]
+fn b7_commit_killed_before_clearing_the_dirty_marker_converges_on_reopen() {
+    let fixture = ArtworkFixture::new();
+    let before_search = search_ids(&fixture, "Artwork");
+    let before_scheduled = scheduled_branch_count(&fixture);
+    let mut last = None;
+
+    for iteration in 0..PROJECTION_CRASH_REPEATS {
+        let len = 72 * 1024 + iteration * 16;
+        let seed = 400 + iteration as u64;
+        write_work_file(&fixture.work, len, seed);
+        let outcome = fixture
+            .commit_command()
+            .arg("note", "killed before clearing the dirty marker")
+            .projection_checkpoints()
+            .gate()
+            .start()
+            .kill_at(|_index, stage| stage.contains("脏标记未清除"));
+        outcome.expect_killed();
+        assert!(
+            outcome
+                .target_stage()
+                .contains("待处理行已删除，脏标记未清除"),
+            "强杀应落在「待处理行已删、脏标记未清」的窗口：\n{}",
+            outcome.describe()
+        );
+        if iteration == 0 {
+            outcome.expect_killed_at(PROJECTION_BEFORE_CLEAR_CHECKPOINT);
+        }
+
+        assert_eq!(
+            fixture.healthy(),
+            (iteration + 1) as u64,
+            "重开后已提交的节点不得丢失：\n{}",
+            outcome.describe()
+        );
+        drain_cleanup(&fixture);
+        assert_projection_converged(&fixture);
+        assert_no_stray(&fixture.repository);
+        last = Some(outcome);
+    }
+
+    record_crash(
+        "B7 commit killed before clearing the dirty marker",
+        "B",
+        "small",
+        last.as_ref().expect("循环至少跑一次"),
+        json!({ "repeats": PROJECTION_CRASH_REPEATS }),
+    );
+
+    assert_eq!(
+        search_ids(&fixture, "Artwork"),
+        before_search,
+        "搜索结果集不得因投影重放变化"
+    );
+    assert_eq!(
+        scheduled_branch_count(&fixture),
+        before_scheduled,
+        "根库分支索引必须与实际分支一一对应"
+    );
+}
 
 /// B1 提交中途强杀：snapshot/delta 已发布、`history::commit` 未执行。
 ///

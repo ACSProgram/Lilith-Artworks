@@ -107,6 +107,11 @@ pub(super) fn refresh_storage_metadata(
 ///
 /// 替换时旧 snapshot 不再由调用方在提交后直接删除：旧路径在同一事务内入队
 /// `pending_file_cleanup`，由调用方在成功后重放；返回已入队的 cleanup id。
+///
+/// 注意这条入队本身不写清理标记：当前唯一调用方只在节点原先没有 snapshot 时
+/// 走到这里（有 snapshot 时走 `mark_checkpoint`），所以不会产生待清理条目。
+/// 若将来新增「替换已有 snapshot」的调用方，必须在打开这里之前先
+/// `cleanup::mark_cleanup_dirty`，否则重放按标记集合定向开库会跳过这份队列。
 /// 首次登记（节点原本没有 snapshot，例如建立发布检查点）返回空。
 pub(crate) fn set_snapshot(
     handle: &ArtworkHandle,

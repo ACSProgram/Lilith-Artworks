@@ -58,6 +58,20 @@ pub const COMMIT_TRANSACTION_CHECKPOINT: usize = 6;
 /// 提交路径上的交互检查点总数（含事务内标记点）。
 pub const COMMIT_CHECKPOINTS: usize = COMMIT_TRANSACTION_CHECKPOINT;
 
+/// 投影重放的强杀/取消边界（只有显式传 `--projection-checkpoints` 时才发出，
+/// 接在上面的 6 枚提交检查点之后）：
+///
+/// 7. 根库投影已写入、作品库待处理行未删除（阶段名 `投影已应用，待处理行未删除`）；
+/// 8. 待处理行已删除、根库脏标记未清除（阶段名 `待处理行已删除，脏标记未清除`）。
+///
+/// 这两个窗口是重放唯一可能留下半应用状态的位置：第 7 个重放会再应用同一批行
+/// （幂等 upsert），第 8 个只清标记、不重新应用。阶段名与 `projection.rs` 的调用点
+/// 同步；B6/B7 与 A7 的强杀/取消点靠它们定位。
+pub const PROJECTION_AFTER_APPLY_CHECKPOINT: usize = 7;
+pub const PROJECTION_BEFORE_CLEAR_CHECKPOINT: usize = 8;
+/// 提交 + 投影重放路径上的交互检查点总数（打开 `--projection-checkpoints` 时）。
+pub const COMMIT_AND_PROJECTION_CHECKPOINTS: usize = PROJECTION_BEFORE_CLEAR_CHECKPOINT;
+
 static SPAWN_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static PROBE: OnceLock<()> = OnceLock::new();
 /// 同一个测试进程内的多个场景会并行追加同一份报告；不加锁时两行会交错成
@@ -433,6 +447,16 @@ impl<'a> Spawn<'a> {
     /// 打开逐检查点闸门：每个取消检查点阻塞等待本进程的一行判定。
     pub fn gate(mut self) -> Self {
         self.gate = true;
+        self
+    }
+
+    /// 打开投影重放的标记点（`--projection-checkpoints`）。
+    ///
+    /// 纯开关，与其他 `--cancel-on-stdin` 一样不带取值。投影重放发生在每条命令的
+    /// 仓库打开路径上，产品默认**不**发这些标记点，因此只有投影窗口用例显式打开，
+    /// 其余按序号定位的取消/强杀用例不受影响。
+    pub fn projection_checkpoints(mut self) -> Self {
+        self.args.push("--projection-checkpoints".into());
         self
     }
 

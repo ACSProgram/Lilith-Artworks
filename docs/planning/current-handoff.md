@@ -34,11 +34,12 @@
   仓库由旧程序直接拒绝。
 - 0.3 的对比基线仍在 `archive/records/2026-10-18-0.3-baseline.md`（0.2 → 0.3.0-beta.1 的
   对比报告）；长期回归对照用 `stress_bench`。
-- 性能现状：2026-12-05 在 `0.4.0-alpha.4` 上复跑压力测试（不含 `manual` 档），可靠性断言全绿，
-  但 `stress_bench` 的 P4 / P6 / P7 超严格门、`stress_scale` 的 D3 与 0.3 差一个数量级；成因、
-  证据与修复计划见 `todo.md` 的 P1 与 `2026-12-05-0.4-performance-remediation.md`。修复计划
-  阶段 1–4 已实施（12-06 补完清理标记与调度摘要的复核修正），单元测试通过，性能门尚未复跑；
-  阶段 5–6 待实施，基线仍未刷新。
+- 性能现状：0.4 的仓库级性能回退已修复，按阶段 1–6 收口（记录归档在
+  `archive/plans/2026-12-05-0.4-performance-remediation.md`）。2026-12-06 同机 release 复跑：
+  `stress_bench` 严格门 10/10（P4 55.4 ms、P6 42.7 ms、P7 37.7 ms，均在 2.5× 基线内），
+  `stress_scale` 5/5、整组 41.7 s（D3 创建 400 个作品 37.1 s），`stress_cancel` 9/9、
+  `stress_crash` 6/6、便宜九组 51/51；`tests/perf-baseline.json` 的 release 档已同轮刷新
+  （`collectedAt` 2026-12-06）。
 - 运行要求：Windows + WebView2；素材板另需支持 WebGPU 与 BC7 纹理压缩的图形适配器（见
   `README.md` 的「运行环境」）。
 - 签名：Authenticode 证书当前不可用，按发行政策走未签名发布并在发布说明中披露 SmartScreen
