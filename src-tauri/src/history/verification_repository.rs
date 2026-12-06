@@ -9,7 +9,10 @@ use rusqlite::params;
 
 use crate::storage::{self, ArtworkHandle};
 
-use super::{classify_verify_failure, NodeVerifyIssue, VerifyChainNode, VerifyNodeTarget};
+use super::{
+    classify_verify_failure, ArtworkScheduleSummary, NodeVerifyIssue, VerifyChainNode,
+    VerifyNodeTarget,
+};
 
 /// 一个作品的全部节点的链元数据，之后沿链走完整个作品不再查库。
 ///
@@ -179,6 +182,12 @@ pub(crate) fn list_pending_verify_nodes(
     Ok(targets)
 }
 
+/// 读根库里全部作品的调度摘要；没有摘要行的作品不在返回值里，调用方按「未知」处理。
+fn load_summaries(root: &Path) -> Result<HashMap<String, ArtworkScheduleSummary>, String> {
+    let connection = storage::open_repository(root)?;
+    super::schedule_summary::load_all(&connection)
+}
+
 /// 有待查节点的作品，按各自最旧待查节点的 `created_ms` 排序（同刻按作品 ID）。
 ///
 /// 空闲校验按作品轮转：批次大小按作品分配，不必为了决定「这一批查谁」而把整仓
@@ -186,29 +195,21 @@ pub(crate) fn list_pending_verify_nodes(
 /// 取不到结论写入口。
 pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String> {
     if storage::is_split_repository(root)? {
-        let mut works: Vec<(i64, String)> = Vec::new();
+        // 只读根库每作品摘要：不再逐作品打开作品库取 `MIN(created_ms)`。缺行与
+        // 「未知」都没有可用的最旧时间，按 `None` 排在最前（`Option` 的序即
+        // `None < Some`），等 `run_verify_batch` 开库确认后回写摘要；候选命中后
+        // 仍由它打开作品库确认。
+        let summaries = load_summaries(root)?;
+        let mut works: Vec<(Option<i64>, String)> = Vec::new();
         for artwork_id in crate::library::active_artwork_ids(root)? {
-            let handle = match ArtworkHandle::new(root, &artwork_id) {
-                Ok(handle) => handle,
-                Err(_) => continue,
-            };
-            let connection = match handle.open_data() {
-                Ok(connection) => connection,
-                Err(error) => {
-                    log::warn!("作品 {artwork_id} 的作品库不可用，跳过待校验作品统计：{error}");
-                    continue;
+            match summaries.get(&artwork_id) {
+                // 确定没有待校验节点：不进候选。
+                Some(summary) if !summary.unknown && summary.verify_pending_ms.is_none() => {}
+                Some(summary) if !summary.unknown => {
+                    works.push((summary.verify_pending_ms, artwork_id));
                 }
-            };
-            let oldest: Option<i64> = connection
-                .query_row(
-                    "SELECT MIN(created_ms) FROM history_nodes
-                     WHERE verified_ms IS NULL AND verify_error IS NULL",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(storage::database_error)?;
-            if let Some(oldest) = oldest {
-                works.push((oldest, artwork_id));
+                // 缺行与「未知」：可能含有从未回写或回写失败的候选。
+                _ => works.push((None, artwork_id)),
             }
         }
         works.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
@@ -243,6 +244,29 @@ pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String
         .into_iter()
         .map(|(artwork_id, _)| artwork_id)
         .collect())
+}
+
+/// 「有没有作品还有待校验节点」的快速判定。
+///
+/// 只读根库每作品摘要，不打开作品库；缺行（旧仓库或摘要从未回写）与回写失败留下的
+/// 「未知」都按「可能有候选」保守返回 `true`。它只用于调度器决定是否进入空闲校验，
+/// 真正校验哪些作品仍由 [`pending_verify_artworks`] 与 `run_verify_batch` 打开作品库确认。
+pub(crate) fn has_pending_verify_nodes(root: &Path) -> Result<bool, String> {
+    if storage::is_split_repository(root)? {
+        let summaries = load_summaries(root)?;
+        for artwork_id in crate::library::active_artwork_ids(root)? {
+            match summaries.get(&artwork_id) {
+                // 只有「确定没有待校验」才跳过；缺行与回写失败留下的「未知」都按
+                // 可能有候选放行。
+                Some(summary) if !summary.unknown && summary.verify_pending_ms.is_none() => {
+                    continue
+                }
+                _ => return Ok(true),
+            }
+        }
+        return Ok(false);
+    }
+    Ok(!list_pending_verify_nodes(root, 1)?.is_empty())
 }
 
 /// 单个作品的待查节点（最旧优先，最多 `limit` 条），口径与
@@ -377,6 +401,16 @@ pub(crate) fn clear_branch_verify_errors(
             [branch_id],
         )
         .map_err(storage::database_error)?;
+    drop(connection);
+    // 清除失败让这些节点重新进入待校验集合：立刻回写摘要，避免调度按旧摘要跳过。
+    // 回写失败只记日志（摘要会尽力标成「未知」），节点状态已经清掉，不能把这条
+    // 手动重查变成错误。
+    if let Err(error) = super::schedule_summary::refresh_for_handle(handle) {
+        log::warn!(
+            "回写作品 {} 的校验摘要失败，候选按未知处理：{error}",
+            handle.artwork_id()
+        );
+    }
     Ok(())
 }
 
@@ -398,13 +432,22 @@ struct PendingVerification {
 pub(crate) struct VerificationWriter {
     connection: rusqlite::Connection,
     pending: Vec<PendingVerification>,
+    /// v7 作品库（拆库）才记目标：校验结论改变待校验集合，收尾时回写根库摘要。
+    summary_target: Option<(std::path::PathBuf, String)>,
 }
 
 impl VerificationWriter {
     pub(crate) fn open(handle: &ArtworkHandle) -> Result<Self, String> {
+        let summary_target = handle.is_split().then(|| {
+            (
+                handle.repository_root().to_path_buf(),
+                handle.artwork_id().to_owned(),
+            )
+        });
         Ok(Self {
             connection: handle.open_data()?,
             pending: Vec::with_capacity(VERIFICATION_BATCH_SIZE),
+            summary_target,
         })
     }
 
@@ -462,7 +505,40 @@ impl VerificationWriter {
 
     /// 提交最后一批。取消路径不会调用它，因此未完成批次不会落库。
     pub(crate) fn finish(mut self) -> Result<(), String> {
-        self.commit_pending()
+        self.commit_pending()?;
+        // 校验结论改变待校验集合：按作品库权威值回写根库摘要。失败只记日志——
+        // 摘要缺行时读侧按「未知」保守处理，下一次历史写入会把它改准。
+        let Some((root, artwork_id)) = self.summary_target.take() else {
+            return Ok(());
+        };
+        let summary = match super::schedule_summary::compute(&self.connection) {
+            Ok(summary) => summary,
+            Err(error) => {
+                log::warn!("回写作品 {artwork_id} 的校验摘要失败，标成未知待下一次重算：{error}");
+                drop(self.connection);
+                if let Ok(root_connection) = crate::storage::open_repository(&root) {
+                    if let Err(mark_error) =
+                        super::schedule_summary::store_unknown(&root_connection, &artwork_id)
+                    {
+                        log::warn!(
+                            "标记作品 {artwork_id} 的调度摘要为未知失败，保留旧值：{mark_error}"
+                        );
+                    }
+                }
+                return Ok(());
+            }
+        };
+        // 先释放作品库连接再开根库，避免持有两个库连接时与投影重放交叉。
+        drop(self.connection);
+        let result = crate::storage::open_repository(&root)
+            .map_err(|error| format!("{error}"))
+            .and_then(|root_connection| {
+                super::schedule_summary::store(&root_connection, &artwork_id, &summary)
+            });
+        if let Err(error) = result {
+            log::warn!("回写作品 {artwork_id} 的校验摘要失败，保留旧值，下一次写入会改准：{error}");
+        }
+        Ok(())
     }
 }
 
@@ -689,5 +765,72 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap()
+    }
+
+    /// v7 候选与存在性判定只读根库摘要：缺行按「有候选」放行，回写「无待校验」后
+    /// 不再产生候选，且整个过程不依赖打开作品库判断「有没有」。
+    #[test]
+    fn pending_verify_candidates_and_existence_come_from_root_summaries() {
+        use crate::library::test_support::SplitFixture;
+        let fixture = SplitFixture::new();
+        let insert_node = |created_ms: i64, verified_ms: Option<i64>| {
+            fixture
+                .artwork_connection(&fixture.artwork_id)
+                .execute(
+                    "INSERT INTO history_nodes
+                       (id, artwork_id, created_on_branch_id, title, created_ms, logical_size,
+                        chunk_file_size, sha256, chunk_count, snapshot_path, verified_ms)
+                     VALUES (?1, ?2, ?3, 'Node', ?4, 10, 10, ?5, 1, 'artworks/snapshot.lbc', ?6)",
+                    rusqlite::params![
+                        storage::new_id(),
+                        fixture.artwork_id,
+                        fixture.branch_id,
+                        created_ms,
+                        "a".repeat(64),
+                        verified_ms
+                    ],
+                )
+                .unwrap();
+        };
+        insert_node(5, None);
+
+        // 摘要缺行：按「未知 → 可能有候选」保守放行。
+        assert!(has_pending_verify_nodes(&fixture.root).unwrap());
+        assert_eq!(
+            pending_verify_artworks(&fixture.root).unwrap(),
+            vec![fixture.artwork_id.clone()]
+        );
+
+        // 回写摘要后仍按最旧待校验时间作为候选。
+        let handle = storage::ArtworkHandle::new(&fixture.root, &fixture.artwork_id).unwrap();
+        crate::history::refresh_schedule_summary(&handle).unwrap();
+        assert_eq!(
+            pending_verify_artworks(&fixture.root).unwrap(),
+            vec![fixture.artwork_id.clone()]
+        );
+
+        // 节点标记已校验并回写：待校验集合清空，存在性判定为否。
+        fixture
+            .artwork_connection(&fixture.artwork_id)
+            .execute(
+                "UPDATE history_nodes SET verified_ms = 9 WHERE created_ms = 5",
+                [],
+            )
+            .unwrap();
+        crate::history::refresh_schedule_summary(&handle).unwrap();
+        assert!(pending_verify_artworks(&fixture.root).unwrap().is_empty());
+        assert!(!has_pending_verify_nodes(&fixture.root).unwrap());
+
+        // 回写失败留下的「未知」不能被当成「确定没有」：仍按有候选处理。
+        super::super::schedule_summary::store_unknown(
+            &fixture.root_connection(),
+            &fixture.artwork_id,
+        )
+        .unwrap();
+        assert!(has_pending_verify_nodes(&fixture.root).unwrap());
+        assert_eq!(
+            pending_verify_artworks(&fixture.root).unwrap(),
+            vec![fixture.artwork_id.clone()]
+        );
     }
 }

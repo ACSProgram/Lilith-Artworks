@@ -5,14 +5,19 @@ use crate::{app::command_runtime::OperationDomain, storage_overview};
 use super::{usecases, OperationCoordinator};
 
 /// 仓储空间的数据库记录口径。只读：走共享读租约、不取运行锁，也不写任何状态。
+///
+/// `force` 是前端约定的「刷新」标记：为真时跳过进程内缓存重算，页面「刷新」按钮
+/// 传它；正常打开与切换页签不传，命中缓存时不开作品库。
 #[tauri::command]
 pub(crate) async fn get_repository_storage_overview(
     coordinator: State<'_, OperationCoordinator>,
+    force: Option<bool>,
 ) -> Result<storage_overview::RepositoryStorageOverview, String> {
     let coordinator = coordinator.inner().clone();
+    let refresh = force.unwrap_or(false);
     coordinator
-        .spawn(OperationDomain::Maintenance, |context| {
-            usecases::storage::overview(context)
+        .spawn(OperationDomain::Maintenance, move |context| {
+            usecases::storage::overview(context, refresh)
         })
         .await
         .map_err(String::from)

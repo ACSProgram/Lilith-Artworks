@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::{
@@ -30,6 +30,32 @@ pub(crate) const EXTERNAL_DIRECTORY: &str = "external_directory";
 /// 「单个文件删除失败的可重试粒度」之间取中，也远低于 SQLite 的绑定参数上限
 /// （anti-join 每批最多用 `CLEANUP_BATCH_SIZE` 个占位符）。
 const CLEANUP_BATCH_SIZE: usize = 512;
+
+// 测试专用的作品库打开计数：断言「标记集合之外的作品没有被打开」。线程局部而
+// 不是全局，测试并行跑时互不干扰；只统计清理路径，不进生产二进制。
+#[cfg(test)]
+thread_local! {
+    static CLEANUP_OPEN_PROBE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 记一次作品库打开。生产构建里是空函数，调用点不必各自写 `cfg`。
+#[cfg(test)]
+fn note_artwork_open() {
+    CLEANUP_OPEN_PROBE.with(|opens| opens.set(opens.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_artwork_open() {}
+
+#[cfg(test)]
+fn reset_cleanup_open_probe() {
+    CLEANUP_OPEN_PROBE.with(|opens| opens.set(0));
+}
+
+#[cfg(test)]
+fn cleanup_open_probe() -> usize {
+    CLEANUP_OPEN_PROBE.with(std::cell::Cell::get)
+}
 
 /// 垃圾文件扫描的宽限期：修改时间晚于 `now - 30 分钟` 的文件视为可能仍属于
 /// 进行中的提交、精简或检查点发布，扫描跳过它们。取值明显大于空闲链路校验的
@@ -329,7 +355,8 @@ pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String>
             }
         }
         transaction.commit().map_err(storage::database_error)?;
-        for artwork_id in crate::library::artwork_ids(root)? {
+        let (artwork_ids, _changed) = cleanup_visit_ids(&connection)?;
+        for artwork_id in artwork_ids {
             let Ok(handle) = storage::ArtworkHandle::new(root, &artwork_id) else {
                 continue;
             };
@@ -357,6 +384,145 @@ pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String>
     let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     complete(&transaction, cleanup_ids)?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 根库 `repository_meta` 里「作品清理队列可能有条目」的标记键，值是作品 ID 列表。
+///
+/// 作品队列在作品库里，根库没有「哪个作品还有待清理条目」的索引；这个标记只回答
+/// 「可能有」，命中后仍要打开作品库读队列确认。缺这一行表示旧仓库或第一次写入之前：
+/// 全部作品按「可能有」处理，排空一个移出一个。
+///
+/// 置脏发生在作品写事务**之前**（`projection::mark_dirty` 与画板、扫描入队各自调用
+/// 本模块的 `mark_cleanup_dirty`）：漏标的后果是该作品的队列条目再没人执行，文件
+/// 静默留在盘上；因此在会入队作品队列的写路径上，置脏失败即中止本次写。
+///
+/// 投影重放在清待投影标记的同一根库事务里按作品队列的实际状态复核这一行
+/// （`set_cleanup_dirty_in_transaction`）：普通提交没有产生清理条目就当场移出，
+/// 不会让每个写过一次的作品都在下一次清理时被多余地打开。
+const CLEANUP_DIRTY_KEY: &str = "cleanup_dirty";
+
+/// 读取标记；`None` 表示根库没有这一行（旧仓库），调用方按全部作品处理。
+fn read_cleanup_dirty(connection: &Connection) -> Result<Option<Vec<String>>, String> {
+    storage::read_repository_id_set(connection, CLEANUP_DIRTY_KEY)
+}
+
+fn write_cleanup_dirty(connection: &Connection, ids: &[String]) -> Result<(), String> {
+    storage::write_repository_id_set(connection, CLEANUP_DIRTY_KEY, ids)
+}
+
+/// 读「本次要看哪些作品」的集合，并说明是否需要把它落成显式列表。
+///
+/// 缺行（旧仓库）按全部作品返回并置位 `changed`；已有行时修剪已删除作品。调用方
+/// 决定是否写回——读命令（列表）与写路径都按「写回失败只记日志」处理，标记的
+/// 退化路径就是「全部作品」。
+fn cleanup_visit_ids(connection: &Connection) -> Result<(Vec<String>, bool), String> {
+    let all = crate::library::artwork_ids_in(connection)?;
+    let known = crate::library::known_artworks(&all);
+    match read_cleanup_dirty(connection)? {
+        Some(mut ids) => {
+            let pruned = crate::library::prune_deleted(&mut ids, &known);
+            Ok((ids, pruned))
+        }
+        None => Ok((all, true)),
+    }
+}
+
+/// 写前置脏：在调用方已有的根库事务里把作品加进标记集合。
+///
+/// 投影置脏（`projection::mark_dirty_in_transaction`）与新建作品、导入、认领共用
+/// 同一个根库事务，因此这里不另开事务。
+pub(crate) fn mark_cleanup_dirty_in_transaction(
+    transaction: &Transaction<'_>,
+    artwork_id: &str,
+) -> Result<(), String> {
+    set_cleanup_dirty_in_transaction(transaction, artwork_id, true)
+}
+
+/// 按作品队列的实际状态修正标记：入队前置脏，投影重放时再按队列复核。
+///
+/// 投影重放在清投影标记的同一根库事务里调用它（`projection::clear_dirty`），
+/// 所以「只做了普通提交、没有产生清理条目」的作品不会再长期留在集合里被反复
+/// 开库确认；队列确实非空（含库外条目）的作品则保持标记。
+pub(crate) fn set_cleanup_dirty_in_transaction(
+    transaction: &Transaction<'_>,
+    artwork_id: &str,
+    dirty: bool,
+) -> Result<(), String> {
+    let (mut ids, materialized) = cleanup_visit_ids(transaction)?;
+    let was_listed = ids.iter().any(|id| id == artwork_id);
+    if dirty && !was_listed {
+        ids.push(artwork_id.to_owned());
+        ids.sort();
+    } else if !dirty {
+        ids.retain(|id| id != artwork_id);
+    }
+    // 只在集合真的变了才写：缺行时的显式化（`materialized`）也要落盘，否则每次
+    // 读都是「全部作品」这一退化路径。
+    if materialized || was_listed != dirty {
+        write_cleanup_dirty(transaction, &ids)?;
+    }
+    Ok(())
+}
+
+/// 作品写事务之前置脏：根库小事务，失败即上抛、中止本次写。
+///
+/// 用于不走投影的写入路径（画板结算与删除、垃圾扫描确认）；v6 单库没有作品队列，
+/// 直接跳过。
+pub(crate) fn mark_cleanup_dirty(handle: &storage::ArtworkHandle) -> Result<(), String> {
+    if !handle.is_split() {
+        return Ok(());
+    }
+    let mut connection = storage::open_repository(handle.repository_root())?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    mark_cleanup_dirty_in_transaction(&transaction, handle.artwork_id())?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 一个作品的队列排空后把它移出标记；调用方已在处理该作品。
+fn clear_cleanup_dirty(connection: &mut Connection, artwork_id: &str) -> Result<(), String> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    set_cleanup_dirty_in_transaction(&transaction, artwork_id, false)?;
+    transaction.commit().map_err(storage::database_error)
+}
+
+/// 全量扫描后的标记校准：按刚读到的作品队列状态修正**已扫过**的作品。
+///
+/// 正常打开不扫作品库，发现不了「标记干净但队列非空」的漏标；`verify`、升级自检与
+/// 恢复校验本来就会逐库打开作品库，借这次扫描把标记改准。外置作品不在扫描范围，
+/// 保留原标记；已删除作品的 ID 修剪掉。
+pub(crate) fn reconcile_cleanup_dirty_after_scan(
+    root: &Path,
+    scanned: &[(String, bool)],
+) -> Result<(), String> {
+    if !storage::is_split_repository(root)? {
+        return Ok(());
+    }
+    let mut connection = storage::open_repository(root)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage::database_error)?;
+    let all = crate::library::artwork_ids_in(&transaction)?;
+    let known = crate::library::known_artworks(&all);
+    let mut ids = read_cleanup_dirty(&transaction)?.unwrap_or_else(|| all.clone());
+    crate::library::prune_deleted(&mut ids, &known);
+    for (artwork_id, pending) in scanned {
+        if !known.contains(artwork_id.as_str()) {
+            continue;
+        }
+        let listed = ids.iter().any(|id| id == artwork_id);
+        match (pending, listed) {
+            (true, false) => ids.push(artwork_id.clone()),
+            (false, true) => ids.retain(|id| id != artwork_id),
+            _ => {}
+        }
+    }
+    ids.sort();
+    write_cleanup_dirty(&transaction, &ids)?;
     transaction.commit().map_err(storage::database_error)
 }
 
@@ -432,14 +598,19 @@ fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
     for entry in &mut entries {
         entry.artwork_title = owners_by_output.get(&entry.path).cloned();
     }
+    // 作品队列只在标记集合里的作品上打开；缺行（旧仓库）按全部作品。列表是只读
+    // 命令（备份期间也能返回），因此**不**写回修剪结果：已删除作品的 ID 打开时
+    // 自然失败跳过，标记的真实化留给下一次重放。
+    let (artwork_ids, _changed) = cleanup_visit_ids(&connection)?;
     drop(statement);
     drop(connection);
 
-    for artwork_id in crate::library::artwork_ids(root)? {
+    for artwork_id in artwork_ids {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
             Ok(handle) => handle,
             Err(_) => continue,
         };
+        note_artwork_open();
         let connection = match handle.open_data() {
             Ok(connection) => connection,
             Err(error) => {
@@ -618,8 +789,18 @@ fn run_split(
         )?;
     }
 
+    // 作品队列的定向开库：标记只回答「可能有条目」，缺行按全部作品。集合在开
+    // 第一个作品库之前落回根库，排空一个移出一个；读/写失败都只记日志，退化
+    // 路径仍是「按全部作品看一遍」。
+    let (artwork_ids, changed) = cleanup_visit_ids(&root_connection)?;
+    if changed {
+        if let Err(error) = write_cleanup_dirty(&root_connection, &artwork_ids) {
+            log::warn!("写入清理队列标记失败，本次仍按集合处理：{error}");
+        }
+    }
+
     if !cancelled {
-        for artwork_id in crate::library::artwork_ids(root)? {
+        for artwork_id in artwork_ids {
             if cancel.is_cancelled() {
                 cancelled = true;
                 break;
@@ -650,6 +831,7 @@ fn run_split(
             } else {
                 None
             };
+            note_artwork_open();
             let mut connection = match handle.open_data() {
                 Ok(connection) => connection,
                 Err(error) => {
@@ -660,6 +842,15 @@ fn run_split(
             };
             let entries = load_pending_entries(&connection, &requested, explicit)?;
             if entries.is_empty() {
+                // 过滤后的列表为空不等于队列为空：显式重试可能只请求了别的作品
+                // 的条目。只有该作品的完整队列确实为空才移出标记，否则这些条目
+                // 会从列表与后续重放里消失。
+                if pending_count_with_connection(&connection)? == 0 {
+                    // 标记比实际宽（写过但没入队）：确认为空就把它移出集合。
+                    if let Err(error) = clear_cleanup_dirty(&mut root_connection, &artwork_id) {
+                        log::warn!("清掉作品 {artwork_id} 的清理队列标记失败：{error}");
+                    }
+                }
                 continue;
             }
             cancelled = run_scope(
@@ -674,6 +865,13 @@ fn run_split(
             )?;
             if cancelled {
                 break;
+            }
+            // 只有排空才移出：失败条目仍留在队列里，下一次重放还要打开这个作品。
+            let remaining = pending_count_with_connection(&connection)?;
+            if remaining == 0 {
+                if let Err(error) = clear_cleanup_dirty(&mut root_connection, &artwork_id) {
+                    log::warn!("清掉作品 {artwork_id} 的清理队列标记失败：{error}");
+                }
             }
         }
     }
@@ -749,13 +947,18 @@ fn run_scope(
     Ok(cancelled)
 }
 
-/// v7 队列总量：根队列 + 每个可用作品库的队列。作品库不可用时只跳过该作品。
+/// v7 队列总量：根队列 + 标记集合里各可用作品库的队列。
+///
+/// 标记只回答「可能有条目」：缺行时按全部作品，因此旧仓库的计数口径与过去一致；
+/// 已收敛的仓库不为干净作品开库。作品库不可用时只跳过该作品，与列表口径一致。
 fn pending_count_split(root: &Path, root_connection: &Connection) -> Result<usize, String> {
     let mut total = pending_count_with_connection(root_connection)?;
-    for artwork_id in crate::library::artwork_ids(root)? {
+    let (artwork_ids, _changed) = cleanup_visit_ids(root_connection)?;
+    for artwork_id in artwork_ids {
         let Ok(handle) = storage::ArtworkHandle::new(root, &artwork_id) else {
             continue;
         };
+        note_artwork_open();
         let Ok(connection) = handle.open_data() else {
             continue;
         };
@@ -1330,6 +1533,9 @@ fn cleanup_unreferenced_split(
     }
     for (artwork_id, paths) in artwork_paths {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+        // 这一批条目在同一调用里马上重放，但重放按标记集合定向开库：先把作品置脏，
+        // 否则刚入队的条目会被跳过、永远留在作品队列里。
+        mark_cleanup_dirty(&handle)?;
         let mut connection = handle.open_data()?;
         let transaction = connection.transaction().map_err(storage::database_error)?;
         reference_inventories()
@@ -1384,6 +1590,10 @@ fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result
 }
 
 /// v7 垃圾扫描输入：按作品逐个打开作品库收集引用清单，并只扫描该作品目录。
+///
+/// 这里**保留**逐作品开库：判断一个文件是否孤儿必须读它所在作品的引用清单，根库
+/// 没有全量引用索引（维护那份索引属于「全量冗余摘要」，不在本计划范围）。每次
+/// 打开只做一次引用与遗留清单读取，不再额外开队列连接。
 ///
 /// 作品库不可用时整块跳过该作品，既不报告它的文件，也不让单个损坏作品把整次
 /// 扫描变成错误。迁移失败的作品没有作品库，其目录连同载荷是受管数据，同样跳过。
@@ -1846,7 +2056,9 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         .map_err(|error| format!("无法读取待清理文件：{error}"))
 }
 
-fn pending_count_with_connection(connection: &rusqlite::Connection) -> Result<usize, String> {
+pub(crate) fn pending_count_with_connection(
+    connection: &rusqlite::Connection,
+) -> Result<usize, String> {
     let count = connection
         .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
             row.get::<_, i64>(0)
@@ -1858,6 +2070,12 @@ fn pending_count_with_connection(connection: &rusqlite::Connection) -> Result<us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试直接往作品队列入队时补上写前置脏——生产路径由各写入口负责，这里
+    /// 只模拟同一件事：定向开库只认标记集合。
+    fn mark_for_test(root: &Path, artwork_id: &str) {
+        mark_cleanup_dirty(&storage::ArtworkHandle::new(root, artwork_id).unwrap()).unwrap();
+    }
 
     fn enqueue_external(root: &Path, path: &Path, expected_sha256: &str) -> String {
         let mut connection = storage::open_repository(root).unwrap();
@@ -2925,6 +3143,7 @@ mod tests {
         )
         .unwrap();
         transaction.commit().unwrap();
+        mark_for_test(&fixture.root, &fixture.artwork_id);
 
         let entries = list_pending(&fixture.root).unwrap();
         assert_eq!(entries.len(), 1);
@@ -2944,6 +3163,7 @@ mod tests {
         let id =
             enqueue_repository_file(&transaction, &relative, "history_branch_deletion").unwrap();
         transaction.commit().unwrap();
+        mark_for_test(&fixture.root, &fixture.artwork_id);
 
         let report = run(&fixture.root, &[id]).unwrap();
         assert_eq!(report.cleaned_count, 1);
@@ -2977,6 +3197,7 @@ mod tests {
         )
         .unwrap();
         transaction.commit().unwrap();
+        mark_for_test(&fixture.root, &fixture.artwork_id);
 
         let report = run(&fixture.root, &[id]).unwrap();
 
@@ -2992,8 +3213,155 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    /// 入队断言：作品队列只收该作品受管目录下的路径，别的作品、作品根本身、
-    /// 用户目录与受管文件都不能写成「待清理目录」。
+    /// 本批的判据：仓库收敛后（标记已物化、队列为空），重放、列表与计数都不再
+    /// 打开任何作品库。第一次重放会按旧仓库口径看一遍全部作品并把标记落成显式
+    /// 列表，那次之后才是 0。
+    #[test]
+    fn split_converged_repository_opens_no_artwork_databases() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        // 第一次：标记缺行，按全部作品看一遍，顺带物化空集合。
+        run(&fixture.root, &[]).unwrap();
+        assert!(
+            read_cleanup_dirty(&storage::open_repository(&fixture.root).unwrap())
+                .unwrap()
+                .is_some(),
+            "第一次重放后标记必须落成显式列表"
+        );
+
+        reset_cleanup_open_probe();
+        let report = run(&fixture.root, &[]).unwrap();
+        assert_eq!(report.cleaned_count, 0);
+        assert_eq!(cleanup_open_probe(), 0, "空队列不能打开作品库");
+
+        reset_cleanup_open_probe();
+        assert!(list_pending(&fixture.root).unwrap().is_empty());
+        assert_eq!(cleanup_open_probe(), 0, "空队列列表不能打开作品库");
+
+        reset_cleanup_open_probe();
+        let root_connection = storage::open_repository(&fixture.root).unwrap();
+        let count = pending_count_split(&fixture.root, &root_connection).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(cleanup_open_probe(), 0, "空队列计数不能打开作品库");
+    }
+
+    /// 标记集合外的作品一律不打开：入队作品排空后自己从集合里退出，下一次重放
+    /// 不再碰它。
+    #[test]
+    fn split_replay_opens_only_marked_artworks_and_clears_after_drain() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let relative = format!("artworks/{}/snapshots/orphan.lbc", fixture.artwork_id);
+        let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"orphan").unwrap();
+        let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+        let transaction = connection.transaction().unwrap();
+        let id =
+            enqueue_repository_file(&transaction, &relative, "history_branch_deletion").unwrap();
+        transaction.commit().unwrap();
+        drop(connection);
+        mark_for_test(&fixture.root, &fixture.artwork_id);
+
+        reset_cleanup_open_probe();
+        let report = run(&fixture.root, &[id]).unwrap();
+        assert_eq!(report.cleaned_count, 1, "{report:?}");
+        assert_eq!(cleanup_open_probe(), 1, "只该打开被标记的作品");
+        assert!(
+            read_cleanup_dirty(&storage::open_repository(&fixture.root).unwrap())
+                .unwrap()
+                .unwrap_or_default()
+                .is_empty(),
+            "排空后作品必须退出标记集合"
+        );
+
+        reset_cleanup_open_probe();
+        run(&fixture.root, &[]).unwrap();
+        assert_eq!(cleanup_open_probe(), 0);
+    }
+
+    /// 显式重试只处理请求的 id：同一轮打开的作品若队列还有别的条目，不能因为
+    /// 过滤后的列表为空就把它移出标记，否则那些条目会从列表与后续重放里消失。
+    #[test]
+    fn split_explicit_retry_keeps_artworks_with_remaining_entries_marked() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let second = fixture.add_artwork("Second", 1, false);
+        let first_id = {
+            let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_repository_file(
+                &transaction,
+                &format!("artworks/{}/snapshots/one.lbc", fixture.artwork_id),
+                "history_branch_deletion",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+        let second_id = {
+            let mut connection = fixture.artwork_connection(&second);
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_repository_file(
+                &transaction,
+                &format!("artworks/{second}/snapshots/two.lbc"),
+                "history_branch_deletion",
+            )
+            .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+        mark_for_test(&fixture.root, &fixture.artwork_id);
+        mark_for_test(&fixture.root, &second);
+
+        let report = run(&fixture.root, std::slice::from_ref(&first_id)).unwrap();
+        assert_eq!(report.cleaned_count, 1, "{report:?}");
+
+        let ids = read_cleanup_dirty(&storage::open_repository(&fixture.root).unwrap())
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            ids.contains(&second),
+            "第二个作品队列仍有条目，不能被移出标记：{ids:?}"
+        );
+        let pending = list_pending(&fixture.root).unwrap();
+        assert!(
+            pending.iter().any(|entry| entry.id == second_id),
+            "未被重试的条目必须仍出现在列表里：{pending:?}"
+        );
+        assert_eq!(report.pending_count, 1);
+    }
+
+    /// 漏标的修复路径：全量扫描按作品队列的实际状态同时补上与清掉标记。
+    #[test]
+    fn split_scan_reconciles_the_cleanup_marker() {
+        let fixture = crate::library::test_support::SplitFixture::new();
+        let relative = format!("artworks/{}/snapshots/orphan.lbc", fixture.artwork_id);
+        let path = storage::resolve_path(&fixture.root, &relative).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"orphan").unwrap();
+        let id = {
+            let mut connection = fixture.artwork_connection(&fixture.artwork_id);
+            let transaction = connection.transaction().unwrap();
+            let id = enqueue_repository_file(&transaction, &relative, "history_branch_deletion")
+                .unwrap();
+            transaction.commit().unwrap();
+            id
+        };
+        // 模拟漏标：入队了但标记集合是空的。
+        let root_connection = storage::open_repository(&fixture.root).unwrap();
+        write_cleanup_dirty(&root_connection, &[]).unwrap();
+        drop(root_connection);
+
+        reconcile_cleanup_dirty_after_scan(&fixture.root, &[(fixture.artwork_id.clone(), true)])
+            .unwrap();
+        let ids = read_cleanup_dirty(&storage::open_repository(&fixture.root).unwrap())
+            .unwrap()
+            .unwrap_or_default();
+        assert_eq!(ids, vec![fixture.artwork_id.clone()], "漏标必须被补上");
+
+        let report = run(&fixture.root, &[id]).unwrap();
+        assert_eq!(report.cleaned_count, 1, "{report:?}");
+        assert!(!path.exists());
+    }
+
     ///
     /// 受管文件（`artwork.sqlite3` 及其 sidecar）在受管条目清单里，但执行端按
     /// `remove_dir_all` 删除：登记成目录条目只会永久失败留队，所以入队时就要拒绝。
@@ -3032,6 +3400,7 @@ mod tests {
                 [&relative],
             )
             .unwrap();
+        mark_for_test(&fixture.root, &fixture.artwork_id);
 
         let report = run(&fixture.root, &["outside".to_owned()]).unwrap();
 
@@ -3334,6 +3703,7 @@ mod tests {
             .unwrap();
             transaction.commit().unwrap();
         }
+        mark_for_test(&fixture.root, &fixture.artwork_id);
         let competitor =
             rusqlite::Connection::open(external.join(repository_lock::ARTWORK_LOCK_FILE_NAME))
                 .unwrap();
@@ -3476,6 +3846,7 @@ mod tests {
             enqueue_repository_file_with_hash(&transaction, &logical, &sha, "test").unwrap();
             transaction.commit().unwrap();
         }
+        mark_for_test(&fixture.root, &external_id);
 
         let report = run(&fixture.root, &[]).unwrap();
         assert_eq!(report.cleaned_count, 1, "{report:?}");
@@ -3493,6 +3864,7 @@ mod tests {
             enqueue_repository_file_with_hash(&transaction, &outside, &sha, "test").unwrap();
             transaction.commit().unwrap();
         }
+        mark_for_test(&fixture.root, &external_id);
         let report = run(&fixture.root, &[]).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(report.failures[0].error.contains("受管条目"), "{report:?}");

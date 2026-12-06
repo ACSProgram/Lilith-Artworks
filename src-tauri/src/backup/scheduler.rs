@@ -164,7 +164,7 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
             // `run_verify_batch` 在锁内按作品重新读取。
             let candidates = app_state.with_repository_read(|root| {
                 Ok((
-                    !history::list_pending_verify_nodes(root, 1)?.is_empty(),
+                    history::has_pending_verify_nodes(root)?,
                     history::latest_history_write_ms(root)?,
                 ))
             });
@@ -2792,5 +2792,81 @@ mod tests {
             0,
             "离线作品根不得被写入任何文件"
         );
+    }
+
+    /// v7 作品根离线时，空闲校验命中该作品后登记 5 分钟作品级退避，退避窗口内
+    /// 不再为它开库（作品根目录保持空）。
+    #[test]
+    fn idle_verify_backs_off_an_unavailable_artwork_for_five_minutes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let source = directory.path().join("artwork.bin");
+        fs::write(&source, b"backup content").unwrap();
+        crate::library::initialize_v7(&root).unwrap();
+        let artwork =
+            crate::library::create_artwork(&root, None, "Artwork", "Main", &source, true).unwrap();
+        // 造一个有待校验节点、且仓库已静默的作品，使其进入摘要候选。
+        worker::run_backup(
+            &root,
+            &artwork.artwork_id,
+            &artwork.branch_id,
+            "Initial",
+            "manual",
+            &CancelToken::standalone(),
+            ChunkWriteOptions::V1,
+        )
+        .unwrap();
+        let old = crate::storage::now_ms().unwrap() - 20 * 60 * 1000;
+        {
+            let handle = crate::storage::ArtworkHandle::new(&root, &artwork.artwork_id).unwrap();
+            let connection = handle.open_data().unwrap();
+            connection
+                .execute("UPDATE history_nodes SET created_ms = ?1", [old])
+                .unwrap();
+            drop(connection);
+            crate::history::refresh_schedule_summary(&handle).unwrap();
+        }
+        assert_eq!(
+            crate::history::pending_verify_artworks(&root).unwrap(),
+            vec![artwork.artwork_id.clone()],
+            "回写摘要后该作品应成为候选"
+        );
+
+        // 作品根指向一个没有作品库的空目录：外置盘未挂载的典型形状。
+        let unmounted = directory.path().join("unmounted-artwork");
+        fs::create_dir_all(&unmounted).unwrap();
+        crate::storage::open_repository(&root)
+            .unwrap()
+            .execute(
+                "UPDATE artworks SET storage_root = ?1 WHERE id = ?2",
+                rusqlite::params![unmounted.to_string_lossy().into_owned(), artwork.artwork_id],
+            )
+            .unwrap();
+        crate::storage::invalidate_artwork_roots(&root);
+
+        let app_state = app_state_for_idle_verify(&root, directory.path());
+        let state = BackupState::default();
+        state.set_window_idle(true);
+        // had_due_backup=true 只跳过「有到期自动备份」这一条门控，静默门控仍然生效。
+        run_verify_batch(&app_state, &state, true).unwrap();
+
+        let now = crate::storage::now_ms().unwrap();
+        let until = state.unavailable_until_artwork(&artwork.artwork_id, now);
+        assert!(until.is_some(), "命中离线作品后应登记作品级退避");
+        assert_eq!(
+            fs::read_dir(&unmounted).unwrap().count(),
+            0,
+            "退避窗口内不得为离线作品根开库"
+        );
+
+        // 窗口内再跑一批仍跳过：不重复撞击离线盘，退避截止不刷新。
+        run_verify_batch(&app_state, &state, true).unwrap();
+        let now = crate::storage::now_ms().unwrap();
+        assert_eq!(
+            state.unavailable_until_artwork(&artwork.artwork_id, now),
+            until,
+            "退避窗口内应继续跳过该作品"
+        );
+        assert_eq!(fs::read_dir(&unmounted).unwrap().count(), 0);
     }
 }

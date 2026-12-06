@@ -54,6 +54,9 @@ pub(crate) fn store_final_artifact(
     let stored_path = handle.logical_path(&final_path)?;
     let created_ms = storage::now_ms()?;
     let cleanup_id = {
+        // 这条登记是「发布失败就删掉暂存成品」的意图：先置清理脏标记，失败路径的
+        // 重放才看得见这个作品，不会把暂存条目永久留在作品队列里。
+        cleanup::mark_cleanup_dirty(handle)?;
         let mut connection = handle.open_data()?;
         let transaction = connection.transaction().map_err(storage::database_error)?;
         let id = cleanup::enqueue_repository_file_with_hash(

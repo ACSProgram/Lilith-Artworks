@@ -77,8 +77,10 @@ export const appApi = {
     invokeCommand<UnreferencedScanCandidate[]>("scan_repository_unreferenced"),
   cleanupRepositoryUnreferenced: (paths: string[]) =>
     invokeCommand<CleanupReport>("cleanup_repository_unreferenced", { paths }),
-  getRepositoryStorageOverview: () =>
-    invokeCommand<RepositoryStorageOverview>("get_repository_storage_overview"),
+  getRepositoryStorageOverview: (force = false) =>
+    invokeCommand<RepositoryStorageOverview>("get_repository_storage_overview", {
+      force,
+    }),
   scanRepositoryStorageDisk: () =>
     invokeCommand<RepositoryStorageDiskScan>("scan_repository_storage_disk"),
   scanExternalArtworkStorage: () =>

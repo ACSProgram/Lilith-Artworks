@@ -3,11 +3,19 @@ use crate::{
     storage_overview,
 };
 
+/// 仓储空间的记录口径。`refresh` 为真时跳过进程内缓存重算（设置页「刷新」按钮），
+/// 否则优先复用缓存。
 pub(crate) fn overview(
     context: &CommandContext,
+    refresh: bool,
 ) -> Result<storage_overview::RepositoryStorageOverview, CommandError> {
     context.run_read("get_repository_storage_overview", |session| {
-        storage_overview::overview(session.root()).map_err(CommandError::from)
+        let result = if refresh {
+            storage_overview::overview_uncached(session.root())
+        } else {
+            storage_overview::overview(session.root())
+        };
+        result.map_err(CommandError::from)
     })
 }
 

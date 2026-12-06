@@ -816,6 +816,52 @@ pub(crate) fn open_repository(root: &Path) -> Result<Connection, ClassifiedError
     open_database(&database_path(root))
 }
 
+/// 读根库 `repository_meta` 里的一行「作品 ID 集合」：换行分隔，空行忽略。
+///
+/// 根库用它回答「哪些作品可能有要处理的东西」（待投影、待清理），值是可变的 ID
+/// 列表。缺行返回 `None`，调用方按全部作品处理——旧仓库与首次写入之前都是这个
+/// 状态，退化路径因此总是「多看几个作品」而不是「漏看」。
+pub(crate) fn read_repository_id_set(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM repository_meta WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    Ok(value.map(|value| {
+        value
+            .lines()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }))
+}
+
+/// 写入一行「作品 ID 集合」（换行分隔、幂等 upsert）。
+///
+/// 调用方负责按 ID 排序后再交进来：集合要落成稳定值，否则同一批作品每次写入都产生
+/// 不同的字符串，比较与 diff 都失去意义。
+pub(crate) fn write_repository_id_set(
+    connection: &Connection,
+    key: &str,
+    ids: &[String],
+) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![key, ids.join("\n")],
+        )
+        .map_err(database_error)?;
+    Ok(())
+}
+
 /// 打开任意一个已存在的数据库文件并套用统一连接参数；不创建占位文件。
 ///
 /// 由 [`open_repository`]、[`ArtworkHandle::open`] 与拆库升级路径（打开旧库、工作

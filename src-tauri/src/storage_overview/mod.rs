@@ -11,7 +11,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::UNIX_EPOCH,
 };
 
 #[cfg(test)]
@@ -49,6 +51,108 @@ fn reset_query_count() {
 #[cfg(test)]
 fn query_count() -> usize {
     QUERY_COUNT.with(|count| count.get())
+}
+
+/// 一个文件的版本戳：大小与修改时间（纳秒）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    bytes: u64,
+    modified_nanos: i128,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata.modified().ok()?;
+        Some(Self {
+            bytes: metadata.len(),
+            modified_nanos: modified.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i128,
+        })
+    }
+}
+
+/// 一个数据库文件的版本戳：主库与 `-wal` 各一枚。
+///
+/// 不用「脏代次」计数：写入口散在命令、领域仓储与画板等多个地方，漏接一个就会
+/// 让页面长期显示旧数字。文件戳是唯一不需要维护的失效条件——任何一次提交都会
+/// 先写 WAL、关闭时回写主库，至少改变其中一个文件的大小或修改时间。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DatabaseStamp {
+    main_path: PathBuf,
+    wal_path: PathBuf,
+    main: Option<FileStamp>,
+    wal: Option<FileStamp>,
+}
+
+impl DatabaseStamp {
+    fn capture(path: &Path) -> Self {
+        let mut wal_path = path.as_os_str().to_os_string();
+        wal_path.push("-wal");
+        let wal_path = PathBuf::from(wal_path);
+        Self {
+            main: FileStamp::read(path),
+            wal: FileStamp::read(&wal_path),
+            main_path: path.to_path_buf(),
+            wal_path,
+        }
+    }
+
+    /// 两个文件都还是记下时的样子。文件消失（外置盘拔掉）同样算变化。
+    fn unchanged(&self) -> bool {
+        FileStamp::read(&self.main_path) == self.main && FileStamp::read(&self.wal_path) == self.wal
+    }
+}
+
+/// 记录口径的进程内缓存。空间页是低频访问，按仓库根保留少量条目；切换仓库再
+/// 回来时若文件戳未变，仍可直接复用。
+struct OverviewCache {
+    stamps: Vec<DatabaseStamp>,
+    overview: RepositoryStorageOverview,
+}
+
+static OVERVIEW_CACHE: Mutex<Vec<(PathBuf, OverviewCache)>> = Mutex::new(Vec::new());
+
+/// 缓存保留的仓库数。超过就整表清空：条目少、重建便宜，不必做淘汰策略。
+const OVERVIEW_CACHE_LIMIT: usize = 8;
+
+fn cached_overview(root: &Path) -> Option<RepositoryStorageOverview> {
+    let cache = OVERVIEW_CACHE.lock().ok()?;
+    let entry = cache
+        .iter()
+        .find(|(key, _)| key == root)
+        .map(|(_, entry)| entry)?;
+    if !entry.stamps.iter().all(DatabaseStamp::unchanged) {
+        return None;
+    }
+    Some(entry.overview.clone())
+}
+
+fn remember_overview(root: &Path, databases: Vec<PathBuf>, overview: &RepositoryStorageOverview) {
+    let Ok(mut cache) = OVERVIEW_CACHE.lock() else {
+        return;
+    };
+    let entry = OverviewCache {
+        stamps: databases
+            .into_iter()
+            .map(|path| DatabaseStamp::capture(&path))
+            .collect(),
+        overview: overview.clone(),
+    };
+    if let Some(slot) = cache.iter_mut().find(|(key, _)| key == root) {
+        slot.1 = entry;
+        return;
+    }
+    if cache.len() >= OVERVIEW_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.push((root.to_path_buf(), entry));
+}
+
+#[cfg(test)]
+fn reset_overview_cache() {
+    if let Ok(mut cache) = OVERVIEW_CACHE.lock() {
+        cache.clear();
+    }
 }
 
 /// 仓储空间的分类口径。序列化为 camelCase，与前端 `StorageCategoryKind` 一一对应；
@@ -277,12 +381,33 @@ pub(crate) struct ExternalArtworkStorage {
     pub(crate) other_entries: Option<u64>,
 }
 
+/// 仓储空间的记录口径，优先读进程内缓存。
+///
+/// 缓存只在 v7 拆库上生效：单库口径本来只开一个库，缓存省不下什么。命中条件是
+/// 根库与本次打开过的全部作品库（含各自 `-wal`）的文件戳都没变，任何一次写入都会
+/// 改变其中至少一个文件；命中时只 `stat` 这些文件，不开库。
 pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
-    if storage::is_split_repository(root)? {
-        return overview_split(root);
+    if !storage::is_split_repository(root)? {
+        let connection = storage::open_repository(root)?;
+        return overview_from_connection(&connection);
     }
-    let connection = storage::open_repository(root)?;
-    overview_from_connection(&connection)
+    if let Some(overview) = cached_overview(root) {
+        return Ok(overview);
+    }
+    let (overview, databases) = overview_split(root)?;
+    remember_overview(root, databases, &overview);
+    Ok(overview)
+}
+
+/// 跳过缓存重算的记录口径，供设置页「刷新」按钮使用。
+pub(crate) fn overview_uncached(root: &Path) -> Result<RepositoryStorageOverview, String> {
+    if !storage::is_split_repository(root)? {
+        let connection = storage::open_repository(root)?;
+        return overview_from_connection(&connection);
+    }
+    let (overview, databases) = overview_split(root)?;
+    remember_overview(root, databases, &overview);
+    Ok(overview)
 }
 
 struct LibraryNode {
@@ -428,7 +553,11 @@ fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String
 
 /// v7 记录口径：作品树、位置与分组来自根库，领域数据逐作品从作品库读取并在内存合并。
 /// 单个作品库损坏只跳过该作品，列入 `unavailable_artworks`，不让整页失败。
-fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
+///
+/// 同时返回本次打开过的全部数据库路径，供进程内缓存做失效判断——缓存命中时只
+/// `stat` 这些文件，不再开库。
+fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<PathBuf>), String> {
+    let root_database = storage::database_path(root);
     let root_connection = storage::open_repository(root)?;
     let mut inputs = OverviewInputs {
         library_nodes: load_library_nodes(&root_connection)?,
@@ -436,6 +565,7 @@ fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
         ..OverviewInputs::default()
     };
     drop(root_connection);
+    let mut databases = vec![root_database];
     let mut unavailable_artworks = Vec::new();
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
@@ -448,6 +578,8 @@ fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
                 continue;
             }
         };
+        // 打不开也算它的版本戳：外置盘重新插上时文件出现，缓存自然失效。
+        databases.push(handle.database_path());
         let connection = match handle.open_data() {
             Ok(connection) => connection,
             Err(error) => {
@@ -481,7 +613,7 @@ fn overview_split(root: &Path) -> Result<RepositoryStorageOverview, String> {
             artwork.reachable = storage::artwork_root_present(root, &artwork.artwork_id);
         }
     }
-    Ok(overview)
+    Ok((overview, databases))
 }
 
 fn load_artwork_roots(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {

@@ -395,25 +395,14 @@ pub(crate) fn load_scheduled(
 /// 前台运行锁内完成，且不会与空闲批次并发。
 pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String> {
     if storage::is_split_repository(root)? {
-        let artwork_ids = crate::library::artwork_ids(root)?;
-        let mut latest: Option<i64> = None;
-        for artwork_id in artwork_ids {
-            let handle = match ArtworkHandle::new(root, &artwork_id) {
-                Ok(handle) => handle,
-                Err(_) => continue,
-            };
-            let connection = match handle.open_data() {
-                Ok(connection) => connection,
-                Err(_) => continue,
-            };
-            let value: Option<i64> = connection
-                .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
-                    row.get(0)
-                })
-                .map_err(storage::database_error)?;
-            latest = latest.max(value);
-        }
-        return Ok(latest);
+        // 从根库每作品摘要取全局最大：不再逐作品打开作品库。缺行的作品按「未知」
+        // 忽略——它只影响静默防抖，不影响校验的正确性。
+        let connection = storage::open_repository(root)?;
+        let summaries = super::schedule_summary::load_all(&connection)?;
+        return Ok(summaries
+            .values()
+            .filter_map(|summary| summary.history_write_ms)
+            .max());
     }
     storage::open_repository(root)?
         .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
@@ -710,6 +699,11 @@ mod tests {
         };
         insert_node(&fixture.artwork_id, &fixture.branch_id, 10);
         insert_node(&second, &second_branch, 42);
+        // 摘要由历史写入回写；直接插入节点绕过提交，这里显式刷新再看全局最大值。
+        for artwork_id in [&fixture.artwork_id, &second] {
+            let handle = ArtworkHandle::new(&fixture.root, artwork_id).unwrap();
+            crate::history::refresh_schedule_summary(&handle).unwrap();
+        }
 
         assert_eq!(latest_history_write_ms(&fixture.root).unwrap(), Some(42));
     }

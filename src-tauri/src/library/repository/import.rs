@@ -199,7 +199,7 @@ fn create_artwork_in_place(
     // 作品库创建时写首条分支会留下一条待投影行；重建完投影后再把 outbox 排空，
     // 同时清掉根库脏标记。失败只记日志，标记保持脏，下次打开继续收敛。
     match storage::ArtworkHandle::new(root, &artwork_id) {
-        Ok(handle) => projection::apply_after_write(&handle),
+        Ok(handle) => projection::apply_after_write_history(&handle),
         Err(error) => log::warn!("导入作品 {artwork_id} 后无法解析句柄，保留脏标记：{error}"),
     }
     Ok(artwork_id)
@@ -268,7 +268,7 @@ fn claim_existing_artwork(
     // 认领只重建投影、不消费 outbox；把作品库里可能带过来的待投影行排空并清掉
     // 脏标记。失败只记日志，标记保持脏，下次打开继续收敛。
     match storage::ArtworkHandle::new(root, &artwork_id) {
-        Ok(handle) => projection::apply_after_write(&handle),
+        Ok(handle) => projection::apply_after_write_history(&handle),
         Err(error) => log::warn!("认领作品 {artwork_id} 后无法解析句柄，保留脏标记：{error}"),
     }
     Ok(artwork_id)

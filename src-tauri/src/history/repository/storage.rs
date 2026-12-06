@@ -155,6 +155,16 @@ pub(crate) fn set_snapshot(
         )?;
     }
     transaction.commit().map_err(storage::database_error)?;
+    drop(connection);
+    // 替换 snapshot 让整条链退回待校验：立刻回写调度摘要，避免空闲校验按旧摘要跳过。
+    // 回写失败只记日志：摘要会尽力标成「未知」，读侧按可能有候选处理，不能把已经
+    // 提交、checkpoint 文件也已在位的登记变成错误（调用方会误删刚发布文件）。
+    if let Err(error) = crate::history::refresh_schedule_summary(handle) {
+        log::warn!(
+            "回写作品 {} 的调度摘要失败，校验候选按未知处理：{error}",
+            handle.artwork_id()
+        );
+    }
     Ok(cleanup_ids)
 }
 

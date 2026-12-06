@@ -61,7 +61,7 @@ export function SpaceSettingsPage({
       busy={settingsBusy}
       busyLabel={visibleSettingsRuntime?.progressLabel ?? null}
       runtime={visibleSettingsRuntime}
-      onRefresh={() => void refreshStorageOverview()}
+      onRefresh={() => void refreshStorageOverview(true)}
       onScan={() => void scanStorageDisk()}
       onCancelScan={() => void cancelSettingsOperation()}
       onScanExternal={() => void scanExternalStorage()}

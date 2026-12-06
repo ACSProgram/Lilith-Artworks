@@ -29,7 +29,7 @@ pub(crate) fn delete_subtree(
     let artwork_id = ensure_subtree_deletable(&transaction, history_id, branch_id)?;
     let deletion = delete_subtree_rows(&transaction, history_id, branch_id, &artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
-    crate::projection::apply_after_write(handle);
+    crate::projection::apply_after_write_history(handle);
     Ok(deletion)
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn delete_subtree_prechecked(
     }
     let deletion = delete_subtree_rows(&transaction, history_id, branch_id, &artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
-    crate::projection::apply_after_write(handle);
+    crate::projection::apply_after_write_history(handle);
     Ok(deletion)
 }
 
@@ -460,7 +460,7 @@ pub(crate) fn delete_branch(
         "history_branch_deletion",
     )?;
     transaction.commit().map_err(storage::database_error)?;
-    crate::projection::apply_after_write(handle);
+    crate::projection::apply_after_write_history(handle);
     Ok(BranchDeletion {
         artwork_id,
         cleanup_ids,
@@ -594,7 +594,7 @@ pub(crate) fn reset_artwork_history(
         "artwork_history_reset",
     )?;
     transaction.commit().map_err(storage::database_error)?;
-    crate::projection::apply_after_write(handle);
+    crate::projection::apply_after_write_history(handle);
     Ok(cleanup_ids)
 }
 

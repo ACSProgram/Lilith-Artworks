@@ -106,6 +106,39 @@ fn query_artwork_ids(
         .collect())
 }
 
+/// 与 [`artwork_ids`] 同一范围的连接版：在调用方已有的根库连接或事务上枚举。
+///
+/// 投影标记、清理标记这类根库聚合要在已有事务里各枚举一次，为此再开一条根库连接会
+/// 拿到另一个快照（重放时甚至会与自己的写事务互等），所以留出这个连接版入口，两处
+/// 共用一份枚举口径。`artworks.id` 外键指向 `library_nodes` 并在删除时级联，两个表
+/// 不会出现孤儿行，因此不必 JOIN 回去。
+pub(crate) fn artwork_ids_in(connection: &rusqlite::Connection) -> Result<Vec<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT id FROM artworks WHERE migration_failed_reason IS NULL ORDER BY id")
+        .map_err(crate::storage::database_error)?;
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(crate::storage::database_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::storage::database_error)?;
+    Ok(ids)
+}
+
+/// 把作品 ID 列表转成成员集合，供修剪与逐条比对复用。
+pub(crate) fn known_artworks(all: &[String]) -> std::collections::HashSet<&str> {
+    all.iter().map(String::as_str).collect()
+}
+
+/// 修剪指向已不存在作品的 ID，返回集合是否有改动。
+pub(crate) fn prune_deleted(
+    ids: &mut Vec<String>,
+    known: &std::collections::HashSet<&str>,
+) -> bool {
+    let before = ids.len();
+    ids.retain(|id| known.contains(id.as_str()));
+    ids.len() != before
+}
+
 /// v7 根库里拆库迁移失败的作品 ID（`migration_failed_reason` 非空）。
 ///
 /// 它们的载荷仍留在原位置、作品库不可用：扫描类流程要把这些作品当作「不可读作品」

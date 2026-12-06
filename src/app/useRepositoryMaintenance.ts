@@ -45,7 +45,7 @@ export interface RepositoryMaintenance extends RepositoryBackupMaintenance, Exte
   retryCleanup: (ids: string[]) => Promise<void>;
   scanUnreferenced: () => Promise<void>;
   purgeScanCandidates: () => Promise<void>;
-  refreshStorageOverview: () => Promise<void>;
+  refreshStorageOverview: (force?: boolean) => Promise<void>;
   scanStorageDisk: () => Promise<void>;
   scanExternalStorage: () => Promise<void>;
   cancelSettingsOperation: () => Promise<void>;

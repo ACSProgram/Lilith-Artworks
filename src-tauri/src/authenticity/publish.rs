@@ -163,6 +163,9 @@ pub(crate) fn publish(
             .commit()
             .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
         let stored_id = (|| {
+            // 认证副本的清理意图进作品队列：失败路径要凭标记找到它（撤销或重放），
+            // 所以入队之前先在根库置脏。
+            cleanup::mark_cleanup_dirty(handle).map_err(AuthenticityError::Task)?;
             let mut connection = handle
                 .open_data()
                 .map_err(|error| AuthenticityError::Task(error.into()))?;

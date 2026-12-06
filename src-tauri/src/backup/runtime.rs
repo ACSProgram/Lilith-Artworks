@@ -121,6 +121,12 @@ struct Inner {
     scheduler_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// 作品级不可达退避在 `unavailable_until` 表里的键：与分支 ID 共享同一张表，
+/// 用前缀区分，避免 UUID 撞键。
+fn artwork_backoff_key(artwork_id: &str) -> String {
+    format!("artwork:{artwork_id}")
+}
+
 /// 长任务池的一个等待者。`Ord` 反向实现：优先级高（数值小）者先出堆，同级按
 /// 登记顺序先到先得。
 #[derive(Debug, Clone, Copy)]
@@ -371,6 +377,28 @@ impl BackupState {
             Some(until) if until > now => Some(until),
             Some(_) => {
                 deferred.remove(branch_id);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// 把作品根不可达的**作品**推迟到 `until`：空闲校验在窗口内不再为它开库。
+    /// 按作品退避（键加前缀，与分支同级共用同一张进程内表），不与分支键冲突。
+    pub(crate) fn defer_unavailable_artwork(&self, artwork_id: &str, until: i64) {
+        if let Ok(mut deferred) = self.inner.unavailable_until.lock() {
+            deferred.insert(artwork_backoff_key(artwork_id), until);
+        }
+    }
+
+    /// 作品的进程内退避截止时刻。已过期的条目顺手清掉。
+    pub(crate) fn unavailable_until_artwork(&self, artwork_id: &str, now: i64) -> Option<i64> {
+        let mut deferred = self.inner.unavailable_until.lock().ok()?;
+        let key = artwork_backoff_key(artwork_id);
+        match deferred.get(&key).copied() {
+            Some(until) if until > now => Some(until),
+            Some(_) => {
+                deferred.remove(&key);
                 None
             }
             None => None,

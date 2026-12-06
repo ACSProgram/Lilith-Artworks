@@ -892,9 +892,12 @@ fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Resu
 
 /// v7 备份清单里标出仍有待投影变更的作品；恢复后启动重放会收敛。
 ///
-/// `pending_external` 是复制阶段在各作品根锁内统计出的外置作品；这里只补库内
-/// 作品：未包含的外置作品（离线或未勾选）不打开作品库，否则「盘没插」会变成
-/// 备份失败。
+/// 先读根库「待投影」标记：集合为空（常态）时不再逐作品开库统计，与作品数脱钩；
+/// 集合非空时只打开这些作品确认 outbox，仍以外置作品的复制阶段结果为准——
+/// 外置作品已在各自的作品根锁内统计，`pending` 里带着它们。
+///
+/// 标记只回答「可能有」，漏标会让某个作品在清单里缺失待投影标注（信息性字段，
+/// 恢复后重放照样收敛）；标记缺行时按全部作品处理，旧仓库口径与过去一致。
 fn pending_projection_artworks(
     root: &Path,
     mut pending: Vec<String>,
@@ -902,8 +905,10 @@ fn pending_projection_artworks(
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
-    for artwork_id in crate::library::repository_artwork_ids(root)? {
+    for artwork_id in crate::projection::pending_projection_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
+        // 外置作品的作品库在别的盘上，是否可用由那块盘决定；未包含的外置作品
+        // （离线或未勾选）不打开作品库，否则「盘没插」会变成备份失败。
         if handle.is_external() {
             continue;
         }

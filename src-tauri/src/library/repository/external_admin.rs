@@ -939,6 +939,13 @@ fn replay_pending_cleanup(root: &Path, artwork_root: &Path, artwork_id: &str) {
     if ids.is_empty() {
         return;
     }
+    // 调用方已从作品库读到队列条目；先补上根库标记，定向重放才不会因为漏标跳过
+    // 这个作品。
+    if let Ok(handle) = storage::ArtworkHandle::new(root, artwork_id) {
+        if let Err(error) = cleanup::mark_cleanup_dirty(&handle) {
+            log::warn!("作品 {artwork_id} 的清理标记写入失败，本次重放可能跳过：{error}");
+        }
+    }
     match cleanup::run(root, &ids) {
         Ok(report) => {
             if !report.failures.is_empty() {
@@ -961,6 +968,11 @@ fn replay_and_discard_pending(
     if ids.is_empty() {
         return Ok(());
     }
+    // 调用方已从作品库读到队列条目；先补上根库标记，避免定向重放因为漏标跳过
+    // 这个作品、把「删不掉」误判成处理完成后再丢弃队列。
+    let handle = storage::ArtworkHandle::new(root, artwork_id)?;
+    cleanup::mark_cleanup_dirty(&handle)
+        .map_err(|error| format!("无法在改位置前登记作品的清理标记（未做任何改动）：{error}"))?;
     let report = cleanup::run(root, &ids).map_err(|error| {
         format!("无法在改位置前处理作品的待清理条目（条目仍在队列，可重试）：{error}")
     })?;

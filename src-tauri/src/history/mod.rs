@@ -4,6 +4,7 @@ mod deletion_repository;
 mod model;
 mod repository;
 mod schedule_repository;
+mod schedule_summary;
 mod verification_repository;
 
 #[cfg(test)]
@@ -34,10 +35,17 @@ pub(crate) use schedule_repository::{
     next_backup_disable_notice_target, record_branch_failure, record_check_result,
     record_source_metadata, BranchFailure,
 };
+pub(crate) use schedule_summary::{
+    compute as compute_schedule_summary,
+    refresh_for_artwork as refresh_schedule_summary_for_artwork,
+    refresh_for_handle as refresh_schedule_summary, store as store_schedule_summary,
+    ArtworkScheduleSummary,
+};
+#[allow(unused_imports)] // list_pending_verify_nodes 只由测试通过 history:: 使用。
 pub(crate) use verification_repository::{
     artwork_verification_inventory, branch_verification_inventory, clear_branch_verify_errors,
-    count_pending_verify_nodes, list_pending_verify_nodes, list_pending_verify_nodes_for_artwork,
-    pending_verify_artworks, VerificationWriter,
+    count_pending_verify_nodes, has_pending_verify_nodes, list_pending_verify_nodes,
+    list_pending_verify_nodes_for_artwork, pending_verify_artworks, VerificationWriter,
 };
 // 单节点校验写入只由测试直接使用；生产路径走 `VerificationWriter`。
 #[cfg(test)]

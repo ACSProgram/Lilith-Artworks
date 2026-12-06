@@ -1063,3 +1063,33 @@ fn an_offline_external_artwork_reports_unreachable_without_failing() {
     assert!(usage[0].unavailable_reason.is_some());
     assert_eq!(usage[0].managed_bytes, None);
 }
+
+/// 记录口径的缓存只靠文件戳失效：没写库时直接复用（不再查作品库），写一次作品库
+/// 后自动重算，「刷新」按钮可以强制重算。
+#[test]
+fn overview_cache_is_reused_until_a_database_changes() {
+    let fixture = crate::library::test_support::SplitFixture::new();
+    reset_overview_cache();
+    let first = overview(&fixture.root).unwrap();
+
+    reset_query_count();
+    let second = overview(&fixture.root).unwrap();
+    assert_eq!(second.calculated_at_ms, first.calculated_at_ms);
+    assert_eq!(query_count(), 0, "命中缓存后不应再读作品库");
+
+    // 一次作品库写入会让 `-wal` 或主库的文件戳变化，下一次必须重算。
+    {
+        let connection = fixture.artwork_connection(&fixture.artwork_id);
+        connection
+            .execute("UPDATE branches SET updated_ms = updated_ms + 1", [])
+            .unwrap();
+    }
+    reset_query_count();
+    overview(&fixture.root).unwrap();
+    assert!(query_count() > 0, "作品库写入后缓存必须失效");
+
+    // 刷新入口（`overview_uncached`）：即使文件戳没变也要重新读一次。
+    reset_query_count();
+    overview_uncached(&fixture.root).unwrap();
+    assert!(query_count() > 0, "刷新必须绕过缓存");
+}

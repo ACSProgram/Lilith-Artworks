@@ -39,7 +39,7 @@ export interface RepositorySpaceMaintenance {
   retryCleanup: (ids: string[]) => Promise<void>;
   scanUnreferenced: () => Promise<void>;
   purgeScanCandidates: () => Promise<void>;
-  refreshStorageOverview: () => Promise<void>;
+  refreshStorageOverview: (force?: boolean) => Promise<void>;
   scanStorageDisk: () => Promise<void>;
   scanExternalStorage: () => Promise<void>;
 }
@@ -123,7 +123,8 @@ export function useRepositorySpaceMaintenance(
     if (event.type === "cleanupQueueChanged") void refreshPendingCleanup();
   }, { enabled: settings.settingsOpen && settings.repository.ready });
 
-  const refreshStorageOverview = useCallback(async () => {
+  // 记录口径带进程内缓存：打开页面与切换页签不强制重算，「刷新」按钮传 true。
+  const refreshStorageOverview = useCallback(async (force = false) => {
     if (!settings.repository.ready) {
       setStorageOverview(null);
       setStorageOverviewError(null);
@@ -132,7 +133,7 @@ export function useRepositorySpaceMaintenance(
     const epoch = beginStorageRead();
     setStorageOverviewBusy(true);
     try {
-      const overview = await appApi.getRepositoryStorageOverview();
+      const overview = await appApi.getRepositoryStorageOverview(force);
       if (!isStorageReadCurrent(epoch)) return;
       setStorageOverview(overview);
       setStorageOverviewError(null);

@@ -11,8 +11,8 @@
 | 外置作品、作品根、导入作品文件夹、作品状态与作品库版本守卫、重新定位、转到库内 | `docs/modules/library.md` 的「外置作品与作品根」 | `src-tauri/src/storage.rs`（作品根解析、受管条目、句柄、版本守卫）、`src-tauri/src/library/repository/import.rs`、`src-tauri/src/library/repository/external_admin.rs`（列表/重新定位/转到库内）、`src-tauri/src/library/repository/tree.rs`（摘要状态）、`src/app/settings/ExternalArtworkSettingsPage.tsx`、`src/modules/library/LibraryModule.tsx` |
 | 旧仓库升级、拆库迁移、升级执行器、迁移夹具 | `docs/modules/library.md` 的「仓库打开与初始化」与「开始界面与启动路由」 | `src-tauri/src/library/upgrade/`（暂存、状态、指纹、提交、回退、自检）、`src-tauri/src/library/schema/`（`probe.rs` 只读探测、`source.rs` v1–v5 在线备份与冻结链、`split.rs` v6 → v7 搬运与投影初建）、`src-tauri/src/repository_lock.rs`（维护租约）、`src-tauri/src/platform/file.rs`（原子替换与可用空间） |
 | 开始界面、启动路由、新建/更换仓库、失败决策 | `docs/modules/library.md` 的「开始界面与启动路由」与 `docs/architecture/overview.md` 的「应用生命周期」 | `src/app/startup/`（`StartupScreen.tsx`、`useStartupController.ts`）、`src-tauri/src/app/startup.rs`（命令）、`src-tauri/src/app/usecases/startup.rs`（探测/新建/采用/升级/自检）、`src-tauri/src/library/repository/discovery.rs`（`initialize_v7`、v7 就绪检查） |
-| 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
-| 文件清理账本与两库清理队列（待清理条目、垃圾扫描、确认清理） | `docs/modules/history-and-backup.md` 的「上下文入口」与「模块边界」 | `src-tauri/src/cleanup.rs` |
+| 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`（含根库每作品调度摘要 `schedule_summary.rs`）、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
+| 文件清理账本与两库清理队列（待清理条目、垃圾扫描、确认清理） | `docs/modules/history-and-backup.md` 的「上下文入口」与「模块边界」 | `src-tauri/src/cleanup.rs`（含根库 `cleanup_dirty` 标记） |
 | 命令执行底座：协调器锁序、长任务配额、定向取消、typed 错误分类 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/app/command_runtime/` |
 | 跨模块中立契约：引用清单与灾备完整性 provider | `docs/architecture/overview.md` 的跨模块旁路说明 | `src-tauri/src/contracts/` |
 | 无界面命令行入口（headless，仅压力测试调用真实可执行文件） | `docs/architecture/overview.md` 的无界面入口段、`docs/guides/validation.md` 的「压力测试」 | `src-tauri/src/headless.rs` |

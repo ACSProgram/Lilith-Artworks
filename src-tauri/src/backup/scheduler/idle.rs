@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::super::{runtime::ExclusiveRunError, verify_history_node, BackupState, BackupTaskKind};
-use super::policy::{select_due_branch, IDLE_VERIFY_SILENCE_MS};
+use super::policy::{select_due_branch, IDLE_VERIFY_SILENCE_MS, UNAVAILABLE_BACKOFF};
 use super::{acquire_owner, OwnerAttempt};
 
 /// 空闲窗口的进程内判定：主窗口从「可见且未最小化」转为「隐藏或最小化」时
@@ -159,12 +159,20 @@ pub(super) fn run_verify_batch(
         return Ok(());
     };
     let started = Instant::now();
+    let now = storage::now_ms().map_err(VerifyBatchError::Infrastructure)?;
+    let unavailable_backoff_ms = UNAVAILABLE_BACKOFF.as_millis() as i64;
     let mut counters = BatchCounters::default();
     for offset in 0..artworks.len() {
         let artwork_id = &artworks[(rotation_start + offset) % artworks.len()];
         if started.elapsed() >= budget.idle_verify_time_budget {
             log::debug!("idle integrity batch reached the time budget");
             break;
+        }
+        // 作品根在退避窗口内仍不可达：本轮不再为它开库，避免每轮重复撞击离线盘。
+        if state.unavailable_until_artwork(artwork_id, now).is_some() {
+            log::debug!("idle integrity check skipped artwork {artwork_id}: root in backoff");
+            counters.skipped_artworks += 1;
+            continue;
         }
         if !verify_batch_gate_open(&prepare_root, app_state, state, had_due_backup, None)
             .map_err(VerifyBatchError::Infrastructure)?
@@ -181,11 +189,12 @@ pub(super) fn run_verify_batch(
                 counters.skipped_artworks += 1;
                 continue;
             }
-            // 作品根不可达：跳过，不写任何失败摘要（结果本来也写不进去）。
+            // 作品根不可达：记 5 分钟进程内退避后跳过，不写任何失败摘要。
             Ok(OwnerAttempt::Unavailable(_)) => {
                 log::debug!(
                     "idle integrity check skipped artwork {artwork_id}: root is unavailable"
                 );
+                state.defer_unavailable_artwork(artwork_id, now + unavailable_backoff_ms);
                 counters.skipped_artworks += 1;
                 continue;
             }
@@ -298,6 +307,11 @@ fn verify_artwork(
     // 锁内读取该作品的待查集合：候选选择与取锁之间可能有提交或手动重查。
     let targets = history::list_pending_verify_nodes_for_artwork(root, artwork_id, remaining)?;
     if targets.is_empty() {
+        // 候选来自根库摘要（可能来自从未回写摘要的作品）：确认确实没有待校验节点后
+        // 回写「无待校验」，下一轮不再为它开库。失败只记日志，摘要按未知保守处理。
+        if let Err(error) = history::refresh_schedule_summary_for_artwork(root, artwork_id) {
+            log::warn!("回写作品 {artwork_id} 的调度摘要失败，保留旧值：{error}");
+        }
         return Ok(());
     }
     let total = targets.len() as u64;

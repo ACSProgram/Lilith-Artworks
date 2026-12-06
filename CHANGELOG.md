@@ -28,6 +28,32 @@ entries for the reader; they are not a template every entry has to fill.
   inside the commit transaction instead of in two follow-up writes, so a commit no longer rewrites the
   branch row afterwards and the quick check cannot lose its baseline when the app is closed between the
   commit and that write.
+- A scheduler round no longer opens every artwork database to measure the repository silence window or
+  to enumerate pending verification. The root database keeps a per-artwork schedule summary (latest
+  history write time and oldest pending-verification time), refreshed when history content changes or
+  verification completes, so the scheduler and idle verification read it and open artwork databases
+  only for real candidates; a repository with nothing pending now opens no artwork database per round.
+  A missing summary is treated as "may have a candidate", and a failed refresh is stored as an explicit
+  unknown value that is read the same way instead of trusting a stale "nothing pending", so no
+  verification is skipped; such a refresh failure is logged and never turns an already committed
+  checkpoint replacement into an error, and an unreachable artwork root is backed off for five minutes
+  instead of being retried every round.
+- File cleanup, its queue list and the pending count no longer open every artwork database. The root
+  database records which artworks may still hold cleanup entries (`repository_meta.cleanup_dirty`),
+  marked before the artwork write that enqueues them and recalibrated from each artwork's actual queue
+  whenever its index replay runs, so a converged repository opens no artwork database for cleanup and
+  an ordinary commit does not leave its artwork marked. An artwork is only dropped from the mark when
+  its whole queue is empty, so an explicit retry of other entries cannot hide the remaining queued
+  entries from the list and later replays. A missing mark falls back to every artwork and is then
+  recorded as an explicit list; a full repository check recalibrates the mark from each artwork's
+  actual queue.
+- A repository backup no longer opens every artwork database just to note which artworks still have
+  pending index changes. It reads the same mark and opens nothing when the set is empty, opening only
+  the marked in-repository artworks otherwise.
+- The storage overview keeps an in-process cache per repository. It is reused while the root database
+  and every artwork database (including their WAL files) are unchanged, so reopening the page opens no
+  artwork database; any commit, deletion, import or publication changes at least one of those files
+  and invalidates it. The refresh button forces a recomputation.
 
 ## 0.4.0-alpha.4 - 2026-12-04
 

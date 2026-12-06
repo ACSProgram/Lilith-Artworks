@@ -129,6 +129,10 @@ pub(crate) fn delete_board_permanently(
     board_id: i64,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     let report = context.run_repository_write_artwork(artwork_id, |session| {
+        // 画板写入不走投影，清理队列又在作品库里：先置清理脏标记，否则下面入队的
+        // 画板目录条目会被定向开库跳过。
+        crate::cleanup::mark_cleanup_dirty(&super::artwork_handle(session, artwork_id)?)
+            .map_err(CommandError::from)?;
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let cleanup_ids = repository::delete_board_permanently(&mut connection, board_id)
             .map_err(CommandError::from)?;
@@ -144,6 +148,9 @@ pub(crate) fn empty_trash(
     artwork_id: &str,
 ) -> Result<cleanup::CleanupReport, CommandError> {
     let report = context.run_repository_write_artwork(artwork_id, |session| {
+        // 同 `delete_board_permanently`：清理队列在作品库里，写前先置标记。
+        crate::cleanup::mark_cleanup_dirty(&super::artwork_handle(session, artwork_id)?)
+            .map_err(CommandError::from)?;
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let cleanup_ids =
             repository::empty_trash(&mut connection, artwork_id).map_err(CommandError::from)?;
@@ -196,6 +203,9 @@ pub(crate) fn finalize_board(
     // 上限压到 10 秒（原生端 15 秒兜底强退，留 5 秒余量），避免一次自动备份就让
     // 画板结算失败。
     context.run_repository_write_shutdown(|session| {
+        // 结算会把被删除图层的 DDS 入队作品清理队列：写前置脏，随后的重放才看得见。
+        crate::cleanup::mark_cleanup_dirty(&super::artwork_handle(session, artwork_id)?)
+            .map_err(CommandError::from)?;
         let mut connection = super::artwork_connection(session, artwork_id)?;
         let (result, cleanup_ids) = repository::finalize_board(
             &mut connection,
