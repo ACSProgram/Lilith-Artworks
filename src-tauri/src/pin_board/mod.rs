@@ -2,7 +2,8 @@
 //!
 //! - 前端唯一入口为 `src/modules/pin-board/api.ts`，命令名与 DTO 以本模块为准；
 //! - 持久化见 `repository/`（schema v6 多态条目表），笔迹几何契约见 `stroke.rs`，
-//!   图像格式见 `dds.rs`，阵列排序见 `arrange.rs`（整理与导入落位共用同一份实现），
+//!   图像格式见 `dds.rs`，导入/粘贴落位见 `arrange.rs`（阅读序与中位数口径同时由前端
+//!   `arrayEditing.ts` 镜像，供阵列排序编辑模式使用），
 //!   规模上限与 DDS 引用清单见 `contracts.rs`；
 //! - 普通浏览走共享读租约，保存/导入/粘贴/删除等变更走仓库 lease + 仓库操作锁
 //!   （`OperationCoordinator::run_repository_write`），保持不取共享运行锁的既有语义。
@@ -22,7 +23,7 @@ pub(crate) use transfer::PinBoardTransferCancel;
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{ipc::Response, State};
 use tauri_plugin_fs::FsExt;
 
@@ -31,7 +32,6 @@ use crate::{
     cleanup, path_scope,
     platform::clipboard,
 };
-use arrange::{ArrangeItem, ArrangeOptions, HeightPolicy, ItemOrder};
 use contracts::MAX_IMPORT_FILES;
 use repository::{
     EditablePinBoardItem, PinBoardClipboardItem, PinBoardSummary, PinBoardView, SavePinBoardResult,
@@ -564,143 +564,4 @@ pub(crate) fn read_pin_board_clipboard_paths(
         }
     }
     Ok(paths)
-}
-
-/// 阵列排序的单张输入：当前显示尺寸与世界坐标下的中心点。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PinBoardArrangeInput {
-    item_id: i64,
-    width: f64,
-    height: f64,
-    center_x: f64,
-    center_y: f64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PinBoardArrangeResult {
-    item_id: i64,
-    points: [[f64; 2]; 4],
-}
-
-/// 计算阵列排序后的位置，不写数据库。
-///
-/// 这是纯计算命令，因此刻意不经过 `OperationCoordinator`：没有仓库访问、没有
-/// 共享租约，前端拿到 points 后仍走既有的 `commitMutation`，撤销栈、脏标记和
-/// 自动保存的行为完全不变。间距按「统一高度的比例」传入，与画布缩放无关。
-#[tauri::command]
-pub(crate) fn arrange_pin_board_images(
-    items: Vec<PinBoardArrangeInput>,
-    gap_ratio: f64,
-) -> Result<Vec<PinBoardArrangeResult>, String> {
-    if items.len() < 2 {
-        return Err("至少需要两张图片才能阵列排序".into());
-    }
-    if !gap_ratio.is_finite() || !(0.0..=arrange::MAX_GAP_RATIO).contains(&gap_ratio) {
-        return Err("阵列间距超出允许范围".into());
-    }
-    let inputs = items
-        .iter()
-        .map(|item| ArrangeItem {
-            item_id: item.item_id,
-            width: item.width,
-            height: item.height,
-            center_x: item.center_x,
-            center_y: item.center_y,
-        })
-        .collect::<Vec<_>>();
-    let arranged = arrange::arrange(
-        &inputs,
-        ArrangeOptions {
-            order: ItemOrder::Reading,
-            height: HeightPolicy::Median,
-            gap_ratio,
-        },
-    );
-    // 尺寸退化的条目会被 `arrange` 跳过；少一张就少排一张，不因此让整个操作失败。
-    if arranged.len() < 2 {
-        return Err("可参与阵列排序的图片不足两张".into());
-    }
-    Ok(arranged
-        .into_iter()
-        .map(|(item_id, points)| PinBoardArrangeResult { item_id, points })
-        .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(id: i64, width: f64, height: f64) -> PinBoardArrangeInput {
-        PinBoardArrangeInput {
-            item_id: id,
-            width,
-            height,
-            center_x: 0.0,
-            center_y: 0.0,
-        }
-    }
-
-    #[test]
-    fn arrange_command_rejects_fewer_than_two_items() {
-        for items in [Vec::new(), vec![item(1, 100.0, 100.0)]] {
-            let error = arrange_pin_board_images(items, arrange::DEFAULT_GAP_RATIO).unwrap_err();
-            assert_eq!(error, "至少需要两张图片才能阵列排序");
-        }
-    }
-
-    #[test]
-    fn arrange_command_rejects_gap_outside_the_shared_range() {
-        let items = || vec![item(1, 100.0, 100.0), item(2, 100.0, 100.0)];
-        for gap in [
-            -0.01,
-            arrange::MAX_GAP_RATIO + 0.01,
-            f64::NAN,
-            f64::INFINITY,
-        ] {
-            let error = arrange_pin_board_images(items(), gap).unwrap_err();
-            assert_eq!(error, "阵列间距超出允许范围", "gap={gap}");
-        }
-        // 边界值本身合法：设置项与命令共用同一个上限。
-        for gap in [0.0, arrange::MAX_GAP_RATIO] {
-            let arranged = arrange_pin_board_images(items(), gap).expect("边界间距应被接受");
-            assert_eq!(arranged.len(), 2);
-        }
-    }
-
-    #[test]
-    fn arrange_command_rejects_when_degenerate_items_leave_fewer_than_two() {
-        let items = vec![
-            item(1, 100.0, 100.0),
-            item(2, 0.0, 50.0),
-            item(3, f64::NAN, 50.0),
-        ];
-        let error = arrange_pin_board_images(items, arrange::DEFAULT_GAP_RATIO).unwrap_err();
-        assert_eq!(error, "可参与阵列排序的图片不足两张");
-    }
-
-    #[test]
-    fn arrange_command_returns_points_for_every_usable_item() {
-        let items = vec![
-            item(11, 200.0, 100.0),
-            item(12, 100.0, 100.0),
-            item(13, 50.0, 80.0),
-        ];
-        let arranged = arrange_pin_board_images(items, arrange::DEFAULT_GAP_RATIO)
-            .expect("三张合法图片应能阵列排序");
-        let ids = arranged
-            .iter()
-            .map(|arranged| arranged.item_id)
-            .collect::<Vec<_>>();
-        assert_eq!(ids, vec![11, 12, 13]);
-        for arranged in &arranged {
-            // 四角点按「左上 → 右上 → 右下 → 左下」给出；画布 y 轴向上为正，所以下方
-            // 的角 y 更小。两条边都必须非零，否则这组点画不出图片。
-            let [left_top, right_top, right_bottom, left_bottom] = arranged.points;
-            assert!(right_top[0] > left_top[0], "右上角应在左上角右侧");
-            assert!(right_bottom[1] < right_top[1], "右下角应在右上角下方");
-            assert!(left_bottom[1] < left_top[1], "左下角应在左上角下方");
-        }
-    }
 }

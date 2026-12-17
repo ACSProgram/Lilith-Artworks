@@ -75,7 +75,7 @@ export function PinBoardContextMenu({
         { key: "sep-flip", divider: true },
         { key: "flip-h", label: "水平翻转", icon: <FlipHorizontal2 size={16} />, onClick: () => renderer.flipSelected(true) },
         { key: "flip-v", label: "垂直翻转", icon: <FlipVertical2 size={16} />, onClick: () => renderer.flipSelected(false) },
-        { key: "arrange", label: "阵列排序", icon: <LayoutGrid size={16} />, disabled: request.arrangeableCount < 2, onClick: () => void renderer.arrangeSelected() },
+        { key: "arrange", label: "阵列排序", icon: <LayoutGrid size={16} />, disabled: !request.canEditSelection || request.arrangeableCount < 2, disabledTitle: "需要至少选中两张可用位图", onClick: () => renderer.enterArrangeEdit() },
         { key: "sep-layer", divider: true },
         { key: "layer-label", heading: true, label: "图层", icon: <Layers3 size={15} /> },
         { key: "layer-top", label: "顶层", icon: <span className="pin-board-layer-swatch top" />, disabled: request.selectionHasStroke, disabledTitle: STROKE_LAYER_LOCKED_TITLE, onClick: () => renderer.setSelectedLayer(2) },

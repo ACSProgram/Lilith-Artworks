@@ -18,7 +18,6 @@ import {
   takeBoardSettle,
 } from "./pendingSettle";
 import type {
-  PinBoardArrangeResult,
   PinBoardClipboardItem,
   PinBoardEditableItem,
   PinBoardItem,
@@ -26,6 +25,14 @@ import type {
   PinBoardView,
   SavePinBoardResult,
 } from "./types";
+import {
+  initialArrayState,
+  insertionIndexAtPoint,
+  layoutArray,
+  rectQuadFromBounds,
+  type ArrayLayout,
+  type ArrayMember,
+} from "./arrayEditing";
 import {
   boardStateKey,
   cloneBoardItem as cloneImage,
@@ -203,11 +210,21 @@ export interface PinBoardTextEditState {
   pixelsPerWorldUnit: number;
 }
 
+/** 阵列排序编辑模式的对外状态：底部工具条据此显示滑条、行数与成员数。 */
+export interface PinBoardArrangeEditState {
+  /** 宽度滑块位置 0–1：0 最窄（目标宽度取最宽单张），1 最宽（全部一行）。 */
+  widthRatio: number;
+  /** 当前排出的行数。 */
+  rowCount: number;
+  /** 当前参与阵列的图片数（拖出后减少、拖入后增加）。 */
+  memberCount: number;
+}
+
 export interface PinBoardInteractionState {
   /** 画板内未删除的条目数，覆盖全部 kind（位图 / 文字 / 笔迹）。 */
   itemCount: number;
   selectedCount: number;
-  /** 选中里可参与阵列排序的位图数量（文字条目不参与）。 */
+  /** 选中里可参与阵列排序的可用位图数量（文字条目不参与，缺失素材不计）。 */
   arrangeableCount: number;
   /**
    * 选中里可导出的**位图**数量。文字与笔迹没有单条导出入口（它们由整画布导出覆盖），
@@ -238,6 +255,8 @@ export interface PinBoardInteractionState {
   textEditing: PinBoardTextEditState | null;
   /** 文字放置模式：画布光标为 I 字型，左键落点新建文字，右键或 Escape 取消。 */
   placingText: boolean;
+  /** 阵列排序编辑模式；null 表示不在编辑。 */
+  arrangeEditing: PinBoardArrangeEditState | null;
 }
 
 /** 未装载画板或没有渲染器时的交互状态：锁定、无选中、工具为选择。 */
@@ -259,6 +278,7 @@ export const DEFAULT_PIN_BOARD_INTERACTION: PinBoardInteractionState = {
   exporting: false,
   textEditing: null,
   placingText: false,
+  arrangeEditing: null,
 };
 
 export interface PinBoardContextMenuRequest {
@@ -301,9 +321,25 @@ const TEXT_EDIT_READABLE_MIN_CSS_PIXELS = 10;
 const TEXT_EDIT_READABLE_TARGET_CSS_PIXELS = 20;
 /** 橡皮环形光标的视觉最小直径（CSS 像素）：再小就看不见了。 */
 const ERASER_RING_MIN_CSS_PIXELS = 4;
+/** 阵列编辑中，指针离开阵列外框多远（CSS 像素）才算「拖出阵列」。 */
+const ARRANGE_DROP_MARGIN_CSS_PIXELS = 24;
+/** 阵列编辑中，按下后移动超过该距离才算拖拽（与文字点击判定一致）。 */
+const ARRANGE_DRAG_THRESHOLD_CSS_PIXELS = 3;
+/** 阵列外框内缘可拖动的容差（CSS 像素）：缝隙很窄时也能稳稳按住移动整组。 */
+const ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS = 4;
 
 /** 指针拖拽的进行中状态；`draw` 是绘制工具下的那一支，`erase` 是橡皮。 */
-type DragMode = "pan" | "images" | "marquee" | "rotate" | "scale" | "draw" | "erase";
+type DragMode =
+  | "pan"
+  | "images"
+  | "marquee"
+  | "rotate"
+  | "scale"
+  | "draw"
+  | "erase"
+  | "arrange-item"
+  | "arrange-move"
+  | "arrange-scale";
 /** 每种拖拽状态对应的画布光标类名。 */
 const DRAG_CURSOR_CLASS: Record<DragMode, string> = {
   pan: "dragging",
@@ -313,7 +349,104 @@ const DRAG_CURSOR_CLASS: Record<DragMode, string> = {
   scale: "scaling-image",
   draw: "drawing",
   erase: "erasing",
+  "arrange-item": "moving-image",
+  "arrange-move": "arranging-move",
+  "arrange-scale": "scaling-image",
 };
+
+function isArrangeDragMode(mode: DragMode | null): boolean {
+  return mode === "arrange-item" || mode === "arrange-move" || mode === "arrange-scale";
+}
+
+/** 一次阵列编辑会话的状态；确认前不改历史、不标脏，取消时按 `before` 完整复原。 */
+interface ArrangeSession {
+  before: ImageSnapshot[];
+  /** 进入编辑前的画板状态串：取消时据此判断预览是否真的改动过内容。 */
+  beforeStateKey: string;
+  originalSelectedIds: number[];
+  /** 参与阵列的条目 id，按阵列阅读序排列。 */
+  order: number[];
+  /** 每个成员归一化后的宽高比（宽 ÷ 高）。 */
+  aspects: Map<number, number>;
+  /** 统一后的图片高度（世界单位）。 */
+  unifiedHeight: number;
+  /** 阵列外框中心（世界坐标）。 */
+  center: Point;
+  /** 宽度滑块位置 0–1。 */
+  widthRatio: number;
+  /** 进入编辑时的阵列间距比例，会话期间不变。 */
+  gapRatio: number;
+  /** 最近一次应用的排版结果（拖拽预览时可能包含占位孔位）。 */
+  layout: ArrayLayout;
+}
+
+interface ArrangeSessionSnapshot {
+  order: number[];
+  aspects: Map<number, number>;
+  unifiedHeight: number;
+  center: Point;
+  widthRatio: number;
+}
+
+interface ArrangeDragState {
+  kind: "item" | "move" | "scale";
+  pressClient: Point;
+  startWorld: Point;
+  moved: boolean;
+  startSession: ArrangeSessionSnapshot;
+  // 拖拽单张图片
+  itemId?: number;
+  wasMember?: boolean;
+  startQuad?: Quad;
+  draggedAspect?: number;
+  candidateOrder?: number[] | null;
+  previewLayout?: ArrayLayout;
+  baseLayout?: ArrayLayout;
+  /** 阵列里已没有成员时，拖入的第一张图片以松手处作为新阵列中心。 */
+  candidateCenter?: Point;
+  /** 拖拽开始时阵列外框的包围盒：判定拖出时与去掉被拖项后的外框取并集，原框内都算框内。 */
+  startLayoutBounds?: Bounds | null;
+  // 平移 / 缩放整组
+  anchor?: Point;
+  startDistance?: number;
+}
+
+function cloneSessionSnapshot(session: ArrangeSession): ArrangeSessionSnapshot {
+  return {
+    order: [...session.order],
+    aspects: new Map(session.aspects),
+    unifiedHeight: session.unifiedHeight,
+    center: [...session.center] as Point,
+    widthRatio: session.widthRatio,
+  };
+}
+
+function expandBounds(bounds: Bounds, margin: number): Bounds {
+  return {
+    minX: bounds.minX - margin,
+    minY: bounds.minY - margin,
+    maxX: bounds.maxX + margin,
+    maxY: bounds.maxY + margin,
+  };
+}
+
+function pointInsideBounds(point: Point, bounds: Bounds): boolean {
+  return point[0] >= bounds.minX
+    && point[0] <= bounds.maxX
+    && point[1] >= bounds.minY
+    && point[1] <= bounds.maxY;
+}
+
+function unionBounds(left: Bounds | null, right: Bounds | null): Bounds | null {
+  if (!left) return right;
+  if (!right) return left;
+  return {
+    minX: Math.min(left.minX, right.minX),
+    minY: Math.min(left.minY, right.minY),
+    maxX: Math.max(left.maxX, right.maxX),
+    maxY: Math.max(left.maxY, right.maxY),
+  };
+}
 
 export class PinBoardRenderer {
   private boardId = 0;
@@ -426,6 +559,10 @@ export class PinBoardRenderer {
   };
   /** 文字放置模式：左键落点新建，右键或 Escape 取消。 */
   private placingText = false;
+  /** 阵列排序编辑会话；非空时画布进入专用编辑模式。 */
+  private arrangeSession: ArrangeSession | null = null;
+  /** 当前阵列拖拽的中间状态。 */
+  private arrangeDrag: ArrangeDragState | null = null;
   /** 提交后抑制紧随其后的 pointerup 再次进入编辑（点击同一条文字时会发生）。 */
   private suppressClickEdit = false;
   /** 本次按下的起点与拖动判定：第二次点击同一文字且没有拖动才进入编辑。 */
@@ -504,6 +641,7 @@ export class PinBoardRenderer {
     private arrangementGapRatio: number,
     private autosaveEnabled: boolean,
     private readonly onError: (message: string) => void,
+    private readonly onNotice: (message: string) => void,
     private readonly onState: (state: PinBoardInteractionState) => void,
     private readonly onSessionChange: (boardId: number, session: PinBoardViewSession) => void,
     private readonly onContextMenu: (request: PinBoardContextMenuRequest | null) => void,
@@ -643,6 +781,7 @@ export class PinBoardRenderer {
     arrangementGapRatio: number,
     autosaveEnabled: boolean,
     onError: (message: string) => void,
+    onNotice: (message: string) => void,
     onState: (state: PinBoardInteractionState) => void,
     onSessionChange: (boardId: number, session: PinBoardViewSession) => void,
     onContextMenu: (request: PinBoardContextMenuRequest | null) => void,
@@ -661,6 +800,7 @@ export class PinBoardRenderer {
       arrangementGapRatio,
       autosaveEnabled,
       onError,
+      onNotice,
       onState,
       onSessionChange,
       onContextMenu,
@@ -732,6 +872,7 @@ export class PinBoardRenderer {
     if (!this.settleTextEdit()) this.cancelTextEdit();
     this.placingText = false;
     this.finishActiveInteraction();
+    if (this.arrangeSession) this.cancelArrangeEdit(true);
     this.persistSession();
     // 挂起的自动保存由快照接手：队列会写同一份内容，不必再走一次防抖保存。
     this.cancelAutosave();
@@ -796,6 +937,10 @@ export class PinBoardRenderer {
     this.savedTextSignatures.clear();
     this.textEdit = null;
     this.placingText = false;
+    this.arrangeSession = null;
+    this.arrangeDrag = null;
+    this.clearArrangeCanvasState();
+    this.canvas.classList.remove("over-text");
     this.suppressClickEdit = false;
     this.resetPressState();
     this.selectedIds.clear();
@@ -979,6 +1124,8 @@ export class PinBoardRenderer {
   destroy(stagePending = true) {
     if (this.destroyed) return;
     if (!this.settleTextEdit()) this.cancelTextEdit();
+    // 未确认的阵列预览不能落进快照：先按进入前的状态复原，再判断是否还有未保存改动。
+    if (this.arrangeSession) this.cancelArrangeEdit();
     this.cancelAutosave();
     if (stagePending && this.loaded && !this.finalized) this.stagePendingBoard();
     if (this.loaded) this.persistSession();
@@ -1040,6 +1187,9 @@ export class PinBoardRenderer {
       if (!this.settleTextEdit()) this.cancelTextEdit();
       this.finishActiveInteraction();
       this.onContextMenu(null);
+      // 离开工作区时丢弃未确认的阵列预览：会话留在内存里只会让回来时看到一个
+      // 既不保存也不撤销的中间排版。
+      if (this.arrangeSession) this.cancelArrangeEdit(true);
       this.generation += 1;
       this.loadRequested = false;
       if (this.loadTimer !== null) {
@@ -1077,6 +1227,7 @@ export class PinBoardRenderer {
    */
   setTool(tool: PinBoardTool) {
     if (this.placingText) this.cancelTextPlacement();
+    if (this.arrangeSession) return;
     if (!this.loaded || this.locked || this.exporting || this.tool === tool) return;
     if (!this.settleTextEdit()) return;
     this.finishActiveInteraction();
@@ -1101,7 +1252,7 @@ export class PinBoardRenderer {
    * 导出或改图层。
    */
   setLayerVisible(layer: number, visible: boolean) {
-    if (!this.loaded) return;
+    if (!this.loaded || this.arrangeSession) return;
     const next = normalizeLayerVisibility(this.visibleLayers);
     if (!Number.isInteger(layer) || layer < 0 || layer >= PIN_BOARD_LAYER_COUNT) return;
     if (next[layer] === visible) return;
@@ -1171,7 +1322,7 @@ export class PinBoardRenderer {
     return {
       itemCount: this.images.filter((image) => !image.deleted).length,
       selectedCount: selected.length,
-      arrangeableCount: selected.filter((image) => image.kind === "bitmap").length,
+      arrangeableCount: selected.filter((image) => image.kind === "bitmap" && image.available).length,
       // 单条导出与系统剪贴板复制只认位图：文字与笔迹的入口一律置灰。
       exportableCount: selected.filter((image) => image.kind === "bitmap").length,
       layerCounts: this.layerCounts(),
@@ -1189,6 +1340,17 @@ export class PinBoardRenderer {
       exporting: this.exporting,
       textEditing: this.textEditState(),
       placingText: this.placingText,
+      arrangeEditing: this.arrangeEditState(),
+    };
+  }
+
+  private arrangeEditState(): PinBoardArrangeEditState | null {
+    const session = this.arrangeSession;
+    if (!session) return null;
+    return {
+      widthRatio: session.widthRatio,
+      rowCount: session.layout.rowCount,
+      memberCount: session.order.length,
     };
   }
 
@@ -1246,7 +1408,7 @@ export class PinBoardRenderer {
    * 复制路径因此只有一个事实来源。
    */
   copySelection(): PinBoardClipboardItem[] {
-    if (this.locked || this.textEdit) return [];
+    if (this.locked || this.textEdit || this.arrangeSession) return [];
     return this.selectedImages()
       .sort((left, right) => left.order - right.order)
       .map((image) => ({
@@ -1280,7 +1442,7 @@ export class PinBoardRenderer {
    * 已经有落点，直接走 `addTextAtClientPoint`。
    */
   startTextPlacement(): boolean {
-    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable) return false;
+    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable || this.arrangeSession) return false;
     if (!this.settleTextEdit()) return false;
     this.finishActiveInteraction();
     this.placingText = true;
@@ -1305,7 +1467,7 @@ export class PinBoardRenderer {
    * 不经过放置模式。
    */
   addTextAtClientPoint(clientX: number, clientY: number): boolean {
-    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable) return false;
+    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable || this.arrangeSession) return false;
     if (!this.settleTextEdit()) return false;
     this.finishActiveInteraction();
     this.placingText = false;
@@ -1325,7 +1487,7 @@ export class PinBoardRenderer {
    * 进入时为空，光标放在末尾。
    */
   beginTextEdit(itemId?: number, caretPoint?: Point): boolean {
-    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable) return false;
+    if (!this.loaded || this.locked || this.exporting || this.gpuUnavailable || this.arrangeSession) return false;
     if (!this.settleTextEdit()) return false;
     this.finishActiveInteraction();
     const targetId = itemId ?? (
@@ -1653,7 +1815,7 @@ export class PinBoardRenderer {
       isCancelled: () => boolean;
     },
   ): Promise<string> {
-    if (!this.loaded || this.exporting || this.destroyed || this.gpuUnavailable) {
+    if (!this.loaded || this.exporting || this.destroyed || this.gpuUnavailable || this.arrangeSession) {
       throw new Error("当前画板无法导出");
     }
     this.placingText = false;
@@ -1841,7 +2003,7 @@ export class PinBoardRenderer {
    * 模型状态，所以这里不调整图片顺序、也不标记 dirty。
    */
   selectAll() {
-    if (this.locked || this.textEdit) return;
+    if (this.locked || this.textEdit || this.arrangeSession) return;
     this.finishActiveInteraction();
     this.selectedIds.clear();
     for (const image of this.images) {
@@ -1869,7 +2031,7 @@ export class PinBoardRenderer {
 
   deleteSelected() {
     const selected = this.selectedImages();
-    if (this.locked || this.textEdit || selected.length === 0) return;
+    if (this.locked || this.textEdit || this.arrangeSession || selected.length === 0) return;
     const itemIds = selected.map((image) => image.itemId);
     const before = this.snapshot(itemIds);
     for (const image of selected) image.deleted = true;
@@ -1881,6 +2043,10 @@ export class PinBoardRenderer {
 
   applyMutationResult(view: PinBoardView, itemIds: number[]) {
     if (!this.loaded || view.boardId !== this.boardId) return;
+    // 异步写入（粘贴/导入/笔迹/文字）落库返回时画布可能仍停在未确认的阵列预览里：
+    // 先按取消把预览还原到进入前状态（预览只改内存、未落库），再接入新条目，
+    // 避免结果被静默丢弃却已经推进了 revision。
+    if (this.arrangeSession) this.cancelArrangeEdit();
     const added = itemIds.flatMap((itemId) => view.items.filter((image) => image.itemId === itemId));
     if (added.length === 0) return;
     for (const image of view.items) {
@@ -1960,6 +2126,8 @@ export class PinBoardRenderer {
     // 传输只读期间锁按钮不可用：那时的只读不是用户的选择，按一下把它清掉，
     // 导入期间的本地写就又回来了。
     if (this.transferLocked) return;
+    // 阵列编辑未确认时先丢弃预览再锁定，避免把中间排版留在画布上。
+    if (this.arrangeSession) this.cancelArrangeEdit(true);
     if (!this.lockedByUser) {
       if (!this.settleTextEdit()) return;
       this.finishInteraction(false);
@@ -1992,7 +2160,7 @@ export class PinBoardRenderer {
   }
 
   undo() {
-    if (this.locked || this.textEdit) return;
+    if (this.locked || this.textEdit || this.arrangeSession) return;
     const entry = this.historyStack.undo();
     if (!entry) return;
     this.restore(entry.before);
@@ -2000,7 +2168,7 @@ export class PinBoardRenderer {
   }
 
   redo() {
-    if (this.locked || this.textEdit) return;
+    if (this.locked || this.textEdit || this.arrangeSession) return;
     const entry = this.historyStack.redo();
     if (!entry) return;
     this.restore(entry.after);
@@ -2027,42 +2195,479 @@ export class PinBoardRenderer {
   }
 
   /**
-   * 阵列排序：只处理位图条目。
+   * 进入阵列排序编辑模式：只处理选中的位图条目（至少两张）。
    *
-   * 几何计算统一在 Rust 侧完成（`arrange_pin_board_images` 是纯计算命令，不写库），
-   * 这里只负责收集输入、把结果交回 `commitMutation`。撤销栈、脏标记与自动保存因此
-   * 与其它几何操作完全一致。文字条目被排除：它的 quad 被拉伸时 `fontSize` 不会跟着
-   * 变，字会被拉变形。
+   * 进入时不写历史、不标脏、不触发自动保存：先在内存里把选中的位图按原阵列口径排好，
+   * 之后用户可以在画布上拖动图片换位、拖出/拖入、拖动外框平移或缩放、用底部滑条调整
+   * 每行宽度，全部是实时预览；确认时才把这次变化作为一条撤销记录提交，取消则完整复原。
+   * 文字与笔迹不参与，它们保持原样留在背景里。
    */
-  async arrangeSelected(): Promise<void> {
-    if (this.locked) return;
+  enterArrangeEdit(): boolean {
+    if (!this.loaded
+      || this.locked
+      || this.exporting
+      || this.gpuUnavailable
+      || this.arrangeSession) {
+      return false;
+    }
+    if (!this.settleTextEdit()) return false;
+    this.placingText = false;
     this.finishActiveInteraction();
-    const bitmaps = this.selectedImages().filter((image) => image.kind === "bitmap");
-    if (bitmaps.length < 2) return;
-    const items = bitmaps.map((image) => {
+    this.onContextMenu(null);
+    const bitmaps = this.selectedImages().filter((image) => image.kind === "bitmap" && image.available);
+    if (bitmaps.length < 2) return false;
+    const source = bitmaps.map((image) => {
       const [width, height] = imageSize(image);
       const [centerX, centerY] = quadCenter(image.points);
       return { itemId: image.itemId, width, height, centerX, centerY };
     });
-    const boardId = this.boardId;
-    let arranged: PinBoardArrangeResult[];
-    try {
-      arranged = await pinBoardApi.arrangePinBoardImages(items, this.arrangementGapRatio);
-    } catch (error) {
-      diagnosticsLog("error", `pin-board arrange failed: ${errorMessage(error)}`);
-      this.onError(errorMessage(error));
+    const gapRatio = Number.isFinite(this.arrangementGapRatio)
+      ? Math.max(0, this.arrangementGapRatio)
+      : 0;
+    const initial = initialArrayState(source, gapRatio);
+    if (!initial) return false;
+    const ids = this.images.map((image) => image.itemId);
+    const before = this.snapshot(ids);
+    const session: ArrangeSession = {
+      before,
+      beforeStateKey: this.stateKey(),
+      originalSelectedIds: [...this.selectedIds],
+      order: initial.order,
+      aspects: initial.aspects,
+      unifiedHeight: initial.unifiedHeight,
+      center: initial.center,
+      widthRatio: initial.widthRatio,
+      gapRatio,
+      layout: initial.layout,
+    };
+    this.cancelAutosave();
+    this.tool = "select";
+    this.arrangeSession = session;
+    this.arrangeDrag = null;
+    this.setArrangeSelection(session.order);
+    const changed = this.writeArrangeLayout(session.layout);
+    this.clearArrangeCanvasState();
+    this.canvas.classList.add("arranging");
+    this.syncGeometryBuffers(changed);
+    this.refreshViewport(0);
+    this.emitState();
+    return true;
+  }
+
+  /** 底部滑条：实时改变每行目标宽度并重排，不标脏、不进历史。 */
+  setArrangeWidthRatio(ratio: number): boolean {
+    const session = this.arrangeSession;
+    if (!session || this.locked) return false;
+    const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : session.widthRatio;
+    if (clamped === session.widthRatio && !this.arrangeDrag) return true;
+    session.widthRatio = clamped;
+    const layout = this.arrangeLayoutFor(
+      session.order,
+      session.aspects,
+      session.unifiedHeight,
+      session.center,
+      session.widthRatio,
+      session.gapRatio,
+    );
+    session.layout = layout;
+    const changed = this.writeArrangeLayout(layout);
+    this.refreshArrangeVisuals(changed);
+    return true;
+  }
+
+  /** 确认编辑：把整段会话（换位、拖入拖出、平移缩放、行宽变化）作为一条撤销记录提交。 */
+  confirmArrangeEdit(): boolean {
+    const session = this.arrangeSession;
+    if (!session) return false;
+    if (this.dragMode && isArrangeDragMode(this.dragMode)) this.finishInteraction(false);
+    const ids = session.before.map((snapshot) => snapshot.itemId);
+    const after = this.snapshot(ids);
+    this.arrangeSession = null;
+    this.arrangeDrag = null;
+    this.clearArrangeCanvasState();
+    this.pushHistory(session.before, after);
+    this.afterModelChange(ids);
+    return true;
+  }
+
+  /**
+   * 取消编辑：把条目、选中与脏标记完整复原到进入编辑前的状态。
+   *
+   * `notify` 为真时（保存、切画板、切工作区、锁定等隐式丢弃路径）若预览确实改过内容，
+   * 通过状态栏提示未确认的阵列编辑已丢弃；用户主动点取消或按 Esc 传 false，不重复提示。
+   */
+  cancelArrangeEdit(notify = false): boolean {
+    const session = this.arrangeSession;
+    if (!session) return false;
+    const discardedChanges = notify && this.stateKey() !== session.beforeStateKey;
+    if (this.dragMode) this.finishInteraction(false, true);
+    this.restore(session.before);
+    this.arrangeSession = null;
+    this.arrangeDrag = null;
+    this.clearArrangeCanvasState();
+    this.selectedIds.clear();
+    for (const itemId of session.originalSelectedIds) {
+      const image = this.imageById.get(itemId);
+      if (image && !image.deleted && isLayerVisible(this.visibleLayers, image.layer)) {
+        this.selectedIds.add(itemId);
+      }
+    }
+    this.afterModelChange(session.before.map((snapshot) => snapshot.itemId));
+    if (discardedChanges) this.onNotice("未确认的阵列编辑已丢弃");
+    return true;
+  }
+
+  private clearArrangeCanvasState(): void {
+    this.canvas.classList.remove(
+      "arranging",
+      "arranging-move",
+      "over-arrange-item",
+      "over-arrange-frame",
+      "over-resize-nwse",
+      "over-resize-nesw",
+      "over-rotate-handle",
+    );
+  }
+
+  private arrangeLayoutFor(
+    order: readonly number[],
+    aspects: ReadonlyMap<number, number>,
+    unifiedHeight: number,
+    center: Point,
+    widthRatio: number,
+    gapRatio: number,
+  ): ArrayLayout {
+    const members: ArrayMember[] = order.map((itemId) => ({
+      itemId,
+      aspect: aspects.get(itemId) ?? 1,
+    }));
+    return layoutArray(members, { unifiedHeight, gapRatio, widthRatio, center });
+  }
+
+  /** 把排版结果写进条目四角点；`skipItemId` 用于拖拽时让被拖图片留在指针下。 */
+  private writeArrangeLayout(layout: ArrayLayout, skipItemId?: number): number[] {
+    const changed: number[] = [];
+    for (const item of layout.items) {
+      if (item.itemId === skipItemId) continue;
+      const image = this.imageById.get(item.itemId);
+      if (!image) continue;
+      image.points = cloneQuad(item.quad);
+      changed.push(item.itemId);
+    }
+    return changed;
+  }
+
+  private setArrangeSelection(order: readonly number[]): void {
+    this.selectedIds.clear();
+    for (const itemId of order) {
+      const image = this.imageById.get(itemId);
+      if (image && !image.deleted && isLayerVisible(this.visibleLayers, image.layer)) {
+        this.selectedIds.add(itemId);
+      }
+    }
+  }
+
+  private refreshArrangeVisuals(itemIds: number[]): void {
+    if (itemIds.length > 0) this.syncGeometryBuffers([...new Set(itemIds)]);
+    this.refreshViewport(VIEWPORT_LOAD_DELAY_MS);
+    this.emitState();
+  }
+
+  private hitBitmap(point: Point): PinBoardItem | null {
+    for (let index = this.visibleImages.length - 1; index >= 0; index -= 1) {
+      const image = this.visibleImages[index];
+      if (image.kind !== "bitmap" || image.deleted || !image.available) continue;
+      if (pointInQuad(point, image.points)) return image;
+    }
+    return null;
+  }
+
+  private pointInArrangeFrame(point: Point, paddingCssPixels: number): boolean {
+    const bounds = this.arrangeSession?.layout.bounds;
+    if (!bounds) return false;
+    const margin = paddingCssPixels * this.worldUnitsPerCssPixel();
+    return pointInsideBounds(point, expandBounds(bounds, margin));
+  }
+
+  private updateArrangeHover(clientX: number, clientY: number, world: Point): void {
+    if (this.locked) {
+      this.canvas.classList.remove("over-resize-nwse", "over-resize-nesw", "over-arrange-item", "over-arrange-frame");
       return;
     }
-    // 计算是异步的：结果回来时画板可能已经切换，落位必须丢弃。
-    if (this.boardId !== boardId || this.destroyed || this.locked) return;
-    const points = new Map(arranged.map((entry) => [entry.itemId, entry.points]));
-    this.commitMutation((image) => {
-      const next = points.get(image.itemId);
-      if (next) image.points = next;
-    });
+    const handle = this.resizeHandleAt(clientX, clientY);
+    this.canvas.classList.toggle("over-resize-nwse", handle === 0 || handle === 2);
+    this.canvas.classList.toggle("over-resize-nesw", handle === 1 || handle === 3);
+    this.canvas.classList.remove("over-rotate-handle", "over-text");
+    const hit = handle === null ? this.hitBitmap(world) : null;
+    const frame = handle === null
+      && !hit
+      && this.pointInArrangeFrame(world, ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS);
+    this.canvas.classList.toggle("over-arrange-item", Boolean(hit));
+    this.canvas.classList.toggle("over-arrange-frame", frame);
+  }
+
+  /** 按下后是否已越过拖拽阈值；首次越过时把 `moved` 置真。 */
+  private arrangeDragStarted(
+    drag: ArrangeDragState,
+    pointer: { clientX: number; clientY: number },
+  ): boolean {
+    if (drag.moved) return true;
+    const distance = Math.hypot(
+      pointer.clientX - drag.pressClient[0],
+      pointer.clientY - drag.pressClient[1],
+    );
+    if (distance <= ARRANGE_DRAG_THRESHOLD_CSS_PIXELS) return false;
+    drag.moved = true;
+    return true;
+  }
+
+  private beginArrangePointer(
+    event: PointerEvent,
+    world: Point,
+  ): boolean {
+    const session = this.arrangeSession;
+    if (!session || event.button !== 0) return false;
+    const pressClient: Point = [event.clientX, event.clientY];
+    const startWorld: Point = [world[0], world[1]];
+    const handle = this.resizeHandleAt(event.clientX, event.clientY);
+    if (handle !== null && session.layout.bounds) {
+      const quad = rectQuadFromBounds(session.layout.bounds);
+      const anchor: Point = [quad[(handle + 2) % 4][0], quad[(handle + 2) % 4][1]];
+      this.dragMode = "arrange-scale";
+      this.arrangeDrag = {
+        kind: "scale",
+        pressClient,
+        startWorld,
+        moved: false,
+        startSession: cloneSessionSnapshot(session),
+        anchor,
+        startDistance: Math.max(Math.hypot(world[0] - anchor[0], world[1] - anchor[1]), 1e-6),
+      };
+      return true;
+    }
+    const hit = this.hitBitmap(world);
+    if (hit) {
+      const [width, height] = imageSize(hit);
+      const wasMember = session.order.includes(hit.itemId);
+      this.dragMode = "arrange-item";
+      this.arrangeDrag = {
+        kind: "item",
+        pressClient,
+        startWorld,
+        moved: false,
+        startSession: cloneSessionSnapshot(session),
+        itemId: hit.itemId,
+        wasMember,
+        startQuad: cloneQuad(hit.points),
+        draggedAspect: wasMember
+          ? session.aspects.get(hit.itemId) ?? width / Math.max(height, 1e-6)
+          : width / Math.max(height, 1e-6),
+        startLayoutBounds: session.layout.bounds,
+      };
+      return true;
+    }
+    if (this.pointInArrangeFrame(world, ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS)) {
+      this.dragMode = "arrange-move";
+      this.arrangeDrag = {
+        kind: "move",
+        pressClient,
+        startWorld,
+        moved: false,
+        startSession: cloneSessionSnapshot(session),
+      };
+      return true;
+    }
+    return false;
+  }
+
+  private moveArrangeTransformDrag(
+    world: Point,
+    pointer: { clientX: number; clientY: number },
+  ): void {
+    const drag = this.arrangeDrag;
+    const session = this.arrangeSession;
+    if (!drag || !session || drag.kind === "item") return;
+    if (!this.arrangeDragStarted(drag, pointer)) return;
+    const start = drag.startSession;
+    if (drag.kind === "move") {
+      const deltaX = world[0] - drag.startWorld[0];
+      const deltaY = world[1] - drag.startWorld[1];
+      session.center = [start.center[0] + deltaX, start.center[1] + deltaY];
+      session.unifiedHeight = start.unifiedHeight;
+      session.widthRatio = start.widthRatio;
+    } else {
+      const anchor = drag.anchor ?? start.center;
+      const startDistance = Math.max(drag.startDistance ?? 1, 1e-6);
+      const distance = Math.hypot(world[0] - anchor[0], world[1] - anchor[1]);
+      const minimumFactor = Math.max(1e-4, 0.001 / Math.max(start.unifiedHeight, 1e-6));
+      const factor = Math.max(distance / startDistance, minimumFactor);
+      session.unifiedHeight = start.unifiedHeight * factor;
+      session.center = [
+        anchor[0] + (start.center[0] - anchor[0]) * factor,
+        anchor[1] + (start.center[1] - anchor[1]) * factor,
+      ];
+      session.widthRatio = start.widthRatio;
+    }
+    session.order = [...start.order];
+    session.aspects = new Map(start.aspects);
+    const layout = this.arrangeLayoutFor(
+      session.order,
+      session.aspects,
+      session.unifiedHeight,
+      session.center,
+      session.widthRatio,
+      session.gapRatio,
+    );
+    session.layout = layout;
+    const changed = this.writeArrangeLayout(layout);
+    this.refreshArrangeVisuals(changed);
+  }
+
+  private moveArrangeItemDrag(
+    world: Point,
+    pointer: { clientX: number; clientY: number },
+  ): void {
+    const drag = this.arrangeDrag;
+    const session = this.arrangeSession;
+    if (!drag || !session || drag.kind !== "item" || drag.itemId === undefined) return;
+    if (!this.arrangeDragStarted(drag, pointer)) return;
+    const itemId = drag.itemId;
+    const start = drag.startSession;
+    const wasMember = drag.wasMember === true;
+    const othersOrder = wasMember
+      ? start.order.filter((id) => id !== itemId)
+      : [...start.order];
+    const othersAspects = new Map(start.aspects);
+    if (wasMember) othersAspects.delete(itemId);
+    const baseLayout = this.arrangeLayoutFor(
+      othersOrder,
+      othersAspects,
+      start.unifiedHeight,
+      start.center,
+      start.widthRatio,
+      session.gapRatio,
+    );
+    const margin = ARRANGE_DROP_MARGIN_CSS_PIXELS * this.worldUnitsPerCssPixel();
+    // 原阵列外框与去掉被拖项后的外框取并集：从阵列一端拖到另一端时，原框范围内都算
+    // 「在阵列里」，不会因为被拖项原本撑宽了外框、去掉后外框缩小而被误判成拖出。
+    const dropArea = unionBounds(
+      baseLayout.bounds,
+      drag.wasMember === true ? drag.startLayoutBounds ?? null : null,
+    );
+    let inside: boolean;
+    if (!dropArea) {
+      inside = drag.wasMember !== true;
+    } else {
+      inside = pointInsideBounds(world, expandBounds(dropArea, margin));
+    }
+    let candidateOrder: number[] | null = null;
+    let candidateCenter: Point | undefined;
+    let previewLayout = baseLayout;
+    if (inside) {
+      const candidateIndex = baseLayout.bounds ? insertionIndexAtPoint(baseLayout, world) : 0;
+      candidateOrder = [...othersOrder];
+      candidateOrder.splice(candidateIndex, 0, itemId);
+      const candidateAspects = new Map(othersAspects);
+      candidateAspects.set(itemId, drag.draggedAspect ?? 1);
+      if (!baseLayout.bounds) candidateCenter = [world[0], world[1]];
+      previewLayout = this.arrangeLayoutFor(
+        candidateOrder,
+        candidateAspects,
+        start.unifiedHeight,
+        candidateCenter ?? start.center,
+        start.widthRatio,
+        session.gapRatio,
+      );
+    }
+    const changed = this.writeArrangeLayout(previewLayout, itemId);
+    const dragged = this.imageById.get(itemId);
+    if (dragged && drag.startQuad) {
+      dragged.points = translateQuad(
+        drag.startQuad,
+        world[0] - drag.startWorld[0],
+        world[1] - drag.startWorld[1],
+      );
+      changed.push(itemId);
+    }
+    session.layout = previewLayout;
+    drag.candidateOrder = candidateOrder;
+    drag.candidateCenter = candidateCenter;
+    drag.previewLayout = previewLayout;
+    drag.baseLayout = baseLayout;
+    this.refreshArrangeVisuals(changed);
+  }
+
+  /** 结束拖拽单张图片并落地当前预览；返回需要同步几何缓冲的条目 id。 */
+  private completeArrangeItemDrag(): number[] {
+    const drag = this.arrangeDrag;
+    const session = this.arrangeSession;
+    if (!drag || !session || drag.kind !== "item" || drag.itemId === undefined) return [];
+    if (!drag.moved) return [];
+    const itemId = drag.itemId;
+    if (drag.candidateOrder && drag.previewLayout) {
+      session.order = [...drag.candidateOrder];
+      if (drag.candidateCenter) session.center = [...drag.candidateCenter] as Point;
+      if (drag.wasMember !== true) {
+        session.aspects.set(itemId, drag.draggedAspect ?? 1);
+      }
+      session.layout = drag.previewLayout;
+      this.setArrangeSelection(session.order);
+    } else if (drag.wasMember === true) {
+      session.order = session.order.filter((id) => id !== itemId);
+      session.aspects.delete(itemId);
+      session.layout = drag.baseLayout ?? this.arrangeLayoutFor(
+        session.order,
+        session.aspects,
+        session.unifiedHeight,
+        session.center,
+        session.widthRatio,
+        session.gapRatio,
+      );
+      this.setArrangeSelection(session.order);
+    } else {
+      session.layout = drag.baseLayout ?? session.layout;
+    }
+    const changed = this.writeArrangeLayout(session.layout);
+    // 被拖出阵列、或拖入但松在范围外留在原位的图片不在排版结果里，点位已随指针平移。
+    if (!session.order.includes(itemId) && this.imageById.has(itemId)) changed.push(itemId);
+    return [...new Set(changed)];
+  }
+
+  /** 指针被系统收回时撤销本轮阵列拖拽的预览，回到按下前的状态。 */
+  private revertArrangeDrag(): void {
+    const drag = this.arrangeDrag;
+    const session = this.arrangeSession;
+    if (!drag || !session) return;
+    const start = drag.startSession;
+    session.order = [...start.order];
+    session.aspects = new Map(start.aspects);
+    session.unifiedHeight = start.unifiedHeight;
+    session.center = [...start.center] as Point;
+    session.widthRatio = start.widthRatio;
+    const layout = this.arrangeLayoutFor(
+      session.order,
+      session.aspects,
+      session.unifiedHeight,
+      session.center,
+      session.widthRatio,
+      session.gapRatio,
+    );
+    session.layout = layout;
+    const changed = this.writeArrangeLayout(layout);
+    if (drag.kind === "item" && drag.wasMember !== true && drag.itemId !== undefined && drag.startQuad) {
+      const image = this.imageById.get(drag.itemId);
+      if (image) {
+        image.points = cloneQuad(drag.startQuad);
+        changed.push(drag.itemId);
+      }
+    }
+    this.setArrangeSelection(session.order);
+    this.refreshArrangeVisuals(changed);
   }
 
   save(): Promise<boolean> {
+    // 未确认的阵列排版不是画板内容：保存/切走/退出时一律丢弃预览，回到进入前的状态。
+    if (this.arrangeSession) this.cancelArrangeEdit(true);
     this.cancelAutosave();
     if (!this.loaded) return Promise.resolve(true);
     if (this.savePromise) {
@@ -2208,6 +2813,7 @@ export class PinBoardRenderer {
 
   private emitState() {
     if (this.destroyed || !this.loaded) return;
+    this.canvas.classList.toggle("arranging", Boolean(this.arrangeSession));
     this.canvas.classList.toggle("locked", this.locked);
     // 文字放置模式用 I 字型光标：落点即文字中心。
     this.canvas.classList.toggle("placing-text", this.placingText);
@@ -2230,6 +2836,22 @@ export class PinBoardRenderer {
 
   private readonly keyDown = (event: KeyboardEvent) => {
     if (!this.active || this.exporting) return;
+    // 阵列编辑模式只响应确认与取消；滑条获得焦点时也一样（要在输入框判定之前处理）。
+    if (this.arrangeSession) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        this.cancelArrangeEdit();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        this.confirmArrangeEdit();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        // 未确认的阵列预览不落库：拦掉默认的保存，避免把中间排版写进画板。
+        event.preventDefault();
+      }
+      return;
+    }
     if (!shortcutCanHandle(event)) return;
     // 放置模式下只认 Escape 与保存：右键/Esc 取消，其余画板快捷键先停用。
     if (this.placingText) {
@@ -2383,6 +3005,11 @@ export class PinBoardRenderer {
 
     if (event.button === 1 || this.locked) {
       this.dragMode = "pan";
+    } else if (this.arrangeSession) {
+      if (!this.beginArrangePointer(event, this.dragWorld)) {
+        event.preventDefault();
+        return;
+      }
     } else if (isDrawingTool(this.tool)) {
       // 绘制与擦除都与选中/框选互斥：工具不是 select 时，按下只可能是要画一笔或擦一条。
       if (this.tool === "eraser") {
@@ -2478,6 +3105,10 @@ export class PinBoardRenderer {
     this.eraserPointer = [event.clientX - rect.left, event.clientY - rect.top];
     this.updateEraserRing();
     if (!this.dragMode || this.dragPointerId !== event.pointerId) {
+      if (this.arrangeSession && this.cursorWorld) {
+        this.updateArrangeHover(event.clientX, event.clientY, this.cursorWorld);
+        return;
+      }
       const resizeHandle = this.resizeHandleAt(event.clientX, event.clientY);
       this.canvas.classList.toggle(
         "over-rotate-handle",
@@ -2515,7 +3146,11 @@ export class PinBoardRenderer {
       this.emitState();
     } else {
       const world = screenToWorld(event.clientX, event.clientY, rect, this.viewport);
-      if (this.dragMode === "erase") {
+      if (this.dragMode === "arrange-item") {
+        this.moveArrangeItemDrag(world, event);
+      } else if (this.dragMode === "arrange-move" || this.dragMode === "arrange-scale") {
+        this.moveArrangeTransformDrag(world, event);
+      } else if (this.dragMode === "erase") {
         this.eraseAt(world);
       } else if (this.dragMode === "draw") {
         // 只更新草稿与 DOM 预览层：GPU 缓冲在落库后由 `applyMutationResult` 重建，
@@ -2621,6 +3256,17 @@ export class PinBoardRenderer {
         );
       }
       this.commitDrawing();
+    } else if (isArrangeDragMode(this.dragMode)) {
+      // 松手位置可能比最后一个 pointermove 更远：先按松手点结算拖拽预览再收尾。
+      const world = screenToWorld(
+        event.clientX,
+        event.clientY,
+        this.canvas.getBoundingClientRect(),
+        this.viewport,
+      );
+      if (this.dragMode === "arrange-item") this.moveArrangeItemDrag(world, event);
+      else this.moveArrangeTransformDrag(world, event);
+      this.finishInteraction();
     } else this.finishInteraction();
     event.preventDefault();
   };
@@ -2634,6 +3280,7 @@ export class PinBoardRenderer {
     // 绘制按取消处理（事件已不可信，不该拿半条轨迹建条目）；擦除与 `pointerup` 走
     // 同一条提交路径——擦掉的内容不还原，否则用户会看到「擦掉的东西又回来了」。
     if (this.dragMode === "draw") this.cancelDrawing();
+    else if (isArrangeDragMode(this.dragMode)) this.finishInteraction(false, true);
     else this.finishInteraction(false);
     event.preventDefault();
   };
@@ -2645,7 +3292,7 @@ export class PinBoardRenderer {
     this.updateEraserRing();
   };
 
-  private finishInteraction(allowTextEdit = true) {
+  private finishInteraction(allowTextEdit = true, cancelled = false) {
     // 绘制的中断路径（锁定、切画板、失焦）一律按取消处理：没有落库就什么也没发生。
     if (this.dragMode === "draw") {
       this.cancelDrawing();
@@ -2679,6 +3326,20 @@ export class PinBoardRenderer {
       this.afterModelChange(after.map((image) => image.itemId));
     } else if (this.dragMode === "pan") {
       this.scheduleLoads(0);
+    } else if (this.dragMode === "arrange-item") {
+      if (cancelled) {
+        this.revertArrangeDrag();
+      } else {
+        const changed = this.completeArrangeItemDrag();
+        if (changed.length > 0) {
+          this.syncGeometryBuffers(changed);
+          this.refreshViewport(0);
+        }
+      }
+      this.arrangeDrag = null;
+    } else if (this.dragMode === "arrange-move" || this.dragMode === "arrange-scale") {
+      if (cancelled) this.revertArrangeDrag();
+      this.arrangeDrag = null;
     } else if (this.dragMode === "marquee") {
       this.updateMarqueeOverlay(null);
       this.bringToFront([...this.selectedIds]);
@@ -2702,6 +3363,9 @@ export class PinBoardRenderer {
       "over-rotate-handle",
       "over-resize-nwse",
       "over-resize-nesw",
+      "arranging-move",
+      "over-arrange-item",
+      "over-arrange-frame",
     );
     this.resetPressState();
     this.emitState();
@@ -2876,6 +3540,11 @@ export class PinBoardRenderer {
 
   private readonly contextMenu = (event: MouseEvent) => {
     event.preventDefault();
+    // 阵列编辑期间不弹画板菜单：右键留给取消/退出，避免在预览中途触发其它写操作。
+    if (this.arrangeSession) {
+      this.onContextMenu(null);
+      return;
+    }
     // 放置模式下右键取消，不打开画板菜单。
     if (this.placingText) {
       this.cancelTextPlacement();
@@ -2909,8 +3578,8 @@ export class PinBoardRenderer {
       clientX: event.clientX,
       clientY: event.clientY,
       selectedCount: selected.length,
-      arrangeableCount: selected.filter((image) => image.kind === "bitmap").length,
-      // 阵列排序与单条导出当前都只认位图，两处口径因此一致；分开写是因为语义不同。
+      arrangeableCount: selected.filter((image) => image.kind === "bitmap" && image.available).length,
+      // 阵列排序只数可用位图（缺失素材不计），单条导出仍只按 kind 数位图；分开写是因为语义不同。
       exportableCount: selected.filter((image) => image.kind === "bitmap").length,
       selectionHasStroke: selected.some((image) => image.kind === "stroke"),
       singleTextSelected: selected.length === 1 && selected[0].kind === "text",
@@ -2931,7 +3600,7 @@ export class PinBoardRenderer {
 
   private rotationHandleHit(clientX: number, clientY: number): boolean {
     const handle = this.rotationHandlePoint();
-    if (this.locked || !handle) return false;
+    if (this.locked || this.arrangeSession || !handle) return false;
     const rect = this.canvas.getBoundingClientRect();
     return Math.hypot(handle[0] + rect.left - clientX, handle[1] + rect.top - clientY)
       <= TRANSFORM_HANDLE_RADIUS;
@@ -2962,6 +3631,23 @@ export class PinBoardRenderer {
   }
 
   private updateSelectionOverlay() {
+    const session = this.arrangeSession;
+    this.selectionElement.classList.toggle("arrange-frame", Boolean(session));
+    if (session) {
+      const bounds = session.layout.bounds;
+      if (!bounds) {
+        this.selectionScreenQuad = null;
+        this.selectionElement.hidden = true;
+        return;
+      }
+      const rect = this.canvas.getBoundingClientRect();
+      const worldQuad = rectQuadFromBounds(bounds);
+      const screenQuad = worldQuad.map((point) => worldToScreen(point, rect, this.viewport)) as Quad;
+      this.selectionScreenQuad = screenQuad;
+      this.selectionElement.hidden = false;
+      this.positionSelectionOverlay(screenQuad);
+      return;
+    }
     const selected = this.selectedImages();
     const bounds = this.locked || this.textEdit ? null : imagesBounds(selected);
     if (!bounds || selected.length === 0) {
@@ -2975,8 +3661,18 @@ export class PinBoardRenderer {
     const screenQuad = worldQuad.map((point) => worldToScreen(point, rect, this.viewport)) as Quad;
     this.selectionScreenQuad = screenQuad;
     this.selectionElement.hidden = false;
-    const width = Math.max(Math.hypot(screenQuad[1][0] - screenQuad[0][0], screenQuad[1][1] - screenQuad[0][1]), 1);
-    const height = Math.max(Math.hypot(screenQuad[3][0] - screenQuad[0][0], screenQuad[3][1] - screenQuad[0][1]), 1);
+    this.positionSelectionOverlay(screenQuad);
+  }
+
+  private positionSelectionOverlay(screenQuad: Quad) {
+    const width = Math.max(
+      Math.hypot(screenQuad[1][0] - screenQuad[0][0], screenQuad[1][1] - screenQuad[0][1]),
+      1,
+    );
+    const height = Math.max(
+      Math.hypot(screenQuad[3][0] - screenQuad[0][0], screenQuad[3][1] - screenQuad[0][1]),
+      1,
+    );
     const angle = Math.atan2(screenQuad[1][1] - screenQuad[0][1], screenQuad[1][0] - screenQuad[0][0]);
     this.selectionElement.style.transformOrigin = "0 0";
     this.selectionElement.style.transform = `translate(${screenQuad[0][0]}px, ${screenQuad[0][1]}px) rotate(${angle}rad)`;
@@ -3200,7 +3896,7 @@ export class PinBoardRenderer {
     mutate: (image: PinBoardItem) => void,
     mergeKey?: string,
   ) {
-    if (this.locked || this.textEdit || this.selectedIds.size === 0) return;
+    if (this.locked || this.textEdit || this.arrangeSession || this.selectedIds.size === 0) return;
     const itemIds = [...this.selectedIds];
     const before = this.snapshot(itemIds);
     for (const itemId of itemIds) {

@@ -4,8 +4,6 @@ import { invokeCommand, invokeCommandWithBody } from "../../shared/tauri";
 import type { PinBoardStrokeTool } from "./strokeGeometry";
 import type { CanvasExportTile } from "./exportPolicy";
 import type {
-  PinBoardArrangeItem,
-  PinBoardArrangeResult,
   PinBoardClipboardItem,
   PinBoardEditableItem,
   PinBoardMutationResult,
@@ -166,12 +164,6 @@ export const pinBoardApi = {
     artworkId, boardId, itemIds, outputDirectory,
   }),
   readPinBoardClipboardPaths: () => invokeCommand<string[]>("read_pin_board_clipboard_paths"),
-  /**
-   * 计算阵列排序后的位置。纯计算命令，不写数据库：结果由调用方交给
-   * `commitMutation`，撤销栈与脏标记因此与其它几何操作一致。
-   */
-  arrangePinBoardImages: (items: PinBoardArrangeItem[], gapRatio: number) =>
-    invokeCommand<PinBoardArrangeResult[]>("arrange_pin_board_images", { items, gapRatio }),
   readPinBoardImagePng: (artworkId: string, boardId: number, itemId: number) =>
     invokeCommand<Uint8Array>("read_pin_board_image_png", { artworkId, boardId, itemId }),
   readPinBoardTexture: (

@@ -468,13 +468,19 @@ export function usePinBoardController({
    */
   const pasteItems = useCallback(() => {
     if (clipboardRef.current.length === 0 || selected === null) return;
+    const current = rendererRef.current;
+    // 传输只读期间不再发第二条粘贴命令：前一条正在落库，同 revision 的第二次写只会被拒。
+    if (!current || current.interactionState.transferLocked) return;
     // 导入/导出正占着原生写事务：这时发粘贴只会撞 revision 冲突，直接说明。
     if (transfers.isTransferBusy()) {
       setStatus("画板正在导入或导出，稍后再粘贴");
       return;
     }
-    void transfers.replaceAfterImageMutation(selected, (current, revision) => {
-      const [centerX, centerY] = current.placementPoint;
+    // 粘贴命令同样异步落库并推进 revision：期间画板临时只读，既不让画布在命令
+    // 飞行时继续编辑，也不让未确认的阵列预览把返回的新条目挡掉。
+    current.setTransferLocked(true);
+    void transfers.replaceAfterImageMutation(selected, (renderer, revision) => {
+      const [centerX, centerY] = renderer.placementPoint;
       return pinBoardApi.pastePinBoardItems(
         artworkId,
         selected,
@@ -483,8 +489,17 @@ export function usePinBoardController({
         centerY,
         revision,
       );
-    }, (count) => `已粘贴 ${count} 个条目`);
-  }, [artworkId, selected, transfers.isTransferBusy, transfers.replaceAfterImageMutation]);
+    }, (count) => `已粘贴 ${count} 个条目`).finally(() => {
+      current.setTransferLocked(false);
+      setInteraction(current.interactionState);
+    });
+  }, [
+    artworkId,
+    selected,
+    setInteraction,
+    transfers.isTransferBusy,
+    transfers.replaceAfterImageMutation,
+  ]);
 
   const setTool = useCallback((tool: PinBoardTool) => {
     const current = rendererRef.current;

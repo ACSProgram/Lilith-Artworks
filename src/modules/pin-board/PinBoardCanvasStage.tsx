@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Check,
   Circle,
   Eraser,
   Images,
@@ -11,6 +12,7 @@ import {
   Slash,
   Square,
   Upload,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -258,6 +260,7 @@ function GpuCanvas({
         gapRef.current,
         autosaveRef.current,
         (message) => setStatusRef.current(message),
+        (message) => setStatusRef.current(message),
         (state) => onStateRef.current(state),
         (boardId, session) => {
           // 画布没有布局尺寸时（面板从未获得空间）不写入会话，避免下次进入
@@ -337,6 +340,7 @@ function GpuCanvas({
       <canvas ref={drawOverlayRef} className="pin-board-draw-overlay" aria-hidden="true" />
       <div ref={marqueeRef} className="pin-board-marquee" hidden />
       <div ref={selectionRef} className="pin-board-selection" hidden>
+        <span className="pin-board-arrange-frame-label">阵列编辑</span>
         <span className="pin-board-rotation-stem" />
         <span className="pin-board-rotation-handle" />
         <span className="pin-board-resize-handle top-left" />
@@ -418,6 +422,7 @@ export function PinBoardCanvasStage({
   const editingBlocked = interaction.locked
     || interaction.exporting
     || interaction.transferLocked;
+  const arrangeEditing = interaction.arrangeEditing;
 
   useEffect(() => {
     if (!active) setDropActive(false);
@@ -431,7 +436,8 @@ export function PinBoardCanvasStage({
     if (renderer
       && !renderer.interactionState.locked
       && !renderer.interactionState.exporting
-      && !renderer.interactionState.transferLocked) {
+      && !renderer.interactionState.transferLocked
+      && !renderer.interactionState.arrangeEditing) {
       setDropActive(true);
     }
   }, [renderer]);
@@ -444,9 +450,10 @@ export function PinBoardCanvasStage({
   const handleStageDrop = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDropActive(false);
+    if (renderer?.interactionState.arrangeEditing) return;
     if (event.dataTransfer.files.length === 0) return;
     void onImportDropped(event.dataTransfer.files, event.clientX, event.clientY);
-  }, [onImportDropped]);
+  }, [onImportDropped, renderer]);
 
   return (
     <div
@@ -518,7 +525,7 @@ export function PinBoardCanvasStage({
           <span>松开以导入图片</span>
         </div>
       )}
-      {drawbarVisible && view && !unavailable && (
+      {drawbarVisible && view && !unavailable && !arrangeEditing && (
         <div className="pin-board-drawbar" role="toolbar" aria-label="标注工具">
           <StrokeToolGroup
             tool={interaction.tool}
@@ -535,6 +542,52 @@ export function PinBoardCanvasStage({
             onWidthTextChange={onStrokeWidthTextChange}
             onWidthCommit={onStrokeWidthCommit}
           />
+        </div>
+      )}
+      {arrangeEditing && view && !unavailable && (
+        <div className="pin-board-arrangebar" role="toolbar" aria-label="阵列排序编辑">
+          <button
+            type="button"
+            className="icon-button pin-board-arrange-confirm"
+            disabled={!renderer}
+            title="完成阵列排序 (Enter)"
+            aria-label="完成阵列排序"
+            onClick={() => renderer?.confirmArrangeEdit()}
+          ><Check size={17} /></button>
+          <button
+            type="button"
+            className="icon-button pin-board-arrange-cancel"
+            disabled={!renderer}
+            title="取消阵列排序 (Esc)"
+            aria-label="取消阵列排序"
+            onClick={() => renderer?.cancelArrangeEdit()}
+          ><X size={17} /></button>
+          <span className="pin-board-divider" />
+          <label className="pin-board-arrange-width">
+            <span>宽度</span>
+            <input
+              type="range"
+              className="pin-board-arrange-width-range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(arrangeEditing.widthRatio * 100)}
+              disabled={arrangeEditing.memberCount === 0}
+              aria-label="阵列宽度"
+              aria-valuetext={arrangeEditing.memberCount === 0
+                ? "阵列已清空"
+                : `${arrangeEditing.rowCount} 行，${arrangeEditing.memberCount} 张图片`}
+              onChange={(event) => renderer?.setArrangeWidthRatio(Number(event.target.value) / 100)}
+            />
+            <span className="pin-board-arrange-rows">
+              {arrangeEditing.memberCount} 张 · {arrangeEditing.rowCount} 行
+            </span>
+          </label>
+          <span className="pin-board-arrange-hint">
+            {arrangeEditing.memberCount === 0
+              ? "阵列已清空 · 把图片拖到画布上重新加入"
+              : "拖图片换位 · 拖外框移动/缩放 · 拖出移出 · 拖入加入"}
+          </span>
         </div>
       )}
     </div>

@@ -104,12 +104,13 @@ export function pinBoardLockIndicatorVisible({ hasView, locked, unavailable }: {
  * 画板锁定不算——显隐是纯视图状态（不写库、不标 dirty、不进撤销栈），锁定
  * 时改它不会动模型，而「锁住画面只看内容」正是最需要藏掉标注层的场合。
  */
-export function pinBoardLayersPanelDisabled({ hasRenderer, exporting, textEditing }: {
+export function pinBoardLayersPanelDisabled({ hasRenderer, exporting, textEditing, arranging = false }: {
   hasRenderer: boolean;
   exporting: boolean;
   textEditing: boolean;
+  arranging?: boolean;
 }): boolean {
-  return !hasRenderer || exporting || textEditing;
+  return !hasRenderer || exporting || textEditing || arranging;
 }
 
 function afterLayoutSettles(): Promise<void> {
@@ -172,6 +173,8 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
   });
   /** 切到后台写回的画板改动（切换作品不再阻塞等待仓库写入，进度在这里可见）。 */
   const pendingSettle = usePendingSettle();
+  /** 阵列排序编辑模式：期间的快捷键与编辑入口一律让路，由渲染器自己处理确认/取消。 */
+  const arranging = Boolean(interaction.arrangeEditing);
   const [sidebar, setSidebar] = useState(getSidebarVisible);
   const [fullscreen, setFullscreen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -387,7 +390,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
 
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
-      if (!active || !shortcutCanHandle(event)) return;
+      if (!active || arranging || !shortcutCanHandle(event)) return;
       // 单键开关：带修饰键的组合留给应用与系统，不与工具键位抢。
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== PIN_BOARD_DRAWBAR_SHORTCUT.toLowerCase()) return;
@@ -398,11 +401,11 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
     };
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);
-  }, [active, renderer, view, unavailable, toggleDrawbar]);
+  }, [active, arranging, renderer, view, unavailable, toggleDrawbar]);
 
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
-      if (!active) return;
+      if (!active || arranging) return;
       if (!shortcutCanHandle(event) || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key === "c") {
@@ -432,7 +435,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
 
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
-      if (!active) return;
+      if (!active || arranging) return;
       if (!shortcutCanHandle(event)) return;
       const fullscreenRequested = shortcutMatches(event, settings.fullscreenShortcut)
         || (event.key === "Escape" && fullscreenRef.current);
@@ -447,7 +450,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
     return () => {
       window.removeEventListener("keydown", keyDown, true);
     };
-  }, [active, settings.fullscreenShortcut, settings.lockShortcut, toggleFullscreen, toggleLock]);
+  }, [active, arranging, settings.fullscreenShortcut, settings.lockShortcut, toggleFullscreen, toggleLock]);
 
   useEffect(() => () => {
     if (fullscreenRef.current) void setPinBoardWindowFullscreen(false).catch(() => undefined);
@@ -557,6 +560,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
             hasRenderer: renderer !== null,
             exporting: interaction.exporting,
             textEditing: Boolean(interaction.textEditing),
+            arranging,
           })}
           drawbarVisible={drawbarVisible}
           strokeStyle={strokeStyle}

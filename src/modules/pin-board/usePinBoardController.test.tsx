@@ -346,6 +346,37 @@ describe("usePinBoardController", () => {
     });
   });
 
+  it("holds the board read-only while a paste is writing", async () => {
+    const renderer = fakeRenderer();
+    const pasted = deferred<{ view: PinBoardView; itemIds: number[] }>();
+    api.pastePinBoardItems.mockReturnValue(pasted.promise);
+
+    const { result } = renderHook(() => usePinBoardController({
+      artworkId: "artwork-1",
+      active: true,
+      settings,
+      unavailable: false,
+    }));
+    await waitFor(() => expect(result.current.view?.boardId).toBe(1));
+    act(() => result.current.setRenderer(renderer));
+    act(() => result.current.copyImages());
+
+    act(() => {
+      result.current.pasteItems();
+    });
+    await waitFor(() => expect(api.pastePinBoardItems).toHaveBeenCalled());
+    // 粘贴在原生侧同样推进 revision：命令飞行期间画板不接受编辑或进入阵列排序。
+    expect(renderer.setTransferLocked).toHaveBeenCalledWith(true);
+    expect(renderer.setTransferLocked).not.toHaveBeenCalledWith(false);
+
+    await act(async () => {
+      pasted.resolve({ view, itemIds: [10] });
+    });
+    await waitFor(() => expect(renderer.setTransferLocked).toHaveBeenLastCalledWith(false));
+    expect(renderer.applyMutationResult).toHaveBeenCalledWith(view, [10]);
+    expect(result.current.status).toBe("已粘贴 1 个条目");
+  });
+
   it("lets a queued stroke land before the import starts writing", async () => {
     // 笔迹提交在导入开始时可能还在飞。导入的长写事务一旦先发出去，这笔笔迹就只能撞
     // revision 冲突，所以导入必须等队列清空再开始。

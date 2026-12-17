@@ -15,6 +15,16 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+### Added
+
+- Pin-board arrange now opens an interactive editor instead of applying the layout immediately.
+  Selected bitmaps are laid out as a live preview in a framed selection with a bottom bar for
+  confirm, cancel and row width. Dragging an image reorders it, dragging it outside the frame
+  removes it at the drop position, an outside bitmap dropped near the frame joins at that position,
+  and dragging the frame moves or scales the whole group. Nothing is saved or added to undo until
+  confirmed; cancelling restores the previous positions, selection and dirty state, and confirming
+  records the session as one undo entry.
+
 ### Changed
 
 - Opening a repository no longer opens every artwork database. The root database now records which

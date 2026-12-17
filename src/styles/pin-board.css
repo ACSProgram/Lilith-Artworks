@@ -205,6 +205,69 @@
   cursor: pointer;
 }
 
+/* 阵列排序编辑条：与标注工具条同样浮在画布底部，确认/取消与宽度滑条同排。 */
+.pin-board-arrangebar {
+  position: absolute;
+  z-index: 5;
+  bottom: 16px;
+  left: 50%;
+  display: flex;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 5px 10px;
+  border: 1px solid var(--pb-border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pb-surface-raised) 94%, transparent);
+  box-shadow: var(--pb-shadow-modal);
+  transform: translateX(-50%);
+}
+.pin-board-arrangebar::-webkit-scrollbar { display: none; }
+.pin-board-arrange-confirm { color: var(--pb-accent-text); }
+.pin-board-arrange-confirm:hover { background: var(--pb-accent-soft); }
+.pin-board-arrange-cancel:hover { color: var(--danger); background: var(--pb-danger-soft); }
+.pin-board-arrange-width {
+  display: flex;
+  height: 30px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  color: var(--pb-text-soft);
+  background: var(--control-bg);
+  font-size: 11px;
+}
+.pin-board-arrange-width > span { flex: none; white-space: nowrap; }
+.pin-board-arrange-width-range {
+  width: 120px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.pin-board-arrange-rows {
+  min-width: 64px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.pin-board-arrange-hint {
+  flex: none;
+  padding: 0 6px;
+  color: var(--pb-text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+@media (max-width: 1080px) {
+  .pin-board-arrange-hint { display: none; }
+}
+
 .pin-board-status {
   display: flex;
   height: 34px;
@@ -416,6 +479,7 @@
 .pin-board-canvas.tool-pen {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M2.5 21.5 L13.5 14.2 L18.5 9.2 L14.8 5.5 L9.9 10.5 Z' fill='%231f2328' stroke='%23ffffff' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M9.9 10.5 L13.5 14.2' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E") 2 22, crosshair;
 }
+.pin-board-canvas.arranging { cursor: default; }
 .pin-board-canvas.locked { cursor: grab; }
 .pin-board-canvas.dragging { cursor: grabbing; }
 .pin-board-canvas.moving-image { cursor: move; }
@@ -426,6 +490,9 @@
 .pin-board-canvas.over-resize-nesw { cursor: nesw-resize; }
 /* 悬停在“已选中的单条文字”上时提示再点一次可编辑；拖动态与其它手柄光标优先。 */
 .pin-board-canvas.over-text { cursor: text; }
+.pin-board-canvas.over-arrange-item { cursor: grab; }
+.pin-board-canvas.arranging-move { cursor: grabbing; }
+.pin-board-canvas.over-arrange-frame { cursor: move; }
 /* 文字放置模式：I 字型光标，落点即新建文字的中心。 */
 .pin-board-canvas.placing-text { cursor: text; }
 .pin-board-canvas.selecting,
@@ -525,6 +592,28 @@
 .pin-board-selection[hidden],
 .pin-board-marquee[hidden] { display: none; }
 .pin-board-selection { border: 1px solid #f0b429; box-shadow: 0 0 0 1px rgba(30, 33, 31, 0.45); will-change: transform; }
+/* 阵列编辑外框：沿用同一组四角手柄做等比缩放，隐藏旋转杆，改用强调色与编辑标签。 */
+.pin-board-selection.arrange-frame { border: 1.5px dashed var(--accent); box-shadow: 0 0 0 1px rgba(30, 33, 31, 0.3); }
+.pin-board-selection.arrange-frame .pin-board-rotation-stem,
+.pin-board-selection.arrange-frame .pin-board-rotation-handle { display: none; }
+.pin-board-selection.arrange-frame .pin-board-resize-handle { border-color: var(--accent); }
+.pin-board-arrange-frame-label {
+  display: none;
+  position: absolute;
+  top: -26px;
+  left: 0;
+  height: 20px;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--pb-accent-text);
+  background: color-mix(in srgb, var(--pb-surface-raised) 96%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pin-board-selection.arrange-frame .pin-board-arrange-frame-label { display: inline-flex; }
 .pin-board-rotation-stem { position: absolute; top: -23px; left: 50%; width: 1px; height: 22px; background: #f0b429; }
 .pin-board-rotation-handle,
 .pin-board-resize-handle { position: absolute; width: 10px; height: 10px; border: 2px solid #f0b429; background: var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }

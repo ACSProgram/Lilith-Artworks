@@ -257,7 +257,7 @@ fn finalize_bitmap_row(
     Ok(())
 }
 
-/// 阵列间距比例校验：上限与设置项、排列命令共用 `arrange::MAX_GAP_RATIO`。
+/// 阵列间距比例校验：上限与设置项共用 `arrange::MAX_GAP_RATIO`。
 fn arrange_gap_ratio_is_valid(ratio: f64) -> bool {
     ratio.is_finite() && (0.0..=MAX_GAP_RATIO).contains(&ratio)
 }

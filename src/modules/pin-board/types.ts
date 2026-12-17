@@ -17,20 +17,6 @@ export interface PinBoardModuleSettings {
   fullscreenShortcut: string;
 }
 
-/** 阵列排序的单张输入：当前显示尺寸与世界坐标下的中心点。 */
-export interface PinBoardArrangeItem {
-  itemId: number;
-  width: number;
-  height: number;
-  centerX: number;
-  centerY: number;
-}
-
-export interface PinBoardArrangeResult {
-  itemId: number;
-  points: PinBoardItem["points"];
-}
-
 /** 画板摘要：`deleted` 为 true 时条目位于画板回收站。 */
 export interface PinBoardSummary {
   boardId: number;

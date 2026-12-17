@@ -1,4 +1,4 @@
-//! 素材板阵列排序：把散乱的图片整理成统一高度、行宽均衡的阵列。
+//! 素材板阵列排序的排版数学：把散乱的图片整理成统一高度、行宽均衡的阵列。
 //!
 //! 算法分成四个互不越界的阶段，顺序一旦确定就不会被后续步骤改写：
 //!
@@ -11,6 +11,10 @@
 //! 序。这两次排序既改变不了任何一行的总宽、也改变不了整体形状，只会把用户摆好的相
 //! 对位置彻底打乱——典型后果是「最后一行只有一张图」时，那张孤图被升序排序顶到最上
 //! 面居中飘着。这里把排序挪到排版之前，并且只做一次。
+//!
+//! 整理入口已改为前端阵列排序编辑模式（`src/modules/pin-board/arrayEditing.ts` 镜像
+//! 同一套口径做实时重排）；本模块现在负责导入/粘贴的落位，并保留 [`ItemOrder::Reading`]
+//! 与 [`HeightPolicy::Median`] 供测试与前端口径对照。
 
 /// 参与排序的单张图片：当前显示尺寸与世界坐标下的中心点。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,7 +29,8 @@ pub(crate) struct ArrangeItem {
 /// 排版顺序的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemOrder {
-    /// 按画面位置取阅读序（整理已有图片）。
+    /// 按画面位置取阅读序（前端阵列编辑的初始排版镜像同一口径；Rust 侧保留供测试对照）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Reading,
     /// 保持调用方给出的顺序（导入/粘贴时新图还没有位置）。
     Input,
@@ -34,7 +39,8 @@ pub(crate) enum ItemOrder {
 /// 统一高度的取值口径。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeightPolicy {
-    /// 原始高度中位数：不会被单张超大图带偏，整理已有图片的默认口径。
+    /// 原始高度中位数：不会被单张超大图带偏（前端阵列编辑的初始排版镜像同一口径）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Median,
     /// 原始高度最大值：导入时把整批拉到同一高度。
     Max,
@@ -56,8 +62,8 @@ pub(crate) type Quad = [[f64; 2]; 4];
 
 /// 默认间距：图高的 6%。
 pub(crate) const DEFAULT_GAP_RATIO: f64 = 0.06;
-/// 间距上限（相对统一高度）。再往上，块就看不出是阵列了，所以设置项与命令校验
-/// 共用这一个上限，避免两处各写一个数字之后漂移。
+/// 间距上限（相对统一高度）。再往上，块就看不出是阵列了，所以设置项校验与导入/粘贴
+/// 的间距校验共用这一个上限，避免两处各写一个数字之后漂移。
 pub(crate) const MAX_GAP_RATIO: f64 = 0.20;
 
 const EPSILON: f64 = 1e-6;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { viewportBounds, type Viewport } from "./geometry";
+import { viewportBounds, type Bounds, type Viewport } from "./geometry";
 import { PinBoardRenderer } from "./renderer";
 import { pinBoardApi } from "./api";
 import { isAdditiveSelectionModifier, marqueeSelection, sameSelection } from "./selection";
@@ -26,6 +26,7 @@ import {
 } from "./texturePolicy";
 import { HistoryStack } from "./historyStack";
 import { StrokeLayer } from "./strokeLayer";
+import { boardStateKey } from "./boardSnapshot";
 
 const LOW_TEXTURE_BUDGETS = textureBudgetsForLevel("low");
 
@@ -1306,7 +1307,7 @@ describe("pin-board renderer mutation results", () => {
   });
 });
 
-describe("pin-board arrangement", () => {
+describe("pin-board arrangement editing", () => {
   const textItem = (itemId: number): PinBoardItem => ({
     boardId: 1,
     itemId,
@@ -1327,55 +1328,394 @@ describe("pin-board arrangement", () => {
     ...PIN_BOARD_TEXT_REGULAR_STYLE,
   });
 
-  it("sends only bitmap items to the native command and applies the result", async () => {
-    const bitmaps = [
-      boardImage(1, [[0, 0], [100, 0], [100, -50], [0, -50]]),
-      boardImage(2, [[200, 0], [260, 0], [260, -40], [200, -40]]),
-    ];
-    const commitMutation = vi.fn();
+  function arrangeRenderer(images: PinBoardItem[], selectedIds: number[]) {
+    const imageById = new Map(images.map((image) => [image.itemId, image]));
+    const onNotice = vi.fn();
+    const canvas = {
+      classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 1000 }),
+      hasPointerCapture: () => false,
+      releasePointerCapture: vi.fn(),
+      setPointerCapture: vi.fn(),
+      focus: vi.fn(),
+    };
     const renderer = rendererWith({
-      images: [...bitmaps, textItem(3)],
-      selectedIds: new Set([1, 2, 3]),
-      locked: false,
+      loaded: true,
+      destroyed: false,
+      exporting: false,
+      gpuUnavailable: false,
+      active: true,
+      tool: "select",
       boardId: 1,
+      revision: "r1",
       arrangementGapRatio: 0.06,
+      images,
+      imageById,
+      selectedIds: new Set(selectedIds),
+      savedStateKey: boardStateKey(images),
+      dirty: false,
+      autosaveTimer: null,
+      autosaveEnabled: false,
+      canvas,
+      viewport: { centerX: 0, centerY: 0, height: 1000 },
+      cssHeight: 1000,
+      defaultWorldUnitsPerCssPixel: 1,
+      visibleImages: images,
+      refreshViewport: vi.fn(),
+      updateSelectionOverlay: vi.fn(),
+      draw: vi.fn(),
+      emitState: vi.fn(),
+      onError: vi.fn(),
+      onNotice,
+      onContextMenu: vi.fn(),
+      scheduleAutosave: vi.fn(),
+      syncGeometryBuffers: vi.fn(),
       finishActiveInteraction: vi.fn(),
-      commitMutation,
+      locked: false,
+      transferLocked: false,
+      arrangeSession: null,
+      arrangeDrag: null,
+      selectionScreenQuad: null,
     });
-    const arrange = vi.spyOn(pinBoardApi, "arrangePinBoardImages").mockResolvedValue([
-      { itemId: 1, points: [[0, 0], [100, 0], [100, -50], [0, -50]] },
-      { itemId: 2, points: [[106, 0], [166, 0], [166, -40], [106, -40]] },
-    ]);
+    return { renderer, canvas, imageById, onNotice };
+  }
 
-    await renderer.arrangeSelected();
+  function internal(renderer: PinBoardRenderer) {
+    return renderer as unknown as {
+      beginArrangePointer(event: PointerEvent, world: [number, number]): boolean;
+      moveArrangeItemDrag(
+        world: [number, number],
+        pointer: { clientX: number; clientY: number },
+      ): void;
+      finishInteraction(allowTextEdit?: boolean, cancelled?: boolean): void;
+      arrangeSession: {
+        order: number[];
+        unifiedHeight: number;
+        widthRatio: number;
+        layout: { rowCount: number; bounds: { minX: number; maxX: number; minY: number; maxY: number } | null };
+      } | null;
+    };
+  }
 
-    expect(arrange).toHaveBeenCalledTimes(1);
-    const [items, ratio] = arrange.mock.calls[0];
-    // 文字条目被排除：它的 quad 被拉伸时 fontSize 不会跟着变，字会被拉变形。
-    expect(items.map((item) => item.itemId)).toEqual([1, 2]);
-    expect(items[0]).toEqual({ itemId: 1, width: 100, height: 50, centerX: 50, centerY: -25 });
-    expect(ratio).toBe(0.06);
-    // 结果交给 commitMutation，撤销栈与脏标记因此与其它几何操作一致。
-    expect(commitMutation).toHaveBeenCalledTimes(1);
-    arrange.mockRestore();
+  function fourImages() {
+    return [
+      boardImage(1, [[0, 0], [100, 0], [100, -100], [0, -100]]),
+      boardImage(2, [[100, 0], [200, 0], [200, -100], [100, -100]]),
+      boardImage(3, [[200, 0], [300, 0], [300, -100], [200, -100]]),
+      boardImage(4, [[300, 0], [400, 0], [400, -100], [300, -100]]),
+    ];
+  }
+
+  it("enters edit mode for selected bitmaps only, without dirtying or writing history", () => {
+    const images = [...fourImages(), textItem(5)];
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4, 5]);
+    const textBefore = structuredClone(images[4].points);
+
+    expect(renderer.enterArrangeEdit()).toBe(true);
+    expect(renderer.interactionState.arrangeEditing).not.toBeNull();
+    expect(renderer.interactionState.arrangeEditing?.memberCount).toBe(4);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(1);
+    // 文字条目不参与：象限保持原样，也不在选中集里。
+    expect(images[4].points).toEqual(textBefore);
+    expect(renderer.selectedImageIds()).toEqual([1, 2, 3, 4]);
+    expect(renderer.interactionState.dirty).toBe(false);
+    expect(renderer.interactionState.canUndo).toBe(false);
+    // 初始排版已经生效：四张图被统一到同一行且宽度统一为 100。
+    const first = images[0].points;
+    expect(first[1][0] - first[0][0]).toBeCloseTo(100);
+    expect(first[0][1] - first[3][1]).toBeCloseTo(100);
   });
 
-  it("does nothing when fewer than two bitmaps are selected", async () => {
-    const renderer = rendererWith({
-      images: [boardImage(1, [[0, 0], [100, 0], [100, -50], [0, -50]]), textItem(2)],
-      selectedIds: new Set([1, 2]),
-      locked: false,
+  it("does nothing when fewer than two bitmaps are selected", () => {
+    const { renderer } = arrangeRenderer([fourImages()[0], textItem(2)], [1, 2]);
+    expect(renderer.enterArrangeEdit()).toBe(false);
+    expect(renderer.interactionState.arrangeEditing).toBeNull();
+  });
+
+  it("excludes unavailable bitmaps from the arrangeable count and from entering edit mode", () => {
+    const images = fourImages().map((image, index) => (
+      index >= 2 ? { ...image, available: false } : image
+    ));
+    const { renderer } = arrangeRenderer(images, [3, 4]);
+    expect(renderer.interactionState.arrangeableCount).toBe(0);
+    expect(renderer.enterArrangeEdit()).toBe(false);
+    expect(renderer.interactionState.arrangeEditing).toBeNull();
+  });
+
+  it("applies an async mutation result during arrange editing by discarding the preview first", () => {
+    const images = fourImages();
+    const originals = images.map((image) => structuredClone(image.points));
+    const { renderer, onNotice } = arrangeRenderer(images, [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    renderer.setArrangeWidthRatio(0);
+    expect(images[0].points).not.toEqual(originals[0]);
+
+    const added = boardImage(9, [[500, 0], [600, 0], [600, -100], [500, -100]]);
+    const view: PinBoardView = {
       boardId: 1,
-      arrangementGapRatio: 0.06,
-      finishActiveInteraction: vi.fn(),
-      commitMutation: vi.fn(),
+      name: "Board",
+      items: [...images, added],
+      missingTextures: 0,
+      revision: "r2",
+      nowStep: 1,
+    };
+    renderer.applyMutationResult(view, [9]);
+
+    // 未确认的预览被还原，新条目照常接入，不会因为处于阵列编辑就被静默吞掉。
+    expect(renderer.interactionState.arrangeEditing).toBeNull();
+    expect(images.slice(0, 4).map((image) => image.points)).toEqual(originals);
+    expect(renderer.interactionState.itemCount).toBe(5);
+    expect(renderer.boardRevision).toBe("r2");
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it("notifies when a changed preview is discarded implicitly but not on explicit cancel", () => {
+    const { renderer, onNotice } = arrangeRenderer(fourImages(), [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    renderer.setArrangeWidthRatio(0);
+    expect(renderer.cancelArrangeEdit(true)).toBe(true);
+    expect(onNotice).toHaveBeenCalledTimes(1);
+    expect(onNotice).toHaveBeenCalledWith("未确认的阵列编辑已丢弃");
+
+    onNotice.mockClear();
+    renderer.enterArrangeEdit();
+    expect(renderer.cancelArrangeEdit()).toBe(true);
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it("changes rows live with the width slider without dirtying or history", () => {
+    const { renderer, canvas } = arrangeRenderer(fourImages(), [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(1);
+
+    renderer.setArrangeWidthRatio(0);
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(4);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(4);
+    expect(renderer.interactionState.dirty).toBe(false);
+    expect(renderer.interactionState.canUndo).toBe(false);
+    expect(canvas.classList.add).toHaveBeenCalledWith("arranging");
+
+    renderer.setArrangeWidthRatio(0.45);
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(2);
+
+    renderer.setArrangeWidthRatio(1);
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(1);
+  });
+
+  it("commits one undo entry on confirm and restores on cancel", () => {
+    const images = fourImages();
+    const originals = images.map((image) => structuredClone(image.points));
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
+
+    renderer.enterArrangeEdit();
+    renderer.setArrangeWidthRatio(0.45);
+    renderer.confirmArrangeEdit();
+    expect(renderer.interactionState.arrangeEditing).toBeNull();
+    expect(renderer.interactionState.dirty).toBe(true);
+    expect(renderer.interactionState.canUndo).toBe(true);
+    expect(internal(renderer).arrangeSession).toBeNull();
+    // 确认后的位置确实变了。
+    expect(images[0].points).not.toEqual(originals[0]);
+
+    renderer.undo();
+    expect(images.map((image) => image.points)).toEqual(originals);
+
+    // 再来一次并取消：位置、选中与脏标记完整复原，也不产生历史。
+    renderer.enterArrangeEdit();
+    renderer.setArrangeWidthRatio(0);
+    renderer.cancelArrangeEdit();
+    expect(images.map((image) => image.points)).toEqual(originals);
+    expect(renderer.interactionState.arrangeEditing).toBeNull();
+    expect(renderer.interactionState.dirty).toBe(false);
+    expect(renderer.interactionState.canUndo).toBe(false);
+  });
+
+  it("reorders a dragged image inside the frame and keeps the new order on confirm", () => {
+    const images = fourImages();
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer);
+    const session = api.arrangeSession!;
+    const first = images[0];
+    const start = first.points[0];
+    const startWorld: [number, number] = [start[0] + 50, start[1] - 50];
+    // 拖到阵列最右侧之外一点（但仍在外扩 24px 的判定范围内 → 视为插到末尾）。
+    const bounds = session.layout.bounds!;
+    const endWorld: [number, number] = [bounds.maxX + 8, (bounds.minY + bounds.maxY) / 2];
+    expect(api.beginArrangePointer(
+      { button: 0, clientX: startWorld[0], clientY: startWorld[1] } as PointerEvent,
+      startWorld,
+    )).toBe(true);
+    api.moveArrangeItemDrag(endWorld, { clientX: endWorld[0], clientY: endWorld[1] });
+    api.finishInteraction(false);
+
+    expect(api.arrangeSession?.order).toEqual([2, 3, 4, 1]);
+    // 拖动途中不产生历史、不标脏。
+    expect(renderer.interactionState.canUndo).toBe(false);
+    expect(renderer.interactionState.dirty).toBe(false);
+
+    renderer.confirmArrangeEdit();
+    expect(renderer.interactionState.dirty).toBe(true);
+    expect(renderer.interactionState.canUndo).toBe(true);
+  });
+
+  it("moves the whole arrangement by dragging its frame and scales it from a corner handle", () => {
+    const images = fourImages();
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer) as unknown as {
+      arrangeSession: {
+        center: [number, number];
+        unifiedHeight: number;
+        layout: { bounds: Bounds };
+      };
+      selectionScreenQuad: [[number, number], [number, number], [number, number], [number, number]];
+      beginArrangePointer(event: PointerEvent, world: [number, number]): boolean;
+      moveArrangeTransformDrag(
+        world: [number, number],
+        pointer: { clientX: number; clientY: number },
+      ): void;
+      finishInteraction(allowTextEdit?: boolean, cancelled?: boolean): void;
+    };
+    const startCenter = [...api.arrangeSession.center] as [number, number];
+    const bounds = api.arrangeSession.layout.bounds;
+    // 点在第一张与第二张之间的缝隙：命中外框而不是图片 → 平移整组。
+    const gapWorld: [number, number] = [bounds.minX + 103, (bounds.minY + bounds.maxY) / 2];
+    expect(api.beginArrangePointer(
+      { button: 0, clientX: gapWorld[0] + 500, clientY: 500 - gapWorld[1] } as PointerEvent,
+      gapWorld,
+    )).toBe(true);
+    api.moveArrangeTransformDrag(
+      [gapWorld[0] + 10, gapWorld[1] + 20],
+      { clientX: gapWorld[0] + 510, clientY: 500 - gapWorld[1] - 20 },
+    );
+    api.finishInteraction(false);
+    expect(api.arrangeSession.center[0]).toBeCloseTo(startCenter[0] + 10);
+    expect(api.arrangeSession.center[1]).toBeCloseTo(startCenter[1] + 20);
+    expect(api.arrangeSession.unifiedHeight).toBeCloseTo(100);
+
+    // 拖右上角手柄：以左下角为锚等比放大到 2 倍。
+    const afterMove = api.arrangeSession.layout.bounds;
+    const screenQuad: [[number, number], [number, number], [number, number], [number, number]] = [
+      [afterMove.minX + 500, 500 - afterMove.maxY],
+      [afterMove.maxX + 500, 500 - afterMove.maxY],
+      [afterMove.maxX + 500, 500 - afterMove.minY],
+      [afterMove.minX + 500, 500 - afterMove.minY],
+    ];
+    api.selectionScreenQuad = screenQuad;
+    const cornerScreen = screenQuad[1];
+    const cornerWorld: [number, number] = [afterMove.maxX, afterMove.maxY];
+    const anchor: [number, number] = [afterMove.minX, afterMove.minY];
+    const centerBefore = [...api.arrangeSession.center] as [number, number];
+    expect(api.beginArrangePointer(
+      { button: 0, clientX: cornerScreen[0], clientY: cornerScreen[1] } as PointerEvent,
+      cornerWorld,
+    )).toBe(true);
+    const targetWorld: [number, number] = [
+      anchor[0] + (cornerWorld[0] - anchor[0]) * 2,
+      anchor[1] + (cornerWorld[1] - anchor[1]) * 2,
+    ];
+    api.moveArrangeTransformDrag(targetWorld, {
+      clientX: cornerScreen[0] + 200,
+      clientY: cornerScreen[1] - 200,
     });
-    const arrange = vi.spyOn(pinBoardApi, "arrangePinBoardImages").mockResolvedValue([]);
+    api.finishInteraction(false);
+    expect(api.arrangeSession.unifiedHeight).toBeCloseTo(200);
+    expect(api.arrangeSession.center[0]).toBeCloseTo(anchor[0] + (centerBefore[0] - anchor[0]) * 2);
+    expect(api.arrangeSession.center[1]).toBeCloseTo(anchor[1] + (centerBefore[1] - anchor[1]) * 2);
+    // 只改预览：确认前不产生撤销记录，也不标脏。
+    expect(renderer.interactionState.canUndo).toBe(false);
+    expect(renderer.interactionState.dirty).toBe(false);
+  });
 
-    await renderer.arrangeSelected();
+  it("removes a member dropped outside the frame and leaves it at the drop position", () => {
+    const images = fourImages();
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
+    const originalFirst = structuredClone(images[0].points);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer);
+    const first = images[0];
+    const startWorld: [number, number] = [first.points[0][0] + 50, first.points[0][1] - 50];
+    const endWorld: [number, number] = [2000, 400];
+    const dropQuadBefore = structuredClone(first.points);
+    const dropDelta: [number, number] = [
+      endWorld[0] - startWorld[0],
+      endWorld[1] - startWorld[1],
+    ];
+    api.beginArrangePointer(
+      { button: 0, clientX: startWorld[0], clientY: startWorld[1] } as PointerEvent,
+      startWorld,
+    );
+    api.moveArrangeItemDrag(endWorld, { clientX: endWorld[0], clientY: endWorld[1] });
+    api.finishInteraction(false);
 
-    expect(arrange).not.toHaveBeenCalled();
-    arrange.mockRestore();
+    expect(api.arrangeSession?.order).toEqual([2, 3, 4]);
+    // 拖出阵列的图片留在松手位置（平移量等于拖拽位移）。
+    expect(first.points[0][0]).toBeCloseTo(dropQuadBefore[0][0] + dropDelta[0]);
+    expect(first.points[0][1]).toBeCloseTo(dropQuadBefore[0][1] + dropDelta[1]);
+    expect(renderer.selectedImageIds()).toEqual([2, 3, 4]);
+    expect(renderer.interactionState.arrangeEditing?.memberCount).toBe(3);
+
+    renderer.cancelArrangeEdit();
+    expect(first.points).toEqual(originalFirst);
+  });
+
+  it("adds an outside bitmap dropped near the array and scales it into the unified height", () => {
+    const images = [
+      boardImage(1, [[0, 0], [100, 0], [100, -100], [0, -100]]),
+      boardImage(2, [[100, 0], [200, 0], [200, -100], [100, -100]]),
+      boardImage(3, [[0, -500], [50, -500], [50, -600], [0, -600]]),
+    ];
+    const originalThird = structuredClone(images[2].points);
+    const { renderer } = arrangeRenderer(images, [1, 2]);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer);
+    const third = images[2];
+    const startWorld: [number, number] = [third.points[0][0] + 25, third.points[0][1] - 50];
+    const bounds = api.arrangeSession!.layout.bounds!;
+    const endWorld: [number, number] = [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2];
+    api.beginArrangePointer(
+      { button: 0, clientX: startWorld[0], clientY: startWorld[1] } as PointerEvent,
+      startWorld,
+    );
+    api.moveArrangeItemDrag(endWorld, { clientX: endWorld[0], clientY: endWorld[1] });
+    api.finishInteraction(false);
+
+    expect(api.arrangeSession?.order).toContain(3);
+    expect(api.arrangeSession?.order.length).toBe(3);
+    expect(renderer.interactionState.arrangeEditing?.memberCount).toBe(3);
+    // 加入后按统一高度缩放：原来 50 宽 100 高，统一高度 100 → 宽高保持比例，高度为 100。
+    const height = third.points[0][1] - third.points[3][1];
+    const width = third.points[1][0] - third.points[0][0];
+    expect(height).toBeCloseTo(100);
+    expect(width).toBeCloseTo(50);
+
+    renderer.cancelArrangeEdit();
+    expect(third.points).toEqual(originalThird);
+  });
+
+  it("drops an outside bitmap back in place when released away from the array", () => {
+    const images = [
+      boardImage(1, [[0, 0], [100, 0], [100, -100], [0, -100]]),
+      boardImage(2, [[100, 0], [200, 0], [200, -100], [100, -100]]),
+      boardImage(3, [[0, -500], [100, -500], [100, -600], [0, -600]]),
+    ];
+    const { renderer } = arrangeRenderer(images, [1, 2]);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer);
+    const third = images[2];
+    const startWorld: [number, number] = [50, -550];
+    const endWorld: [number, number] = [500, -550];
+    api.beginArrangePointer(
+      { button: 0, clientX: startWorld[0], clientY: startWorld[1] } as PointerEvent,
+      startWorld,
+    );
+    api.moveArrangeItemDrag(endWorld, { clientX: endWorld[0], clientY: endWorld[1] });
+    api.finishInteraction(false);
+
+    expect(api.arrangeSession?.order).toEqual([1, 2]);
+    expect(renderer.interactionState.arrangeEditing?.memberCount).toBe(2);
+    expect(third.points[0][0]).toBeCloseTo(450);
   });
 });
 
