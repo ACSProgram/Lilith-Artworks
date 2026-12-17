@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../shared/errors";
 import type { CleanupFailure, CleanupReport } from "../../shared/fileCleanup";
 import { fileName } from "../../shared/format";
+import type { Notify } from "../../shared/notice";
 import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { authenticityApi } from "./api";
@@ -34,7 +35,7 @@ interface PublicationControllerOptions {
   selectedBranchId: string | null;
   selectedRecordId?: string | null;
   recordNavigationKey?: number;
-  onError: (message: string | null) => void;
+  onError: Notify;
   onNavigateRecord: (record: CertificationRecordSummary) => void;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onPublicationChanged?: () => Promise<void>;
@@ -454,7 +455,7 @@ export function usePublicationController({
         const report = await authenticityApi.cancelPublication(artworkId, branchId);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
-          onError(`分支已解除发布状态，但有 ${report.failures.length} 个文件清理失败；请重试清理。`);
+          onError(`分支已解除发布状态，但有 ${report.failures.length} 个文件清理失败；请重试清理。`, "warning");
         }
         clearSharedSigning();
         if (selectedBranchIdRef.current === branchId) {
@@ -484,7 +485,7 @@ export function usePublicationController({
       try {
         const report = await onRetryFileCleanup(cleanupFailures.map((failure) => failure.id));
         setCleanupFailures(report.failures);
-        if (report.failures.length > 0) onError(`仍有 ${report.failures.length} 个文件无法清理。`);
+        if (report.failures.length > 0) onError(`仍有 ${report.failures.length} 个文件无法清理。`, "warning");
       } catch (error) {
         onError(errorMessage(error));
       }
@@ -563,7 +564,7 @@ export function usePublicationController({
         const report = await authenticityApi.deleteRecord(artworkId, record.id);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
-          onError(`记录已删除，但有 ${report.failures.length} 个文件清理失败；请重试清理。`);
+          onError(`记录已删除，但有 ${report.failures.length} 个文件清理失败；请重试清理。`, "warning");
         }
         // 成功横幅对应的就是这条记录时才清空；删除其它记录不能带走当前发布结果。
         if (result?.id === record.id) {

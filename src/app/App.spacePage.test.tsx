@@ -137,7 +137,7 @@ describe("App space page", () => {
     const diskMode = await screen.findByRole("radio", { name: "磁盘实际" });
     await waitFor(() => expect(diskMode.getAttribute("aria-checked")).toBe("true"));
     expect(await screen.findByText("画板图片（DDS）")).toBeTruthy();
-    expect(await screen.findByText(/SQLite \/ WAL：1.00 KiB/)).toBeTruthy();
+    expect(await screen.findByText(/数据库与 WAL：1\.00 KiB/)).toBeTruthy();
     expect(screen.getAllByText("2.50 KiB").length).toBeGreaterThan(0);
   });
 
@@ -190,7 +190,7 @@ describe("App space page", () => {
     fireEvent.click(screen.getByRole("button", { name: /统计外置占用/ }));
 
     await waitFor(() => expect(appApi.scanExternalArtworkStorage).toHaveBeenCalledOnce());
-    expect(await screen.findByText(/受管 4.00 KiB · 另有 1 个非作品条目/)).toBeTruthy();
+    expect(await screen.findByText(/作品数据 4\.00 KiB · 另有 1 个其它文件/)).toBeTruthy();
   });
 
   it("disables the disk scan and names the running task while another long task runs", async () => {
@@ -275,7 +275,7 @@ describe("App space page", () => {
     await screen.findByText("artworks/artwork-1/snapshots/orphan.lbc");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
 
-    expect(await screen.findByText(/另有 2 个作品本轮被跳过、未检查/)).toBeTruthy();
+    expect(await screen.findByText(/另有 2 个作品暂时无法访问，本次没有处理/)).toBeTruthy();
   });
 
 

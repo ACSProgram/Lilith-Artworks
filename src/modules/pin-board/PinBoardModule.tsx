@@ -297,8 +297,10 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
         subject: `“${confirmRequest.board.name}”`,
         description: "画板及其全部图片文件将被永久删除，此操作无法撤销。",
         detail: null,
-        action: "永久删除",
+        action: "拖动到底永久删除",
         danger: true,
+        emphasis: true,
+        slideToConfirm: true,
       };
     }
     return {

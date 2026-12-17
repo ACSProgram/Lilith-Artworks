@@ -19,6 +19,7 @@ import {
   type DiagnosticsStatus,
 } from "../shared/diagnostics";
 import { errorMessage } from "../shared/errors";
+import type { Notify } from "../shared/notice";
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
 import type {
   AppSettings,
@@ -45,8 +46,6 @@ const EMPTY_REPOSITORY_STATUS: RepositoryStatus = {
   databasePath: "",
   error: null,
 };
-
-type Notify = (message: string | null) => void;
 
 /**
  * 启动时的清理队列重放：best-effort 的维护动作，不决定「仓库能不能显示」。
@@ -116,7 +115,8 @@ export function useSettingsController(notify: Notify): SettingsController {
       const nextSnapshot = await appApi.getSettings();
       setSnapshot(nextSnapshot);
       setDraft(nextSnapshot.settings);
-      notify(nextSnapshot.warning ?? null);
+      if (nextSnapshot.warning) notify(nextSnapshot.warning, "warning");
+      else notify(null);
     } catch (error) {
       notify(errorMessage(error));
     } finally {

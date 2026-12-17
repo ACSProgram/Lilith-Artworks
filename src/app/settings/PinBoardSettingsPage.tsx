@@ -91,7 +91,7 @@ export function PinBoardSettingsPage({
           <span className="settings-row-copy is-descriptive">
             <strong>纹理缓存等级</strong>
             <small>
-              决定素材板可常驻的纹理数量与内存占用；同时决定导出画布时的最长边
+              控制素材板缓存的纹理数量和内存占用，也决定导出画布的最长边
               （10000 / 20000 / 30000 像素）。
             </small>
           </span>
@@ -123,7 +123,7 @@ export function PinBoardSettingsPage({
           <span className="settings-row-icon"><MoveHorizontal aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <label htmlFor="pin-board-arrangement-gap"><strong>阵列图片间距</strong></label>
-            <small>按图片高度的百分比计算，与画布缩放无关；0 表示图片紧贴。整理与导入共用。</small>
+            <small>按图片高度的百分比计算，不受画布缩放影响；0 表示图片紧贴，整理和导入时都会使用这个间距。</small>
           </span>
           <input
             id="pin-board-arrangement-gap"
@@ -148,7 +148,7 @@ export function PinBoardSettingsPage({
           <span className="settings-row-icon"><Save aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>自动保存</strong>
-            <small>编辑停止约 1.5 秒后自动保存摆放进度，崩溃或强退最多丢失几秒内的改动。</small>
+            <small>停止编辑约 1.5 秒后自动保存，崩溃或强制退出最多丢失几秒内的改动。</small>
           </span>
           <input className="switch-input" type="checkbox" checked={draft.pinBoard.autosave} onChange={(event) => update({ pinBoard: { ...draft.pinBoard, autosave: event.target.checked } })} />
         </label>
@@ -156,7 +156,7 @@ export function PinBoardSettingsPage({
           <span className="settings-row-icon"><LogOut aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>关闭时保存</strong>
-            <small>退出应用前先保存并结算素材板；关闭后退出即结束，未保存的编辑会丢失。</small>
+            <small>退出前先保存并结算素材板。关闭此项后，退出时未保存的编辑会丢失。</small>
           </span>
           <input className="switch-input" type="checkbox" checked={draft.pinBoard.saveOnExit} onChange={(event) => update({ pinBoard: { ...draft.pinBoard, saveOnExit: event.target.checked } })} />
         </label>

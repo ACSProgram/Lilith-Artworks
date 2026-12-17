@@ -61,7 +61,7 @@ export function BackupSettingsPage({
         </label>
         <div className="settings-preference-row">
           <span className="settings-row-icon"><SearchCheck aria-hidden="true" size={17} /></span>
-          <span className="settings-row-copy"><strong>默认检查方式</strong><small>{draft.automaticBackupCheckMode === "quick" ? "快速：比较大小、修改时间与首尾采样，有变化再全量备份" : "全量：每次都完整校验内容"}</small></span>
+          <span className="settings-row-copy"><strong>默认检查方式</strong><small>{draft.automaticBackupCheckMode === "quick" ? "快速：先轻量比对，有变化再完整校验" : "全量：每次完整校验内容"}</small></span>
           <select
             aria-label="自动备份默认检查方式"
             value={draft.automaticBackupCheckMode}
@@ -86,7 +86,7 @@ export function BackupSettingsPage({
               {snapshot?.idleIntegrityPendingCount == null
                 ? "仓库不可用"
                 : `${snapshot.idleIntegrityPendingCount} 个历史节点待校验`}
-              {!draft.idleIntegrityCheckEnabled && " · 仅在主窗口隐藏或最小化时运行"}
+              {draft.idleIntegrityCheckEnabled && " · 仅在主窗口隐藏或最小化时运行"}
             </small>
           </span>
           <input
@@ -101,8 +101,8 @@ export function BackupSettingsPage({
           <span className="settings-row-copy is-descriptive">
             <strong>运行方式</strong>
             <small>
-              空闲时自动检查历史版本是否完好，一次只查一批，出问题的版本会标在历史页对应节点上。
-              托盘菜单取消勾选“自动备份”时一并暂停；手动“重新检查此分支”和“仓库完整性”扫描不受此开关影响。
+              应用空闲时自动检查历史版本，发现问题的版本会标在历史页对应节点上。
+              暂停自动备份时这项检查一并暂停，手动发起的检查不受影响。
             </small>
           </span>
         </div>
@@ -116,7 +116,7 @@ export function BackupSettingsPage({
           <span className="settings-row-icon"><DatabaseBackup aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>创建备份</strong>
-            <small>复制数据库与全部仓库文件并校验副本；恢复时选择副本中的 repository 目录。外置作品按下面的勾选一并备份，恢复后可用“外置作品”页批量重新定位。</small>
+            <small>把数据库和全部仓库文件复制到新位置并校验副本。恢复时选择副本里的 repository 文件夹；外置作品按下方勾选一并备份，恢复后可在“外置作品”页批量重新定位。</small>
           </span>
           <button className="secondary-button" type="button" onClick={() => void backupRepository()} disabled={settingsBusy || !repository.ready || writeGuard.disabled} title={writeGuard.title}>
             <DatabaseBackup aria-hidden="true" size={15} />创建备份
@@ -129,7 +129,7 @@ export function BackupSettingsPage({
           <strong>无法读取外置作品列表</strong>
           <small>
             {backupExternalError}
-            {" "}本次备份会按默认（全部可达的外置作品）处理；想取消某块盘的作品，请先重试读取。
+            {" "}本次备份会包含所有可用的外置作品；如需排除某些作品，请先重试读取。
           </small>
           <small>
             <button
@@ -148,7 +148,7 @@ export function BackupSettingsPage({
         <div className="settings-backup-external">
           <div className="settings-backup-external-head">
             <strong>包含的外置作品</strong>
-            <small>默认全选；不可用的行不可勾选，原因显示在行尾。未勾选的会以“未包含”写进备份清单。</small>
+            <small>默认全部包含；不可用的作品无法勾选。</small>
           </div>
           <ul>
             {backupExternalArtworks.map((artwork) => {
@@ -169,7 +169,7 @@ export function BackupSettingsPage({
                       </strong>
                       <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
                     </span>
-                    <small className="settings-backup-external-size">
+                    <small className={`settings-backup-external-size${unavailable ? " is-reason" : ""}`}>
                       {unavailable ? artwork.unavailableReason : formatBytes(artwork.managedBytes ?? 0)}
                     </small>
                   </label>
@@ -201,14 +201,14 @@ export function BackupSettingsPage({
               外置作品 {lastRepositoryBackup.report.externalIncludedArtworks} 个包含 ·
               {" "}{formatBytes(lastRepositoryBackup.report.externalBytes)}
               {lastRepositoryBackup.report.externalExcludedArtworks > 0
-                ? ` · 未包含 ${lastRepositoryBackup.report.externalExcludedArtworks} 个（清单内已指认）`
+                ? ` · 未包含 ${lastRepositoryBackup.report.externalExcludedArtworks} 个`
                 : ""}
             </small>
           )}
         </div>
       ) : (
         <p className="settings-backup-empty">
-          尚无备份记录
+          还没有备份记录
         </p>
       )}
       {visibleSettingsRuntime && (

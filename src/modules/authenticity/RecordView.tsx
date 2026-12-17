@@ -40,13 +40,15 @@ export function RecordView({ record, preview, exporting, deleting, onExport, onD
     {deleteConfirmOpen && <ConfirmDialog
       view={{
         danger: true,
+        emphasis: true,
+        slideToConfirm: true,
         icon: <Trash2 size={20} />,
         eyebrow: "不可撤销",
         title: "删除发布记录",
         subject: record.title,
         description: "将删除这条发布记录及其仓库内认证 JPG 副本、C2PA 清单与 TrustMark ID。",
         detail: "首次导出的 JPG 会保留在原发布路径，不会由此操作删除。",
-        action: "确认删除记录",
+        action: "拖动到底删除记录",
       }}
       busy={deleting}
       onCancel={() => setDeleteConfirmOpen(false)}

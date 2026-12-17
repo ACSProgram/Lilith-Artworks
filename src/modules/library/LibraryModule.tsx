@@ -23,6 +23,7 @@ import {
 } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { CleanupReport } from "../../shared/fileCleanup";
+import type { Notify } from "../../shared/notice";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import type { ConfirmView } from "../../shared/ConfirmDialog";
 import { ContextMenu } from "../../shared/ui/ContextMenu";
@@ -40,7 +41,7 @@ import type { HistoryCache } from "../history/historyCache";
 interface LibraryModuleProps {
   repositoryReady: boolean;
   onConfigure: () => void;
-  onError: (message: string | null) => void;
+  onError: Notify;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onAcknowledgeBackupDisableNotices: (artworkIds: string[]) => Promise<void>;
   onOpenBackupDisableNotice: () => Promise<BackupDisableNoticeTarget | null>;
@@ -197,8 +198,8 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       eyebrow: "可恢复",
       title: "移到回收站",
       subject: label,
-      description: "项目及其子树会作为一个回收站条目保存，可在回收站中恢复到原位置。",
-      detail: "回收站条目在永久删除前不会释放任何 Chunk 文件。",
+      description: "项目连同其中的内容会一起进入回收站，可以恢复到原位置。",
+      detail: "在永久删除之前，相关的历史数据都会保留。",
       action: "移到回收站",
       run: async () => {
         await trashNodes(ids);
@@ -260,7 +261,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     try {
       const target = await onOpenBackupDisableNotice();
       if (!target) {
-        onError("待处理的自动备份关闭通知已经清除。");
+        onError("待处理的自动备份关闭通知已经清除。", "success");
         return;
       }
       navigateToArtwork({

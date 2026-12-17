@@ -192,7 +192,7 @@ export function RepositoryStoragePanel({
       <div className="storage-toolbar">
         <div className="storage-toolbar-copy">
           <strong>仓储空间</strong>
-          <small>只读统计；库内记录、库外记录与仓库目录的磁盘实际分开呈现，不做静默合并。</small>
+          <small>只读统计。库内记录、库外记录和磁盘实际占用分开显示，不会自动合并。</small>
           {busy && (
             <small className="storage-busy-note" role="status">
               当前任务：{busyLabel ?? "已有备份操作正在运行"}
@@ -269,7 +269,7 @@ export function RepositoryStoragePanel({
         <div>
           <small>库内记录</small>
           <strong>{formatBytes(overview?.internalRecordedBytes ?? 0)}</strong>
-          <span>库内历史 + 成品 + 认证输出，库外见下方</span>
+          <span>库内历史、成品和认证输出；库外见下方</span>
         </div>
         <div>
           <small>磁盘实际</small>
@@ -290,7 +290,7 @@ export function RepositoryStoragePanel({
 
       {overview && overview.unavailableArtworks.length > 0 && (
         <p className="storage-warning">
-          有 {overview.unavailableArtworks.length} 个作品的作品库无法读取，其历史与成品未计入以上数字。
+          有 {overview.unavailableArtworks.length} 个作品的作品库无法读取，历史与成品未计入以上数字。
         </p>
       )}
 
@@ -319,8 +319,8 @@ export function RepositoryStoragePanel({
         )}
         {effectiveMode === "disk" && scan && (
           <div className="storage-other-breakdown">
-            <span>SQLite / WAL：{formatBytes(scan.otherBreakdown.sqliteBytes)}</span>
-            <span>仓库 temp：{formatBytes(scan.otherBreakdown.tempBytes)}</span>
+            <span>数据库与 WAL：{formatBytes(scan.otherBreakdown.sqliteBytes)}</span>
+            <span>仓库临时文件：{formatBytes(scan.otherBreakdown.tempBytes)}</span>
             <span>未识别文件：{formatBytes(scan.otherBreakdown.unrecognizedBytes)}</span>
             <span>升级残留：{formatBytes(scan.otherBreakdown.upgradeResidueBytes)}</span>
           </div>
@@ -336,7 +336,7 @@ export function RepositoryStoragePanel({
         {scan && (scan.externalArtworks.length > 0 || scan.unavailableArtworks.length > 0) && (
           <p className="storage-muted">
             {scan.externalArtworks.length > 0
-              ? `另有 ${scan.externalArtworks.length} 个外置作品的载荷不在仓库目录里，未纳入磁盘口径。`
+              ? `另有 ${scan.externalArtworks.length} 个外置作品不在仓库目录里，未计入磁盘占用。`
               : ""}
             {scan.unavailableArtworks.length > 0
               ? `${scan.externalArtworks.length > 0 ? " " : ""}${scan.unavailableArtworks.length} 个作品库无法读取，已跳过。`
@@ -443,7 +443,7 @@ export function RepositoryStoragePanel({
                   <strong>未归属</strong>
                   <small>
                     {effectiveMode === "disk"
-                      ? "SQLite / WAL、仓库 temp 与未识别文件"
+                      ? "数据库、临时文件与未识别文件"
                       : overview?.unassigned.map((entry) => CATEGORY_LABELS[entry.kind]).join("、")}
                   </small>
                 </div>
@@ -475,7 +475,7 @@ export function RepositoryStoragePanel({
                 type="button"
                 onClick={onScanExternal}
                 disabled={busy || externalScanning}
-                title="只统计当前连着的盘，不做全盘遍历"
+                title="只统计当前连着的外置作品，不会扫描整个磁盘"
               >
                 {externalScanning
                   ? <LoaderCircle className="spin" aria-hidden="true" size={15} />
@@ -484,7 +484,7 @@ export function RepositoryStoragePanel({
               </button>
             </div>
             <p className="storage-muted">
-              外置作品的载荷不在仓库目录里，因此不参与磁盘口径；实际占用按需统计，只算受管条目。
+              外置作品不在仓库目录里，所以不计入磁盘占用；实际占用需要手动统计，只算作品自己的文件。
             </p>
             {externalCategories.length > 0 && (
               <div className="storage-other-breakdown">
@@ -510,10 +510,10 @@ export function RepositoryStoragePanel({
                       {usage && (
                         <span>
                           {usage.unavailableReason === null
-                            ? `受管 ${formatBytes(usage.managedBytes ?? 0)}`
+                            ? `作品数据 ${formatBytes(usage.managedBytes ?? 0)}`
                             : usage.unavailableReason}
                           {usage.unavailableReason === null && (usage.otherEntries ?? 0) > 0
-                            ? ` · 另有 ${usage.otherEntries} 个非作品条目`
+                            ? ` · 另有 ${usage.otherEntries} 个其它文件`
                             : ""}
                         </span>
                       )}
@@ -524,7 +524,7 @@ export function RepositoryStoragePanel({
             </div>
             {externalStorage && (
               <p className="storage-muted">
-                受管占用合计 {formatBytes(externalDiskBytes)}，不含作品文件夹里的其它文件。
+                作品数据合计 {formatBytes(externalDiskBytes)}，不含作品文件夹里的其它文件。
               </p>
             )}
           </>

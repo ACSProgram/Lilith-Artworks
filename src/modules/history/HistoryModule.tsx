@@ -5,6 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
+import type { Notify } from "../../shared/notice";
 import { formatBytes, formatProgressPercent } from "../../shared/format";
 import { ContextMenu } from "../../shared/ui/ContextMenu";
 import type { ContextMenuItem } from "../../shared/ui/ContextMenu";
@@ -34,7 +35,7 @@ interface HistoryModuleProps {
   refreshVersion?: number;
   onSelectBranch: (branchId: string) => void;
   onHistoryChanged: (history: ArtworkHistory) => void;
-  onError: (message: string | null) => void;
+  onError: Notify;
   /** 应用层注入的目录 reveal；不注入时分支设置不显示该入口。 */
   onRevealPath?: RevealPathAction;
   /** 作品切换缓存；应用激活作品前已写入，正常路径首帧即有数据。 */

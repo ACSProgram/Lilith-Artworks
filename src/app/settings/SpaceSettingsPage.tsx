@@ -81,7 +81,7 @@ export function SpaceSettingsPage({
             type="button"
             onClick={() => void maintenance.retryCleanup([])}
             disabled={settingsBusy || !repository.ready || repositoryCleanupCount === 0 || writeGuard.disabled}
-            title="只重放仓库内条目；仓库外文件需逐条确认"
+            title="只重试仓库内的文件；仓库外的文件需逐条确认"
           >
             <RotateCcw aria-hidden="true" size={15} />全部重试
           </button>
@@ -90,7 +90,7 @@ export function SpaceSettingsPage({
           <span className="settings-row-icon"><SearchCheck aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>垃圾文件扫描</strong>
-            <small>扫描仓库里可回收的冗余文件；只报告不删除，确认后才清理。</small>
+            <small>扫描仓库里不再被引用的文件，只列出不删除，确认后才清理。</small>
           </span>
           <button
             className="secondary-button"
@@ -110,8 +110,8 @@ export function SpaceSettingsPage({
             // 路径，必须逐条确认，且确认前要看到完整路径、所属作品与
             // 期望摘要。
             const external = isExternalCleanupEntry(entry);
-            // 库外目录条目是「清理这个作品的受管数据」，不是单个文件：文案要说明
-            // 只删受管条目，用户的其它文件与文件夹本身按“空了才移除”处理。
+            // 库外目录条目走的是「清理这个作品文件夹里的数据」确认，不是单个文件：
+            // 文案要说明只删应用数据，用户的其它文件与文件夹本身按“空了才移除”处理。
             const externalDirectory = entry.pathKind === "external_directory";
             return (
               <div className="cleanup-queue-row" role="listitem" key={entry.id}>

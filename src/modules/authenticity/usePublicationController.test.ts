@@ -179,7 +179,7 @@ describe("usePublicationController", () => {
     expect(result.current.outputPreviewBusy).toBe(false);
     expect(result.current.cancelling).toBe(false);
     expect(onError).not.toHaveBeenCalledWith("认证任务已取消");
-    expect(onError).toHaveBeenCalledWith("质量预览已取消。");
+    expect(onError).toHaveBeenCalledWith("质量预览已取消。", "info");
   });
 
   it("cancels an active publication without surfacing cancellation as an error", async () => {
@@ -204,7 +204,7 @@ describe("usePublicationController", () => {
     expect(result.current.publishing).toBe(false);
     expect(result.current.cancelling).toBe(false);
     expect(onError).not.toHaveBeenCalledWith("认证任务已取消");
-    expect(onError).toHaveBeenCalledWith("签名发布已取消。");
+    expect(onError).toHaveBeenCalledWith("签名发布已取消。", "info");
   });
 
   it("deletes a record, leaves the view and refreshes the record list", async () => {
@@ -298,7 +298,7 @@ describe("usePublicationController", () => {
 
     await act(async () => { await result.current.deleteRecord(record("first")); });
     expect(result.current.cleanupFailures).toHaveLength(1);
-    expect(onError).toHaveBeenCalledWith(expect.stringContaining("清理失败"));
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("清理失败"), "warning");
   });
 
   it("reports record deletion errors without closing the view", async () => {

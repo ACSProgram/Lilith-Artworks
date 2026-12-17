@@ -201,8 +201,8 @@ describe("App backup page", () => {
     await openBackupPage();
     fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
 
-    expect(await screen.findByText(/并回收 2 个残留暂存目录/)).toBeTruthy();
-    expect(screen.getByText(/1 个残留暂存目录未能回收/)).toBeTruthy();
+    expect(await screen.findByText(/并清理了 2 个上次备份残留的临时文件夹/)).toBeTruthy();
+    expect(screen.getByText(/1 个备份临时文件夹没能清理/)).toBeTruthy();
   });
 
   it("shows repository backup progress and exposes cancellation", async () => {

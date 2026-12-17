@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "../../shared/errors";
+import type { Notify } from "../../shared/notice";
 import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { authenticityApi } from "./api";
@@ -14,7 +15,7 @@ import type {
 import type { TileRequest } from "./previewTile";
 
 interface IdentificationControllerOptions {
-  onError: (message: string | null) => void;
+  onError: Notify;
 }
 
 export function useIdentificationController({ onError }: IdentificationControllerOptions) {

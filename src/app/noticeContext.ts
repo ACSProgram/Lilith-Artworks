@@ -1,8 +1,11 @@
 import { createContext, useContext } from "react";
+import type { NoticeTone, Notify } from "../shared/notice";
+
+export type { NoticeTone, Notify };
 
 export interface NoticeContextValue {
   /** `null` 关闭提示；同一时刻只保留一条，与 0.2 的行为一致。 */
-  notify: (message: string | null) => void;
+  notify: Notify;
 }
 
 /**

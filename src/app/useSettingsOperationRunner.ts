@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { IDLE_BACKUP_RUNTIME, useRuntimeProgress } from "../shared/runtimeProgressContext";
 import type { BackupRuntimeStatus, BackupRuntimeTask } from "../shared/backupRuntime";
 import { errorMessage } from "../shared/errors";
+import type { Notify } from "../shared/notice";
 
 export type SettingsOperation =
   | "repository-scrub"
@@ -14,7 +15,7 @@ export type SettingsOperation =
   | "external-relocate"
   | "external-move-internal";
 
-export type Notify = (message: string | null) => void;
+export type { Notify };
 
 /**
  * 设置页长任务在后端上报的运行域。
@@ -106,7 +107,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
         ? current.tasks.some((task) => task.scope === "global" && task.taskKind === "userOperation")
         : current.busy;
       if (globalConflict) {
-        notify(SETTINGS_BUSY_MESSAGE);
+        notify(SETTINGS_BUSY_MESSAGE, "warning");
         return;
       }
     }
@@ -124,7 +125,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
   const cancelSettingsOperation = useCallback(async () => {
     try {
       const requested = await cancel(findSettingsTask(runtime)?.operationId ?? null);
-      if (!requested) notify("操作尚未进入可取消阶段，请稍后重试。");
+      if (!requested) notify("操作尚未进入可取消阶段，请稍后重试。", "warning");
     } catch (error) {
       notify(errorMessage(error));
     }

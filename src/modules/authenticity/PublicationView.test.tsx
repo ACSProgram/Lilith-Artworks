@@ -105,7 +105,7 @@ describe("PublicationView", () => {
     expect(screen.getByText("正在取消质量预览")).toBeTruthy();
 
     await act(async () => { pending.reject(new Error("认证任务已取消")); });
-    await waitFor(() => expect(onError).toHaveBeenCalledWith("质量预览已取消。"));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith("质量预览已取消。", "info"));
   });
 
   it("deletes a record from the read-only view through a confirm dialog", async () => {
@@ -150,7 +150,10 @@ describe("PublicationView", () => {
     expect(screen.getByRole("alertdialog", { name: "删除发布记录" })).toBeTruthy();
     expect(screen.getByText(/认证 JPG 副本/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "确认删除记录" }));
+    const slider = screen.getByRole("slider", { name: "拖动到底删除记录" });
+    fireEvent.click(slider);
+    expect(api.deleteRecord).not.toHaveBeenCalled();
+    dragSlideToEnd("拖动到底删除记录");
     await waitFor(() => expect(api.deleteRecord).toHaveBeenCalledWith("artwork-1", "record-1"));
     await waitFor(() => expect(screen.queryByText("发布记录 · 只读")).toBeNull());
   });

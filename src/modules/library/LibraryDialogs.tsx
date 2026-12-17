@@ -128,11 +128,13 @@ export function TrashDialog({ entries, externalArtworks, busy, cleanupFailures, 
   };
 
   /**
-   * 第一层确认：列出项目与可勾选的外置作品。勾了任何一项才进第二层滑动确认——
-   * 只有这种情况会真的删掉作品库与历史载荷；没勾时文件夹原样保留，一次点击即可。
+   * 有勾选列表时第一层是点击确认：勾了任何一项进清理数据的滑动确认，没勾则进只删除
+   * 条目的滑动确认；没有勾选列表时确认框本身就是滑动确认，拖到底直接执行。
    */
   const advance = () => {
-    if (cleanSelection.size === 0) void runPending();
+    const target = pending;
+    if (!target) return;
+    if (externalArtworksFor(target, externalArtworks).length === 0) void runPending();
     else setSlideReady(true);
   };
 
@@ -141,7 +143,9 @@ export function TrashDialog({ entries, externalArtworks, busy, cleanupFailures, 
     .reduce((sum, artwork) => sum + (artwork.managedBytes ?? 0), 0);
   const confirmView = pending
     ? slideReady
-      ? trashCleanupConfirmView(pending, cleanSelection.size, checkedBytes)
+      ? cleanSelection.size > 0
+        ? trashCleanupConfirmView(pending, cleanSelection.size, checkedBytes)
+        : trashSlideDeleteConfirmView(pending)
       : trashConfirmView(pending, externalArtworksFor(pending, externalArtworks), cleanSelection, toggleClean, busy)
     : null;
   return (<>
@@ -203,23 +207,44 @@ function trashConfirmView(
   onToggle: (artworkId: string) => void,
   busy: boolean,
 ): ConfirmView {
+  const singleStep = artworks.length === 0;
+  const empty = target.kind === "empty";
   return {
     icon: <Trash2 size={20} />,
     eyebrow: "不可撤销",
-    title: target.kind === "empty" ? "清空回收站" : "永久删除",
+    title: empty ? "清空回收站" : "永久删除",
     subject: subjectFor(target),
     description: artworks.length
-      ? "库内作品会连同文件夹、历史与 Chunk 文件一起删除；外置作品默认只从作品库移除，"
-        + "文件夹与作品库原样保留，之后可以重新导入。"
-      : "库内作品会连同文件夹、历史与 Chunk 文件一起删除，无法恢复。",
+      ? "库内作品会连同它在仓库里的全部数据一起删除；外置作品默认只从作品库移除，"
+        + "文件夹和里面的文件原样保留，之后可以重新导入。"
+      : "库内作品会连同它在仓库里的全部数据一起删除，无法恢复。",
     detail: artworks.length
-      ? "勾选下面列出的作品才会清理它的受管数据（作品库、快照、成品、画板等）。"
-        + "你自己放在文件夹里的其它文件不会被删除；文件夹因此变空才会被移除。"
-      : "此操作不进入其他回收站，也无法通过恢复历史节点找回。",
-    action: target.kind === "empty" ? "确认清空回收站" : "确认永久删除",
+      ? "勾选的作品会一并清理它文件夹里的作品数据（作品库、历史版本、成品、画板）。"
+        + "其它文件不会被删除；文件夹变空时才会被移除。"
+      : "删除后无法通过回收站或历史版本找回。",
+    action: singleStep
+      ? (empty ? "拖动到底清空回收站" : "拖动到底永久删除")
+      : (empty ? "确认清空回收站" : "确认永久删除"),
     danger: true,
     emphasis: true,
+    slideToConfirm: singleStep,
     content: artifactsChecklist(artworks, selection, onToggle, busy),
+  };
+}
+
+function trashSlideDeleteConfirmView(target: TrashConfirmTarget): ConfirmView {
+  const empty = target.kind === "empty";
+  return {
+    icon: <Trash2 size={20} />,
+    eyebrow: "不可撤销",
+    title: empty ? "清空回收站" : "永久删除",
+    subject: subjectFor(target),
+    description: "库内作品会连同它在仓库里的全部数据一起删除，无法恢复。",
+    detail: "删除后无法通过回收站或历史版本找回。",
+    action: empty ? "拖动到底清空回收站" : "拖动到底永久删除",
+    danger: true,
+    emphasis: true,
+    slideToConfirm: true,
   };
 }
 
@@ -233,11 +258,11 @@ function trashCleanupConfirmView(
     icon: <Trash2 size={20} />,
     eyebrow: "不可撤销",
     title: target.kind === "empty" ? "清空并清理数据" : "永久删除并清理数据",
-    subject: `${checkedCount} 个外置作品的受管数据（约 ${size}）`,
+    subject: `${checkedCount} 个外置作品（作品数据约 ${size}）`,
     description: target.kind === "empty"
-      ? `清空回收站，并清理这 ${checkedCount} 个作品的受管数据（约 ${size}）。`
-      : `永久删除${subjectFor(target)}，并清理这 ${checkedCount} 个作品的受管数据（约 ${size}）。`,
-    detail: "你自己的文件不会被删除；文件夹因此变空才会被移除。删除失败的条目会留在待清理队列里可重试。",
+      ? `清空回收站，并清理 ${checkedCount} 个外置作品文件夹里的作品数据（约 ${size}）。`
+      : `永久删除${subjectFor(target)}，并清理 ${checkedCount} 个外置作品文件夹里的作品数据（约 ${size}）。`,
+    detail: "你自己的文件不会被删除；文件夹变空时才会被移除。没删掉的文件会留在待清理队列里，可以稍后重试。",
     action: `拖动到底确认清理 ${checkedCount} 个作品`,
     danger: true,
     emphasis: true,
@@ -254,7 +279,7 @@ function artifactsChecklist(
   if (artworks.length === 0) return null;
   return (
     <div className="trash-cleanup-list">
-      <p>外置作品（勾选后清理受管数据）</p>
+      <p>外置作品（勾选后一并清理作品数据）</p>
       {artworks.map((artwork) => (
         <label
           key={artwork.artworkId}
@@ -271,7 +296,7 @@ function artifactsChecklist(
             <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
           </span>
           <span className="trash-cleanup-size">
-            {artwork.hasManagedData ? formatBytes(artwork.managedBytes ?? 0) : "无受管数据"}
+            {artwork.hasManagedData ? formatBytes(artwork.managedBytes ?? 0) : "没有可清理的数据"}
           </span>
         </label>
       ))}

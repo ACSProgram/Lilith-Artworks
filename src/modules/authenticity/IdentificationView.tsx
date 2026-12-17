@@ -2,6 +2,7 @@ import { Fingerprint, LoaderCircle, ScanSearch, Search, ShieldCheck, X } from "l
 import { useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 import { fileName } from "../../shared/format";
+import type { Notify } from "../../shared/notice";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
 import type { CertificationRecordSummary } from "./types";
 import { RecordList } from "./RecordList";
@@ -9,7 +10,7 @@ import { RegionEditor } from "./RegionEditor";
 import { useIdentificationController } from "./useIdentificationController";
 
 interface IdentificationViewProps {
-  onError: (message: string | null) => void;
+  onError: Notify;
   onNavigateRecord: (record: CertificationRecordSummary) => void;
 }
 

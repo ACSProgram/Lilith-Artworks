@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { errorMessage } from "../../shared/errors";
+import type { NoticeTone } from "../../shared/notice";
 
 export type AuthenticityOperationKind = "preview" | "publish";
 
@@ -20,7 +21,7 @@ interface OperationState {
 const IDLE: OperationState = { active: null, cancelRequested: false, notice: null, completed: null };
 
 interface AuthenticityOperationOptions {
-  onError: (message: string) => void;
+  onError: (message: string, tone?: NoticeTone) => void;
   cancelOperation: () => Promise<boolean>;
   /** 取消请求未被接受（任务已经结束）时复位控制器的忙碌状态。 */
   onCancelRejected: () => void;
@@ -68,7 +69,7 @@ export function useAuthenticityOperation({
       completed: cancelled && !reportNow ? kind : null,
     };
     setCancelling(false);
-    if (reportNow) onError(CANCELLED_MESSAGE[kind]);
+    if (reportNow) onError(CANCELLED_MESSAGE[kind], "info");
   }, [onError]);
 
   const cancel = useCallback(async () => {
@@ -80,7 +81,7 @@ export function useAuthenticityOperation({
       if (accepted && kind) {
         if (state.current.completed === kind) {
           state.current.completed = null;
-          onError(CANCELLED_MESSAGE[kind]);
+          onError(CANCELLED_MESSAGE[kind], "info");
         } else if (state.current.active === kind) {
           state.current.notice = kind;
         }

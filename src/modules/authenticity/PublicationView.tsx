@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import type { CleanupReport } from "../../shared/fileCleanup";
+import type { Notify } from "../../shared/notice";
 import { fileName, formatBytes } from "../../shared/format";
 import type { AuthenticityBranch, CertificationRecordSummary } from "./types";
 import { PublicationPreviewDialog } from "./PublicationPreviewDialog";
@@ -26,7 +27,7 @@ export interface PublicationViewProps {
   selectedRecordId?: string | null;
   recordNavigationKey?: number;
   onSelectBranch: (branchId: string) => void;
-  onError: (message: string | null) => void;
+  onError: Notify;
   onNavigateRecord: (record: CertificationRecordSummary) => void;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onPublicationChanged?: () => Promise<void>;

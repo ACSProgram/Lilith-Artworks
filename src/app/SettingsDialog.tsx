@@ -199,8 +199,8 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
             eyebrow: "不可撤销",
             title: "清理垃圾文件",
             subject: `${scanCandidates.length} 个可清理的文件`,
-            description: "这些文件删除后无法恢复；检查点冗余增量会在取消该检查点时重建。",
-            detail: "清理前会再次复查引用与文件摘要；内容已变化或重新被引用的文件会被保留。",
+            description: "这些文件删除后无法恢复；检查点相关的冗余数据会在取消检查点时重建。",
+            detail: "清理前会再次检查这些文件是否仍被引用、内容是否变化；已变化的会被保留。",
             action: `清理 ${scanCandidates.length} 个文件`,
             danger: true,
           }}
@@ -216,18 +216,18 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
             ? {
               icon: <Trash2 size={20} />,
               eyebrow: "外置作品 · 不可撤销",
-              title: "清理这个作品的受管数据",
+              title: "清理这个作品文件夹里的数据",
               subject: externalCleanupTarget.path,
-              description: "将删除作品文件夹里的作品库、快照、增量、成品、画板与暂存数据。"
-                + "文件夹里的其它文件不会被删除；只有文件夹因此变空时才会被移除。",
+              description: "将删除作品文件夹里的作品库、历史版本、成品、画板等应用文件。"
+                + "其它文件不会被删除；文件夹变空时才会被移除。",
               detail: [
                 // 作品行已随永久删除消失，标题查不到时用文件夹名标识这份数据。
                 `所属作品：${externalCleanupTarget.artworkTitle
                   ?? externalCleanupTarget.path.split(/[\\/]/).filter(Boolean).pop()
                   ?? "未知"}`,
-                "删不掉的条目会留在队列里，可以再次确认重试。",
+                "删不掉的文件会留在待清理队列里，可以稍后重试。",
               ].join("\n"),
-              action: "清理受管数据",
+              action: "清理作品数据",
               danger: true,
               emphasis: true,
               slideToConfirm: true,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import { errorMessage } from "../../shared/errors";
+import type { Notify } from "../../shared/notice";
 import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
@@ -73,7 +74,7 @@ interface HistoryControllerOptions {
   artworkId: string;
   refreshVersion: number;
   onHistoryChanged: (history: ArtworkHistory) => void;
-  onError: (message: string | null) => void;
+  onError: Notify;
   /** 作品切换时的展示缓存；命中即先用上一帧内容渲染，再静默刷新。 */
   cache?: HistoryCache;
 }
@@ -352,7 +353,7 @@ export function useHistoryController({
       // 用户请求了取消但操作仍走完成功：请求落在最后一个取消检查点之后（或两条
       // 批量命令之间的空档里）。不说明的话，用户会以为取消无效。
       if (completed && cancelRequested.current) {
-        onErrorRef.current("取消请求未被接受，操作已在取消到达前完成。");
+        onErrorRef.current("取消请求未被接受，操作已在取消到达前完成。", "warning");
       }
     }
   }, [invalidateReads, refreshRuntime, reportError, runBusy]);
@@ -388,7 +389,7 @@ export function useHistoryController({
         await reload();
       } catch (error) {
         // 提交本身已成功，只是列表刷新失败：仍走全局提示，不并入提交失败。
-        onErrorRef.current(`提交已完成，但历史列表刷新失败：${errorMessage(error)}`);
+        onErrorRef.current(`提交已完成，但历史列表刷新失败：${errorMessage(error)}`, "warning");
       }
     }, (error) => setCommitError(errorMessage(error)));
     return succeeded ? result : null;

@@ -26,7 +26,7 @@ describe("useAuthenticityOperation", () => {
     expect(opts.onError).not.toHaveBeenCalled();
 
     act(() => result.current.finish("preview", true));
-    expect(opts.onError).toHaveBeenCalledWith("质量预览已取消。");
+    expect(opts.onError).toHaveBeenCalledWith("质量预览已取消。", "info");
     expect(result.current.cancelling).toBe(false);
     expect(result.current.isActive()).toBe(false);
   });
@@ -38,7 +38,7 @@ describe("useAuthenticityOperation", () => {
 
     await act(async () => { await result.current.cancel(); });
     act(() => result.current.finish("publish", true));
-    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。");
+    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。", "info");
   });
 
   it("reports the cancellation when the task ends before the cancel request is accepted", async () => {
@@ -57,7 +57,7 @@ describe("useAuthenticityOperation", () => {
       pending.resolve(true);
       await cancelTask;
     });
-    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。");
+    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。", "info");
   });
 
   it("does not report a cancellation for a task that completed successfully", async () => {

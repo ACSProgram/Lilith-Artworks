@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../shared/errors";
 import type { CleanupFailure, CleanupReport } from "../../shared/fileCleanup";
+import type { Notify } from "../../shared/notice";
 import { useAsyncOperation } from "../../shared/useAsyncOperation";
 import { useRequestEpoch } from "../../shared/useRequestEpoch";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
@@ -43,7 +44,7 @@ function loadExpandedIds(): Set<string> {
 
 interface LibraryControllerOptions {
   repositoryReady: boolean;
-  onError: (message: string | null) => void;
+  onError: Notify;
   onRetryFileCleanup: (ids: string[]) => Promise<CleanupReport>;
   onAcknowledgeBackupDisableNotices: (artworkIds: string[]) => Promise<void>;
 }
@@ -268,7 +269,7 @@ export function useLibraryController({
   const applyCleanupReport = useCallback((report: CleanupReport) => {
     setCleanupFailures(report.failures);
     if (report.failures.length > 0) {
-      onError(`元数据已删除，但有 ${report.failures.length} 个文件清理失败；可在回收站中重试。`);
+      onError(`元数据已删除，但有 ${report.failures.length} 个文件清理失败；可在回收站中重试。`, "warning");
     }
   }, [onError]);
 

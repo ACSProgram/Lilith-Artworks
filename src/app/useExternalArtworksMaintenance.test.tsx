@@ -155,9 +155,9 @@ describe("useExternalArtworksMaintenance relocation actions", () => {
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "D:\\Art" }));
     expect(appApi.relocateExternalArtworksInDirectory).toHaveBeenCalledWith("E:\\Art");
     expect(result.current.lastExternalRelocation).toEqual(report);
-    // 坏库与「没配上」分开计数：只报一个总数会让用户分不清是文件夹配错还是库坏了。
-    expect(notify.mock.calls[0][0]).toContain("1 个没配上");
-    expect(notify.mock.calls[0][0]).toContain("1 个文件夹读不出来");
+    // 坏库与「未能匹配新位置」分开计数：只报一个总数会让用户分不清是文件夹配错还是库坏了。
+    expect(notify.mock.calls[0][0]).toContain("1 个作品未能匹配新位置");
+    expect(notify.mock.calls[0][0]).toContain("1 个文件夹无法读取");
   });
 
   it("relocates a single artwork with the folder the user picked", async () => {

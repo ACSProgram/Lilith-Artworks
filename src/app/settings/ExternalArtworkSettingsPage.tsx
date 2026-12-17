@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  AlertTriangle, FolderSearch, HardDrive, MapPin, MoveRight, RefreshCw, ShieldAlert,
+  AlertTriangle, FolderSearch, HardDrive, LoaderCircle, MapPin, MoveRight, RefreshCw,
 } from "lucide-react";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import { formatBytes } from "../../shared/format";
@@ -53,61 +53,23 @@ export function ExternalArtworkSettingsPage({
   } = maintenance;
   const disabled = settingsBusy || !repository.ready || writeGuard.disabled;
   const relocationGroups = groupRelocationTargets(externalArtworks ?? []);
+  const attentionCount = (externalArtworks ?? []).filter((artwork) => artwork.state !== "ready").length;
 
   return <>
     <div className="settings-section">
       <div className="settings-section-title"><HardDrive aria-hidden="true" size={17} /><h3>外置作品</h3></div>
-      <div className="settings-preference-list settings-repository-actions">
-        <div className="settings-preference-row">
-          <span className="settings-row-icon"><FolderSearch aria-hidden="true" size={17} /></span>
-          <span className="settings-row-copy is-descriptive">
-            <strong>批量重新定位</strong>
-            <small>
-              盘符变了或整盘换了位置时，选一个新位置（可以选备份包里的 external-artworks 文件夹，
-              它会一次配对多个原位置的作品）；只按作品库里的身份配对，不按文件夹名猜。
-              不会移动或删除任何文件。
-            </small>
-          </span>
-          <button
-            className="secondary-button"
-            type="button"
-            onClick={() => void relocateExternalArtworksInDirectory()}
-            disabled={disabled}
-            title={writeGuard.title}
-          >
-            <MapPin aria-hidden="true" size={15} />选择包含作品的目录
-          </button>
-        </div>
-        <div className="settings-preference-row">
-          <span className="settings-row-icon"><RefreshCw aria-hidden="true" size={17} /></span>
-          <span className="settings-row-copy">
-            <strong>刷新列表</strong>
-            <small>{externalArtworksBusy ? "正在逐个打开作品库…" : "列表会真开每个作品库，核对身份与版本"}</small>
-          </span>
-          <button
-            className="secondary-button"
-            type="button"
-            onClick={() => void refreshExternalArtworks()}
-            disabled={externalArtworksBusy || settingsBusy || !repository.ready}
-          >
-            <RefreshCw aria-hidden="true" size={15} />刷新
-          </button>
-        </div>
-      </div>
-    </div>
+      <p className="settings-external-intro">
+        作品文件夹存放在仓库之外时在这里管理。盘符变化或整块盘换了位置，可以批量重新定位；
+        也可以把作品复制进仓库。重新定位只更新记录，不会移动或删除文件。
+      </p>
 
-    {relocationGroups.length > 0 && (
-      <div className="settings-section">
-        <div className="settings-section-title"><MapPin aria-hidden="true" size={17} /><h3>按原位置分组</h3></div>
-        <div className="settings-preference-list settings-repository-actions">
+      {relocationGroups.length > 0 && (
+        <div className="settings-external-groups">
           {relocationGroups.map((group) => (
-            <div className="settings-preference-row" key={group.directory}>
-              <span className="settings-row-icon"><MapPin aria-hidden="true" size={17} /></span>
-              <span className="settings-row-copy is-descriptive">
-                <strong>{group.works.length} 个作品需要重新定位</strong>
-                <small title={group.directory}>
-                  原位置 {group.directory}；只改记录里的路径，不会移动或删除任何文件。
-                </small>
+            <div className="settings-external-group" key={group.directory}>
+              <span className="settings-external-group-copy">
+                <strong><MapPin aria-hidden="true" size={14} />{group.works.length} 个作品找不到原位置</strong>
+                <small title={group.directory}>原位置：{group.directory}</small>
               </span>
               <button
                 className="secondary-button"
@@ -121,78 +83,100 @@ export function ExternalArtworkSettingsPage({
             </div>
           ))}
         </div>
-      </div>
-    )}
+      )}
 
-    {externalArtworksError && (
-      <div className="settings-section">
+      {externalArtworksError && (
         <div className="settings-backup-result is-warning" role="alert">
           <strong><AlertTriangle aria-hidden="true" size={15} /> 无法读取外置作品</strong>
           <small>{externalArtworksError}</small>
         </div>
-      </div>
-    )}
-
-    <div className="settings-section">
-      <div className="settings-section-title"><HardDrive aria-hidden="true" size={17} /><h3>作品列表</h3></div>
-      {externalArtworks == null || externalArtworks.length === 0 ? (
-        <p className="settings-backup-empty">
-          {externalArtworksBusy ? "正在读取…" : "当前仓库没有外置作品"}
-        </p>
-      ) : (
-        <div className="settings-external-list">
-          {externalArtworks.map((artwork) => {
-            const state = STATE_LABELS[artwork.state] ?? STATE_LABELS.unavailable;
-            return (
-              <div key={artwork.artworkId} className="settings-external-row">
-                <span className={`settings-external-state is-${state.tone}`}>{state.label}</span>
-                <div className="settings-external-copy">
-                  <strong>
-                    {artwork.title}
-                    {artwork.trashed && <small className="settings-external-tag">回收站</small>}
-                  </strong>
-                  <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
-                  <small>
-                    {artwork.schemaVersion != null ? `作品库 v${artwork.schemaVersion} · ` : ""}
-                    {artwork.state === "ready"
-                      ? `${formatBytes(artwork.managedBytes ?? 0)} · ${artwork.managedFiles ?? 0} 个受管文件`
-                      : artwork.detail ?? "作品库不可用"}
-                    {artwork.otherEntries != null && artwork.otherEntries > 0
-                      ? ` · 另有 ${artwork.otherEntries} 个非作品条目（不会被备份或转到库内）`
-                      : ""}
-                  </small>
-                </div>
-                <div className="settings-external-actions">
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    onClick={() => void relocateExternalArtwork(artwork.artworkId)}
-                    disabled={disabled}
-                    title={writeGuard.title}
-                  >
-                    重新定位
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    onClick={() => setMoveTarget({ artworkId: artwork.artworkId, title: artwork.title })}
-                    disabled={disabled || artwork.state !== "ready"}
-                    title={artwork.state === "ready" ? writeGuard.title : "作品库不可用时不能转到库内"}
-                  >
-                    <MoveRight aria-hidden="true" size={15} />转到库内
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
       )}
+
+      <div className="settings-external-list">
+        <div className="settings-external-head">
+          <span className="settings-external-summary">
+            {externalArtworks == null
+              ? (externalArtworksBusy ? "正在读取…" : "尚未读取")
+              : `共 ${externalArtworks.length} 个作品${attentionCount > 0 ? ` · ${attentionCount} 个需要处理` : ""}`}
+          </span>
+          <div className="settings-external-head-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void relocateExternalArtworksInDirectory()}
+              disabled={disabled}
+              title="选择作品所在的新目录，一次找回多个作品；也可以选备份包里的 external-artworks 文件夹"
+            >
+              <FolderSearch aria-hidden="true" size={15} />批量重新定位…
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void refreshExternalArtworks()}
+              disabled={externalArtworksBusy || settingsBusy || !repository.ready}
+              title="重新核对每个作品的状态和版本"
+            >
+              {externalArtworksBusy
+                ? <LoaderCircle className="spin" aria-hidden="true" size={15} />
+                : <RefreshCw aria-hidden="true" size={15} />}刷新
+            </button>
+          </div>
+        </div>
+        {externalArtworks != null && externalArtworks.length === 0 && (
+          <p className="settings-external-empty">当前仓库没有外置作品。</p>
+        )}
+        {externalArtworks?.map((artwork) => {
+          const state = STATE_LABELS[artwork.state] ?? STATE_LABELS.unavailable;
+          return (
+            <div key={artwork.artworkId} className="settings-external-row">
+              <span className={`settings-external-state is-${state.tone}`}>{state.label}</span>
+              <div className="settings-external-copy">
+                <strong>
+                  {artwork.title}
+                  {artwork.trashed && <small className="settings-external-tag">回收站</small>}
+                </strong>
+                <small className="settings-external-path" title={artwork.storageRoot}>{artwork.storageRoot}</small>
+                <small>
+                  {artwork.schemaVersion != null ? `作品库 v${artwork.schemaVersion} · ` : ""}
+                  {artwork.state === "ready"
+                    ? `${formatBytes(artwork.managedBytes ?? 0)} · ${artwork.managedFiles ?? 0} 个作品文件`
+                    : artwork.detail ?? "作品库不可用"}
+                  {artwork.otherEntries != null && artwork.otherEntries > 0
+                    ? ` · 另有 ${artwork.otherEntries} 个其它文件，不参与备份与转到库内`
+                    : ""}
+                </small>
+              </div>
+              <div className="settings-external-actions">
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => void relocateExternalArtwork(artwork.artworkId)}
+                  disabled={disabled}
+                  title={writeGuard.title}
+                >
+                  重新定位
+                </button>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => setMoveTarget({ artworkId: artwork.artworkId, title: artwork.title })}
+                  disabled={disabled || artwork.state !== "ready"}
+                  title={artwork.state === "ready" ? writeGuard.title : "作品库不可用时不能转到库内"}
+                >
+                  转到库内
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       {lastExternalRelocation && (
         <div className="settings-backup-result" role="status">
           <strong>上次批量重新定位</strong>
           <small>
-            {lastExternalRelocation.candidateCount} 个作品文件夹中配对成功{" "}
-            {lastExternalRelocation.relocated.length} 个，已改到 {lastExternalRelocation.directory}
+            在 {lastExternalRelocation.candidateCount} 个文件夹中匹配到{" "}
+            {lastExternalRelocation.relocated.length} 个作品，已更新到 {lastExternalRelocation.directory}
           </small>
           {lastExternalRelocation.failed.map((failure) => (
             <small key={failure.artworkId} className="is-danger-text">
@@ -204,7 +188,7 @@ export function ExternalArtworkSettingsPage({
           ))}
           {lastExternalRelocation.unreadableCandidates.map((candidate) => (
             <small key={candidate.path} className="is-danger-text">
-              读不出来的文件夹：{candidate.path}（{candidate.reason}）
+              无法读取的文件夹：{candidate.path}（{candidate.reason}）
             </small>
           ))}
         </div>
@@ -218,14 +202,11 @@ export function ExternalArtworkSettingsPage({
             {lastExternalMove.cleanupError
               ? ` · 源文件夹清理未完成：${lastExternalMove.cleanupError}`
               : lastExternalMove.cleanupPending
-                ? " · 源文件夹清理仍在队列"
+                ? " · 源文件夹剩余数据待清理"
                 : ""}
           </small>
         </div>
       )}
-      <p className="settings-backup-empty">
-        <ShieldAlert aria-hidden="true" size={14} /> 离线、插错盘或损坏的作品可以先重新定位；转到库内会复制并校验。
-      </p>
       {visibleSettingsRuntime && (
         <SettingsOperationProgress
           runtime={visibleSettingsRuntime}
@@ -242,10 +223,10 @@ export function ExternalArtworkSettingsPage({
           eyebrow: "跨卷复制",
           title: "把这个作品转到库内",
           subject: moveTarget.title,
-          description: "将把作品的受管数据复制到作品仓库所在磁盘，校验通过后改记录。"
-            + "源文件夹里只清理作品数据；其它文件不会被删除，文件夹只在空了时才移除。",
-          detail: "需要作品仓库所在磁盘有足够空间；失败时作品记录不变。"
-            + "源文件夹里已登记待清理的文件会在复制前先被清理。",
+          description: "会把作品的全部数据复制到仓库所在的磁盘，校验通过后再更新记录。"
+            + "源文件夹里只清理作品自己的数据，其它文件不会动；文件夹变空时才会移除。",
+          detail: "仓库所在磁盘需要有足够空间；失败时作品记录不变。"
+            + "源文件夹里已登记待清理的文件会先清理掉。",
           action: "转到库内",
           danger: false,
         }}

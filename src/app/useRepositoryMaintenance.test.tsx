@@ -69,6 +69,7 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
       "已有备份操作正在运行，请等待完成或先取消当前操作。",
+      "warning",
     );
     expect(result.current.settingsOperation).toBeNull();
   });
@@ -82,7 +83,7 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
     });
 
     expect(appApi.scanRepositoryUnreferenced).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenLastCalledWith("垃圾文件扫描完成：没有发现可清理的文件。");
+    expect(notify).toHaveBeenLastCalledWith("垃圾文件扫描完成：没有发现可清理的文件。", "success");
     expect(result.current.settingsOperation).toBeNull();
   });
 

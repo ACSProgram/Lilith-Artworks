@@ -66,9 +66,17 @@ entries for the reader; they are not a template every entry has to fill.
   database at all; any commit, deletion, import or publication changes at least one of those files and
   invalidates it. The file timestamps are taken before any database is read, so a write during a
   recomputation cannot be captured as a fresh cache. The refresh button forces a recomputation.
+- Settings copy across the external-artwork, backup, repository, space and pin-board pages is
+  rewritten in plainer language; the idle integrity hint appears only when enabled, the backup size
+  column no longer wraps, and the external-artwork page is restructured around a status summary bar
+  with relocate/refresh actions and relocation suggestion cards. Trash, history and cleanup confirm
+  dialogs follow the same wording pass.
 
 ### Fixed
 
+- The shared notice bar uses success, warning, info and error tones instead of red for every
+  message, and permanently deleting library trash entries, pin-board trash boards or publication
+  records now ends in the shared slide-to-confirm control.
 - Rust dependency updates clear the advisory gate: `serde_json` 1.0.157, `p521`
   0.14.1 and `ecdsa` 0.17.1. The lockfile previously resolved `serde_json`
   1.0.151 and the C2PA cryptography crates `p521` 0.14.0 / `ecdsa` 0.17.0, whose

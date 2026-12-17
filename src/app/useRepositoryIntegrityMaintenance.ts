@@ -21,6 +21,7 @@ export function useRepositoryIntegrityMaintenance(
         pinBoardIssues > 0
           ? `完整性检查完成，但发现画板 DDS 问题：缺失 ${report.pinBoardMissingDds}、损坏 ${report.pinBoardCorruptDds}、孤儿 ${report.pinBoardOrphanDds}（共 ${report.pinBoardBitmaps} 个画板位图）。`
           : `完整性检查通过：${report.historyNodes} 个历史节点、${report.finalArtifacts} 个最终成品、${report.certificationRecords} 条认证记录、${report.pinBoardBitmaps} 个画板位图。`,
+        pinBoardIssues > 0 ? "warning" : "success",
       );
     },
   ), [notify, runSettingsOperation]);

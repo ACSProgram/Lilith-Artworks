@@ -38,12 +38,12 @@ export function RepositorySettingsPage({
           <input id="repository-path" aria-label="作品仓库路径" value={draft.repositoryPath} readOnly placeholder="尚未配置" />
           <button className="secondary-button" type="button" onClick={onChangeRepository}><FolderOpen aria-hidden="true" size={15} />更换仓库…</button>
         </div>
-        <small className="settings-field-hint">新建仓库与旧版本升级都在开始界面完成，设置页只负责展示当前位置。</small>
+        <small className="settings-field-hint">新建仓库和旧版本升级都在开始界面完成，这里只显示当前位置。</small>
       </div>
       <div className="settings-preference-list settings-repository-actions">
         <div className="settings-preference-row">
           <span className="settings-row-icon"><ShieldCheck aria-hidden="true" size={17} /></span>
-          <span className="settings-row-copy"><strong>仓库完整性</strong><small>检查历史链、受控文件摘要、画板 DDS 与 C2PA 声明</small></span>
+          <span className="settings-row-copy"><strong>仓库完整性</strong><small>检查历史版本、作品文件、画板与成品声明是否完好</small></span>
           <button className="secondary-button" type="button" onClick={() => void scrubRepository()} disabled={settingsBusy || !repository.ready || writeGuard.disabled} title={writeGuard.title}>
             <ShieldCheck aria-hidden="true" size={15} />开始检查
           </button>
@@ -66,8 +66,8 @@ export function RepositorySettingsPage({
           <span className="settings-row-copy is-descriptive">
             <strong>长任务并发</strong>
             <small>
-              决定恢复、精简、整仓备份、全库扫描与发布签名这些仓库级长任务可同时推进的数量；
-              低档最省内存，但长任务会串行排队。它与素材板的纹理缓存等级互不影响。
+              控制恢复、精简、整仓备份、全库扫描和发布签名等长任务同时运行的数量。
+              低档更省内存，但长任务会排队执行；与素材板的纹理缓存等级无关。
             </small>
           </span>
           <div className="segmented-control settings-level-control" role="radiogroup" aria-label="并发档位">
@@ -100,7 +100,7 @@ export function RepositorySettingsPage({
           <span className="settings-row-icon"><Layers aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
             <strong>ChunkFile v2</strong>
-            <small>新节点使用容器对齐分块与快照去重，旧 v1 节点仍可正常读取；关闭后只影响此后新写入的节点。</small>
+            <small>新节点使用 ChunkFile v2 格式，存储更省空间；旧节点仍可正常读取。关闭后只影响之后新写入的节点。</small>
           </span>
           <input
             className="switch-input"

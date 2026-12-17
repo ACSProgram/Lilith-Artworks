@@ -73,6 +73,7 @@ describe("useRepositorySpaceMaintenance cleanup commands", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
       "已有备份操作正在运行，请等待完成或先取消当前操作。",
+      "warning",
     );
     expect(result.current.runner.settingsOperation).toBeNull();
     expect(result.current.space.cleanupBusy).toBe(false);

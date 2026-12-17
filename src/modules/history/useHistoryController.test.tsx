@@ -443,7 +443,7 @@ describe("useHistoryController compact cancellation", () => {
     });
 
     expect(await batch).toBe(true);
-    expect(onError).toHaveBeenCalledWith("取消请求未被接受，操作已在取消到达前完成。");
+    expect(onError).toHaveBeenCalledWith("取消请求未被接受，操作已在取消到达前完成。", "warning");
   });
 
   it("does not cancel every task when the snapshot has no task for this artwork", async () => {

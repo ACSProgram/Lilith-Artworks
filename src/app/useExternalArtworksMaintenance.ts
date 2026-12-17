@@ -90,7 +90,7 @@ export function useExternalArtworksMaintenance(
     if (typeof selected !== "string") return;
     await runSettingsOperation("external-relocate", async () => {
       const result = await appApi.relocateExternalArtwork(artworkId, selected);
-      notify(`「${result.title}」已重新定位到 ${result.to}`);
+      notify(`「${result.title}」已重新定位到 ${result.to}`, "success");
       await refreshExternalArtworks();
     });
   }, [notify, refreshExternalArtworks, runSettingsOperation]);
@@ -109,17 +109,18 @@ export function useExternalArtworksMaintenance(
       const report = await appApi.relocateExternalArtworksInDirectory(selected);
       setLastExternalRelocation(report);
       const skipped: string[] = [];
-      if (report.failed.length > 0) skipped.push(`${report.failed.length} 个没配上`);
+      if (report.failed.length > 0) skipped.push(`${report.failed.length} 个作品未能匹配新位置`);
       if (report.unmatchedCandidates.length > 0) {
-        skipped.push(`${report.unmatchedCandidates.length} 个文件夹未匹配`);
+        skipped.push(`${report.unmatchedCandidates.length} 个文件夹与作品不符`);
       }
       if (report.unreadableCandidates.length > 0) {
-        skipped.push(`${report.unreadableCandidates.length} 个文件夹读不出来`);
+        skipped.push(`${report.unreadableCandidates.length} 个文件夹无法读取`);
       }
       notify(
         skipped.length > 0
           ? `已重新定位 ${report.relocated.length} 个作品；${skipped.join("，")}`
           : `已重新定位 ${report.relocated.length} 个作品`,
+        skipped.length > 0 ? "warning" : "success",
       );
       await refreshExternalArtworks();
     });
@@ -130,12 +131,13 @@ export function useExternalArtworksMaintenance(
       const report = await appApi.moveExternalArtworkToInternal(artworkId);
       setLastExternalMove(report);
       const cleanup = report.cleanupError
-        ? `；源文件夹的受管数据未能全部清理：${report.cleanupError}`
+        ? `；源文件夹里的作品数据未能全部清理：${report.cleanupError}`
         : report.cleanupPending
-          ? "；源文件夹的受管数据仍在待清理队列"
+          ? "；源文件夹里剩余的作品数据仍在待清理队列"
           : "";
       notify(
         `「${report.title}」已转到库内：${report.files} 个文件、${formatBytes(report.bytes)}${cleanup}`,
+        cleanup ? "warning" : "success",
       );
       await refreshExternalArtworks();
     });

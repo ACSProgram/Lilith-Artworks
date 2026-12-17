@@ -411,7 +411,7 @@ function confirmCopy(request: ConfirmRequest): ConfirmView {
     eyebrow: "不可撤销",
     title: "删除分支",
     subject: request.branch.title,
-    description: "这个分支独有的历史链与 Chunk 文件将被永久删除；被其他分支共享的祖先节点会保留。",
+    description: "这个分支独有的历史版本将被永久删除；其他分支共享的版本会保留。",
     detail: "如分支已经发布成品，必须先移除成品。",
     action: "拖动到底删除分支",
   };
@@ -455,8 +455,8 @@ function confirmCopy(request: ConfirmRequest): ConfirmView {
     eyebrow: "不可撤销",
     title: "删除节点",
     subject: `已选择 ${request.selectedCount} 个中间节点`,
-    description: "程序会逐个重建相邻节点的反向增量并重新连接历史链，所选节点随后被永久移除。",
-    detail: "分支 head、分支起点、分叉点和检查点不会被选中。",
+    description: "删除后相邻节点会重新接上，历史保持完整；所选节点无法找回。",
+    detail: "分支的关键节点（最新、起点、分叉点和检查点）无法选择。",
     action: "确认删除",
   };
   if (request.kind === "compact-warning") {
@@ -484,9 +484,9 @@ function confirmCopy(request: ConfirmRequest): ConfirmView {
     title: request.enable ? "设为检查点" : "取消检查点",
     subject: request.node.title,
     description: request.enable
-      ? "程序需要沿历史链回溯并生成完整 snapshot，期间会显示进度。"
-      : "程序会释放完整 snapshot，并恢复为用于回溯的差值 Chunk 统计。",
-    detail: request.enable ? "耗时取决于历史链长度和原文件大小。" : "关键分支节点的检查点不能取消。",
+      ? "会为这个版本生成完整快照，期间会显示进度。"
+      : "会删除这份完整快照，该版本改回差值存储。",
+    detail: request.enable ? "历史越长、文件越大，生成耗时越久。" : "关键分支节点的检查点不能取消。",
     action: request.enable ? "确认并生成" : "确认取消",
   };
 }
