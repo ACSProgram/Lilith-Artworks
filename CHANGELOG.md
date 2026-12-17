@@ -67,6 +67,15 @@ entries for the reader; they are not a template every entry has to fill.
   invalidates it. The file timestamps are taken before any database is read, so a write during a
   recomputation cannot be captured as a fresh cache. The refresh button forces a recomputation.
 
+### Fixed
+
+- Rust dependency updates clear the advisory gate: `serde_json` 1.0.157, `p521`
+  0.14.1 and `ecdsa` 0.17.1. The lockfile previously resolved `serde_json`
+  1.0.151 and the C2PA cryptography crates `p521` 0.14.0 / `ecdsa` 0.17.0, whose
+  newly published advisories made the Rust dependency audit and the Security
+  audit check in Windows CI fail. The generated third-party license list is
+  regenerated for the new versions so the license check stays current.
+
 ## 0.4.0-alpha.4 - 2026-12-04
 
 ### Added
