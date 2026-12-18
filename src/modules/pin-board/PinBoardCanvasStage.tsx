@@ -51,6 +51,7 @@ import {
   type StrokeCommitRequest,
 } from "./strokeDrawing";
 import { installStrokePerfProbe } from "./strokePerfProbe";
+import { useT } from "../../shared/i18n/index";
 
 /**
  * 标注工具条的图标。标签、快捷键与顺序来自 `PIN_BOARD_TOOL_META`，这张表只补图标；
@@ -72,10 +73,12 @@ function StrokeToolGroup({ tool, disabled, onSelect }: {
   disabled: boolean;
   onSelect: (tool: PinBoardTool) => void;
 }) {
+  const t = useT();
   return (
-    <div className="pin-board-tools" role="group" aria-label="工具">
-      {PIN_BOARD_TOOL_META.map(({ tool: value, label, shortcut }) => {
+    <div className="pin-board-tools" role="group" aria-label={t("pin-board.tools.group")}>
+      {PIN_BOARD_TOOL_META.map(({ tool: value, label: labelKey, shortcut }) => {
         const Icon = TOOL_ICONS[value];
+        const label = t(labelKey);
         return (
           <button
             key={value}
@@ -126,11 +129,12 @@ function StrokeStyleControls({
   onWidthTextChange: (raw: string) => void;
   onWidthCommit: (raw: string) => void;
 }) {
+  const t = useT();
   return (
     <div className="pin-board-stroke-style">
       <PinBoardColorPicker value={color} onChange={onColorChange} />
       <label className="pin-board-stroke-width">
-        <span>大小</span>
+        <span>{t("pin-board.editor.size")}</span>
         <input
           type="range"
           className="pin-board-stroke-width-range"
@@ -138,8 +142,8 @@ function StrokeStyleControls({
           max={STROKE_WIDTH_SLIDER_STEPS}
           step={1}
           value={strokeWidthToSlider(width)}
-          aria-label="大小滑条"
-          aria-valuetext={`大小 ${width}`}
+          aria-label={t("pin-board.stroke.size-slider")}
+          aria-valuetext={t("pin-board.stroke.size-valuetext", { width: String(width) })}
           onChange={(event) => onWidthInput(strokeWidthFromSlider(Number(event.target.value)))}
         />
         <input
@@ -148,7 +152,7 @@ function StrokeStyleControls({
           max={MAX_STROKE_WIDTH}
           step={1}
           value={widthText}
-          aria-label="大小"
+          aria-label={t("pin-board.editor.size")}
           onChange={(event) => onWidthTextChange(event.target.value)}
           onBlur={(event) => onWidthCommit(event.target.value)}
           onKeyDown={(event) => {
@@ -191,6 +195,7 @@ function GpuCanvas({
   onContextMenu: (request: PinBoardContextMenuRequest | null) => void;
   onStrokeCommit: (request: StrokeCommitRequest) => void;
 }) {
+  const t = useT();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const selectionRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
@@ -340,7 +345,7 @@ function GpuCanvas({
       <canvas ref={drawOverlayRef} className="pin-board-draw-overlay" aria-hidden="true" />
       <div ref={marqueeRef} className="pin-board-marquee" hidden />
       <div ref={selectionRef} className="pin-board-selection" hidden>
-        <span className="pin-board-arrange-frame-label">阵列编辑</span>
+        <span className="pin-board-arrange-frame-label">{t("pin-board.arrange.editing")}</span>
         <span className="pin-board-rotation-stem" />
         <span className="pin-board-rotation-handle" />
         <span className="pin-board-resize-handle top-left" />
@@ -420,6 +425,7 @@ export function PinBoardCanvasStage({
   onStrokeWidthTextChange,
   onStrokeWidthCommit,
 }: PinBoardCanvasStageProps) {
+  const t = useT();
   /** 拖入文件悬停在画布上时显示投放提示。 */
   const [dropActive, setDropActive] = useState(false);
   const editingBlocked = interaction.locked
@@ -499,7 +505,7 @@ export function PinBoardCanvasStage({
         <div className="pin-board-stage-overlay pin-board-unavailable" role="alert">
           <div className="pin-board-stage-hint">
             <AlertTriangle size={22} />
-            <strong>素材板不可用</strong>
+            <strong>{t("pin-board.stage.unavailable")}</strong>
             <span>{unavailableNotice}</span>
           </div>
         </div>
@@ -511,25 +517,25 @@ export function PinBoardCanvasStage({
               <div className="pin-board-stage-hint">
                 <Images size={22} />
                 <span>{boards.length === 0
-                  ? "尚无画板，点击右上角“新建画板”创建"
-                  : "当前未选择素材板，请从左侧列表选择画板"}</span>
+                  ? t("pin-board.stage.no-boards")
+                  : t("pin-board.stage.no-selection")}</span>
               </div>
             )}
         </div>
       )}
       {lockIndicatorVisible && (
-        <span className="pin-board-lock-indicator" title="画板已锁定" aria-label="画板已锁定">
+        <span className="pin-board-lock-indicator" title={t("pin-board.stage.locked")} aria-label={t("pin-board.stage.locked")}>
           <Lock size={16} />
         </span>
       )}
       {dropActive && (
         <div className="pin-board-drop-hint" role="status">
           <Upload size={15} />
-          <span>松开以导入图片</span>
+          <span>{t("pin-board.stage.drop-hint")}</span>
         </div>
       )}
       {drawbarVisible && view && !unavailable && !arrangeEditing && (
-        <div className="pin-board-drawbar" role="toolbar" aria-label="标注工具">
+        <div className="pin-board-drawbar" role="toolbar" aria-label={t("pin-board.stage.drawbar")}>
           <StrokeToolGroup
             tool={interaction.tool}
             disabled={!renderer || editingBlocked}
@@ -548,26 +554,26 @@ export function PinBoardCanvasStage({
         </div>
       )}
       {arrangeEditing && view && !unavailable && (
-        <div className="pin-board-arrangebar" role="toolbar" aria-label="阵列排序编辑">
+        <div className="pin-board-arrangebar" role="toolbar" aria-label={t("pin-board.arrange.bar")}>
           <button
             type="button"
             className="icon-button pin-board-arrange-confirm"
             disabled={!renderer}
-            title="完成阵列排序 (Enter)"
-            aria-label="完成阵列排序"
+            title={t("pin-board.arrange.confirm-hint")}
+            aria-label={t("pin-board.arrange.confirm")}
             onClick={() => renderer?.confirmArrangeEdit()}
           ><Check size={17} /></button>
           <button
             type="button"
             className="icon-button pin-board-arrange-cancel"
             disabled={!renderer}
-            title="取消阵列排序 (Esc)"
-            aria-label="取消阵列排序"
+            title={t("pin-board.arrange.cancel-hint")}
+            aria-label={t("pin-board.arrange.cancel")}
             onClick={() => renderer?.cancelArrangeEdit()}
           ><X size={17} /></button>
           <span className="pin-board-divider" />
           <label className="pin-board-arrange-rowcount">
-            <span>行数</span>
+            <span>{t("pin-board.arrange.rows")}</span>
             <input
               type="range"
               className="pin-board-arrange-rowcount-range"
@@ -576,10 +582,10 @@ export function PinBoardCanvasStage({
               step={1}
               value={Math.round(arrangeEditing.rowCountPosition * ARRANGE_ROW_SLIDER_STEPS)}
               disabled={arrangeEditing.memberCount === 0}
-              aria-label="阵列行数"
+              aria-label={t("pin-board.arrange.rows-label")}
               aria-valuetext={arrangeEditing.memberCount === 0
-                ? "阵列已清空"
-                : `${arrangeEditing.rowCount} 行，${arrangeEditing.memberCount} 张图片`}
+                ? t("pin-board.arrange.empty")
+                : t("pin-board.arrange.slider-value", { rows: String(arrangeEditing.rowCount), images: String(arrangeEditing.memberCount) })}
               onChange={(event) => (
                 renderer?.setArrangeRowPosition(Number(event.target.value) / ARRANGE_ROW_SLIDER_STEPS)
               )}
@@ -601,13 +607,13 @@ export function PinBoardCanvasStage({
               }}
             />
             <span className="pin-board-arrange-rows">
-              {arrangeEditing.memberCount} 张 · {arrangeEditing.rowCount} 行
+              {t("pin-board.arrange.summary", { images: arrangeEditing.memberCount, rows: arrangeEditing.rowCount })}
             </span>
           </label>
           <span className="pin-board-arrange-hint">
             {arrangeEditing.memberCount === 0
-              ? "阵列已清空 · 把图片拖到画布上重新加入"
-              : "拖图片换位 · 拖外框移动/缩放 · 拖出移出 · 拖入加入"}
+              ? t("pin-board.arrange.empty-hint")
+              : t("pin-board.arrange.hint")}
           </span>
         </div>
       )}

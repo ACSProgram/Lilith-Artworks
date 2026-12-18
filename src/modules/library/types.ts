@@ -1,4 +1,4 @@
-import type { UiText } from "../../shared/i18n/uiText";
+import type { UiText } from "../../shared/i18n/index";
 import type { ManagedUsageSummary } from "../../shared/storageUsage";
 
 export type LibraryNodeKind = "group" | "artwork";

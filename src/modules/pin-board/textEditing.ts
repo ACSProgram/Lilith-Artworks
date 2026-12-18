@@ -13,6 +13,7 @@ import {
   pinBoardTextCaretIndex,
 } from "./textLayout";
 import type { PinBoardTextAlign, PinBoardTextItem, PinBoardTextStyle } from "./types";
+import { t } from "../../shared/i18n/index";
 
 /** 字体栏的有效字号输入范围（CSS 像素无关：显示值与数据库字号 × 条目缩放同单位）。 */
 export const PIN_BOARD_TEXT_EDIT_MIN_FONT_SIZE = 12;
@@ -220,28 +221,28 @@ export function resolvePinBoardTextDraft(
   angle: number,
 ): PinBoardTextDraftResult {
   if (draft.text.trim().length === 0) {
-    return { ok: false, error: "文字内容不能为空" };
+    return { ok: false, error: t("pin-board.text.empty") };
   }
   if (pinBoardTextCharCount(draft.text) > PIN_BOARD_TEXT_MAX_CHARS) {
-    return { ok: false, error: `文字内容不能超过 ${PIN_BOARD_TEXT_MAX_CHARS} 个字符` };
+    return { ok: false, error: t("pin-board.text.too-long", { max: String(PIN_BOARD_TEXT_MAX_CHARS) }) };
   }
   if (!Number.isFinite(draft.fontSize)
     || draft.fontSize <= 0
     || draft.fontSize > PIN_BOARD_TEXT_MAX_DATABASE_FONT_SIZE) {
-    return { ok: false, error: "文字字号超出允许范围" };
+    return { ok: false, error: t("pin-board.text.font-size-invalid") };
   }
   const color = draft.color.toLowerCase();
   if (!/^#[0-9a-f]{6}$/.test(color)) {
-    return { ok: false, error: "文字颜色无效" };
+    return { ok: false, error: t("pin-board.text.color-invalid") };
   }
   if (!matchesAlign(draft.align)) {
-    return { ok: false, error: "文字对齐方式无效" };
+    return { ok: false, error: t("pin-board.text.align-invalid") };
   }
   const style = textStyleOf(draft);
   const metrics = measurePinBoardText(draft.text, draft.fontSize, style);
   if (metrics.width > PIN_BOARD_TEXT_MAX_DIMENSION
     || metrics.height > PIN_BOARD_TEXT_MAX_DIMENSION) {
-    return { ok: false, error: "文字尺寸超出素材板上限，请缩短内容或减小字号" };
+    return { ok: false, error: t("pin-board.text.too-large") };
   }
   return {
     ok: true,

@@ -16,6 +16,7 @@
  * 形状只差那一次光滑（亚像素级）。
  */
 
+import type { MessageKey } from "../../shared/i18n/index";
 import { pointsBounds, type Point } from "./geometry";
 import {
   MAX_STROKE_EXTENT,
@@ -73,16 +74,16 @@ export const PIN_BOARD_DRAWBAR_SHORTCUT = "T";
  */
 export const PIN_BOARD_TOOL_META: ReadonlyArray<{
   tool: PinBoardTool;
-  label: string;
+  label: MessageKey;
   shortcut: string;
 }> = [
-  { tool: "select", label: "选择", shortcut: "V" },
-  { tool: "pen", label: "画笔", shortcut: "P" },
-  { tool: "eraser", label: "橡皮", shortcut: "E" },
-  { tool: "line", label: "直线", shortcut: "L" },
-  { tool: "arrow", label: "箭头", shortcut: "A" },
-  { tool: "rect", label: "矩形", shortcut: "R" },
-  { tool: "ellipse", label: "椭圆", shortcut: "O" },
+  { tool: "select", label: "pin-board.tool.select", shortcut: "V" },
+  { tool: "pen", label: "pin-board.tool.pen", shortcut: "P" },
+  { tool: "eraser", label: "pin-board.tool.eraser", shortcut: "E" },
+  { tool: "line", label: "pin-board.tool.line", shortcut: "L" },
+  { tool: "arrow", label: "pin-board.tool.arrow", shortcut: "A" },
+  { tool: "rect", label: "pin-board.tool.rect", shortcut: "R" },
+  { tool: "ellipse", label: "pin-board.tool.ellipse", shortcut: "O" },
 ];
 
 const TOOL_BY_KEY: Readonly<Record<string, PinBoardTool>> = Object.fromEntries(

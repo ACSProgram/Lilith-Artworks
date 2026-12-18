@@ -12,6 +12,7 @@ import type {
   ArtworkHistory, BackupCommitResult, ForkBranchRequest,
   HistoryNode, NodePreview, RenameHistoryNodeRequest, UpdateBranchBackupRequest,
 } from "./types";
+import { t } from "../../shared/i18n/index";
 
 /** 后台任务完成事件里与历史刷新决策有关的字段。 */
 interface BackgroundCompletion {
@@ -353,14 +354,14 @@ export function useHistoryController({
       // 用户请求了取消但操作仍走完成功：请求落在最后一个取消检查点之后（或两条
       // 批量命令之间的空档里）。不说明的话，用户会以为取消无效。
       if (completed && cancelRequested.current) {
-        onErrorRef.current("取消请求未被接受，操作已在取消到达前完成。", "warning");
+        onErrorRef.current(t("history.notice.cancel-too-late"), "warning");
       }
     }
   }, [invalidateReads, refreshRuntime, reportError, runBusy]);
 
   const refreshNodeThumbnail = useCallback(async (historyId: string): Promise<string | null> => {
     let value: string | null = null;
-    const succeeded = await runOperation("thumbnail", "正在重新提取缩略图", async () => {
+    const succeeded = await runOperation("thumbnail", t("history.progress.refreshing-thumbnail"), async () => {
       value = await historyApi.refreshNodeThumbnail(artworkIdRef.current, historyId);
     });
     return succeeded ? value : null;
@@ -383,20 +384,20 @@ export function useHistoryController({
     // 新的提交尝试从空白开始：上一次的失败不应挂在新一次操作旁边。
     setCommitError(null);
     let result: BackupCommitResult | null = null;
-    const succeeded = await runOperation("commit", "正在提交工作文件", async () => {
+    const succeeded = await runOperation("commit", t("history.progress.committing"), async () => {
       result = await historyApi.commit(artworkId, branchId, note);
       try {
         await reload();
       } catch (error) {
         // 提交本身已成功，只是列表刷新失败：仍走全局提示，不并入提交失败。
-        onErrorRef.current(`提交已完成，但历史列表刷新失败：${errorMessage(error)}`, "warning");
+        onErrorRef.current(t("history.commit.refresh-failed", { error: String(errorMessage(error)) }), "warning");
       }
     }, (error) => setCommitError(errorMessage(error)));
     return succeeded ? result : null;
   }, [artworkId, reload, runOperation]);
 
   const restoreNode = useCallback((historyId: string, outputPath: string) =>
-    runOperation("restore", "正在准备恢复历史节点", async () => {
+    runOperation("restore", t("history.progress.preparing-restore"), async () => {
       await historyApi.restore(artworkId, historyId, outputPath);
     }), [artworkId, runOperation]);
 
@@ -407,11 +408,13 @@ export function useHistoryController({
    */
   const stopCompact = useCallback(async (remaining: number): Promise<never> => {
     await reload();
-    throw new Error(`精简已取消，剩余 ${remaining} 个节点未被删除。`);
+    throw Object.assign(new Error("Compaction cancelled before all nodes were removed"), {
+      text: { key: "history.compact.cancelled-remaining", params: { count: String(remaining) } },
+    });
   }, [reload]);
 
   const compactNodes = useCallback((nodes: readonly HistoryNode[]) =>
-    runOperation("compact", "正在重新整理历史链", async () => {
+    runOperation("compact", t("history.progress.reorganizing"), async () => {
       for (const [index, node] of nodes.entries()) {
         // 从这一个节点起都还没被删除：命令被取消时它没有被提交，命令正常结束时它
         // 已经删掉了，因此两个分支都用同一个剩余数量。
@@ -419,7 +422,7 @@ export function useHistoryController({
         // 取消可能落在原生命令已经越过最后一个检查点之后（甚至落在两条命令之间的
         // 空档里），此时命令不会报取消错误，只有这里的批级标志能拦住后面的节点。
         if (cancelRequested.current) await stopCompact(remaining);
-        setLocalOperation({ operation: "compact", label: `正在精简节点 ${index + 1}/${nodes.length}` });
+        setLocalOperation({ operation: "compact", label: t("history.compact.progress", { index: String(index + 1), total: String(nodes.length) }) });
         try {
           await historyApi.compact(artworkId, node.id);
         } catch (error) {
@@ -435,40 +438,40 @@ export function useHistoryController({
     }), [artworkId, reload, runOperation, stopCompact]);
 
   const reverifyBranch = useCallback((branchId: string) =>
-    runOperation("verify", "正在重新校验分支历史", async () => {
+    runOperation("verify", t("history.progress.reverifying"), async () => {
       // 前台立即执行：逐节点物化并验哈希，同时写回节点级校验状态。
       replaceHistory(await historyApi.reverifyBranch(artworkId, branchId));
     }), [artworkId, replaceHistory, runOperation]);
 
   const deleteBranch = useCallback((branchId: string) =>
-    runOperation("delete-branch", "正在删除分支", async () => {
+    runOperation("delete-branch", t("history.progress.deleting-branch"), async () => {
       replaceHistory(await historyApi.deleteBranch(artworkId, branchId));
     }), [artworkId, replaceHistory, runOperation]);
 
   const resetArtworkHistory = useCallback(() =>
-    runOperation("reset-artwork", "正在重置作品历史", async () => {
+    runOperation("reset-artwork", t("history.progress.resetting-artwork"), async () => {
       replaceHistory(await historyApi.resetArtworkHistory(artworkId));
     }), [artworkId, replaceHistory, runOperation]);
 
   const deleteSubtree = useCallback((historyId: string, branchId: string) =>
-    runOperation("delete", "正在删除节点与后续历史", async () => {
+    runOperation("delete", t("history.progress.deleting-subtree"), async () => {
       await historyApi.deleteSubtree(artworkId, historyId, branchId);
       await reload();
     }), [artworkId, reload, runOperation]);
 
   const setCheckpoint = useCallback((historyId: string, enabled: boolean) =>
-    runOperation("checkpoint", enabled ? "正在生成检查点" : "正在恢复增量存储", async () => {
+    runOperation("checkpoint", enabled ? t("history.progress.checkpoint-on") : t("history.progress.checkpoint-off"), async () => {
       await historyApi.checkpoint(artworkId, historyId, enabled);
       await reload();
     }), [artworkId, reload, runOperation]);
 
   const forkBranch = useCallback((request: ForkBranchRequest) =>
-    runOperation("fork", "正在创建分支", async () => {
+    runOperation("fork", t("history.progress.forking"), async () => {
       replaceHistory(await historyApi.fork(request));
     }), [replaceHistory, runOperation]);
 
   const renameNode = useCallback((request: Omit<RenameHistoryNodeRequest, "artworkId">) =>
-    runOperation("rename", "正在保存节点名称", async () => {
+    runOperation("rename", t("history.progress.renaming-node"), async () => {
       replaceHistory(await historyApi.renameNode({ ...request, artworkId }));
     }), [artworkId, replaceHistory, runOperation]);
 

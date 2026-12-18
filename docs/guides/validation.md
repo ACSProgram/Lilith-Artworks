@@ -16,14 +16,23 @@
   也不允许启动应用本身做自动化操作；界面与手感仍由用户手工验收。
 - 每次修改运行 `git diff --check`，检查补丁空白和冲突标记。
 - 前端纯逻辑、请求竞态或交互状态变更运行 `npm test`；素材板范围可用 `npm run test:pin-board`。Windows CI 固定运行完整前端测试集。
-- 改动涉及 `locales/` 文案表、生成的 `src-tauri/src/i18n/keys.rs` 或 Rust 错误通道时，运行
-  `node tools/ci/gen-i18n-keys.mjs --check`、`node tools/ci/check-i18n.mjs` 与
-  `node tools/ci/check-i18n.mjs --self-test`；搬移中文文案到文案表时另跑
-  `node tools/ci/check-i18n.mjs --migration-audit <base-ref>`，核对旧源码的中文静态片段逐字保留。
-  `--migration-audit` 需要 `npm ci` 安装过的 `typescript`；`--self-test` 会验证改一个字即失败。
+- 改动涉及 `locales/` 文案表、生成的 `src-tauri/src/i18n/keys.rs`、Rust 错误通道或前端源码中的
+  用户可见文案时，运行 `node tools/ci/gen-i18n-keys.mjs --check`、
+  `node tools/ci/check-i18n.mjs` 与 `node tools/ci/check-i18n.mjs --self-test`；搬移中文文案到
+  文案表时另跑 `node tools/ci/check-i18n.mjs --migration-audit <base-ref>`，核对旧源码
+  （Rust 与前端 TS/TSX）的中文静态片段逐字保留在当前源码或 `zh-CN` 文案表中。
+  `check-i18n.mjs` 同时扫描前端生产源码 AST 中的硬编码中文（字符串、模板字符串、JSX 文本/属性），
+  跳过 `console.*`、`diagnosticsLog` 诊断日志与 `throw new Error(...)` 参数；前端新增界面文案必须
+  进入 `locales/zh-CN/<module>.json` 并经 `src/shared/i18n` 的 `t()` / `useT()` 引用，`en-US`
+  允许缺项并由运行时回退中文；`en-US` 的 `_one` / `_other` 复数变体必须成对出现。文件级豁免
+  只能登记非界面文案并写明理由（当前见脚本顶部的 `FRONTEND_FILE_EXEMPTIONS`），不得为绕过扫描
+  登记界面字符串。`--migration-audit` 与前端 AST 扫描需要 `npm ci` 安装过的 `typescript`；
+  `--self-test` 会验证改一个字、占位符错配与未成对复数变体即失败以及前端扫描样本。
 - **前端改动（含 `.test.ts(x)`）必须运行 `npx tsc --noEmit`**（全量约 15 秒）：vitest 用 esbuild
   转译、只剥离类型不做类型检查，测试文件里的类型错误运行时照常通过，只有 tsc 能发现；漏跑会让
-  错误一直拖到 `npm run build`（tauri 的 `beforeBuildCommand`）才暴露，堵住发布流程。
+  错误一直拖到 `npm run build`（tauri 的 `beforeBuildCommand`）才暴露，堵住发布流程。前端测试
+  setup（`src/testSetup.ts`）用 `setPreference("zh-CN")` 固定文案语言并在用例后复位，不在用例中
+  伪造 `navigator.language`。
 - 数据库变更使用临时目录与临时 SQLite 文件测试，不读取或修改用户真实仓库。如引入 schema 迁移，迁移 SQL 先在仓库数据库副本上用只读脚本核对效果，再进入 `library/schema/`。
 - 文件提交/恢复测试使用小型确定性样本，重点验证哈希、原子发布、不覆盖和取消边界。
 - `backup` 模块的单元测试含**确定性属性测试**（固定种子随机版本链与随机提交/恢复序列，

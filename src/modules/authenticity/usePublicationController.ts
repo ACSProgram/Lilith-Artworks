@@ -27,6 +27,7 @@ import type {
 import { publicationPreviewError, publicationPreviewSignature } from "./publicationValidation";
 import type { TileRequest } from "./previewTile";
 import { useAuthenticityOperation } from "./useAuthenticityOperation";
+import { t } from "../../shared/i18n/index";
 
 interface PublicationControllerOptions {
   artworkId: string;
@@ -284,7 +285,7 @@ export function usePublicationController({
     if (!selectedBranch) return;
     const artifactPath = await open({
       multiple: false,
-      filters: [{ name: "最终成品", extensions: ["png", "jpg", "jpeg", "webp", "tif", "tiff"] }],
+      filters: [{ name: t("authenticity.publication.final-artwork-filter"), extensions: ["png", "jpg", "jpeg", "webp", "tif", "tiff"] }],
     });
     if (typeof artifactPath !== "string") return;
     const branchId = selectedBranch.id;
@@ -324,7 +325,7 @@ export function usePublicationController({
   const chooseCertificate = useCallback(async () => {
     const path = await open({
       multiple: false,
-      filters: [{ name: "证书链", extensions: ["pem", "crt", "cer"] }],
+      filters: [{ name: t("authenticity.publication.certificate-filter"), extensions: ["pem", "crt", "cer"] }],
     });
     if (typeof path === "string") {
       setConfig((current) => current ? { ...current, certificatePath: path } : current);
@@ -336,7 +337,7 @@ export function usePublicationController({
     if (publication?.branchId !== selectedBranch.id
       || publication.artifact?.branchId !== selectedBranch.id
       || config.branchId !== selectedBranch.id) {
-      onError("当前分支的发布状态尚未加载完成，请稍后重试。");
+      onError(t("authenticity.publication.branch-state-not-ready"));
       return;
     }
     const validationError = publicationPreviewError(config, privateKey);
@@ -395,12 +396,12 @@ export function usePublicationController({
     if (publication?.branchId !== selectedBranch.id
       || publication.artifact?.branchId !== selectedBranch.id
       || config.branchId !== selectedBranch.id) {
-      onError("当前分支的发布状态尚未加载完成，请稍后重试。");
+      onError(t("authenticity.publication.branch-state-not-ready"));
       return;
     }
     if (!privateKey.trim()) {
       setOutputPreviewOpen(false);
-      onError("请输入 PEM 私钥后再发布。");
+      onError(t("authenticity.publication.private-key-required"));
       return;
     }
     const outputPath = await save({
@@ -455,7 +456,7 @@ export function usePublicationController({
         const report = await authenticityApi.cancelPublication(artworkId, branchId);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
-          onError(`分支已解除发布状态，但有 ${report.failures.length} 个文件清理失败；请重试清理。`, "warning");
+          onError(t("authenticity.publication.branch-unpublished-cleanup-failed", { count: String(report.failures.length) }), "warning");
         }
         clearSharedSigning();
         if (selectedBranchIdRef.current === branchId) {
@@ -485,7 +486,7 @@ export function usePublicationController({
       try {
         const report = await onRetryFileCleanup(cleanupFailures.map((failure) => failure.id));
         setCleanupFailures(report.failures);
-        if (report.failures.length > 0) onError(`仍有 ${report.failures.length} 个文件无法清理。`, "warning");
+        if (report.failures.length > 0) onError(t("authenticity.publication.cleanup-failed-remaining", { count: String(report.failures.length) }), "warning");
       } catch (error) {
         onError(errorMessage(error));
       }
@@ -496,7 +497,7 @@ export function usePublicationController({
   // 因此复用既有的「原始成品」局部通道，不引入新的路径参数。
   const previewLoupe = useCallback((tile: TileRequest) => {
     const branchId = selectedBranchIdRef.current;
-    if (!branchId) return Promise.reject(new Error("当前分支尚未加载完成"));
+    if (!branchId) return Promise.reject(new Error(t("authenticity.publication.branch-not-loaded")));
     return authenticityApi.previewTile({
       source: "original",
       cacheToken: null,
@@ -515,7 +516,7 @@ export function usePublicationController({
     tile: TileRequest,
   ) => {
     if (source === "compressed") {
-      if (!outputPreviewCacheToken) return Promise.reject(new Error("导出预览尚未生成"));
+      if (!outputPreviewCacheToken) return Promise.reject(new Error(t("authenticity.publication.output-preview-not-generated")));
       return authenticityApi.previewTile({
         source,
         cacheToken: outputPreviewCacheToken,
@@ -525,7 +526,7 @@ export function usePublicationController({
       });
     }
     const branchId = selectedBranchIdRef.current;
-    if (!branchId) return Promise.reject(new Error("当前分支尚未加载完成"));
+    if (!branchId) return Promise.reject(new Error(t("authenticity.publication.branch-not-loaded")));
     return authenticityApi.previewTile({
       source,
       cacheToken: null,
@@ -564,7 +565,7 @@ export function usePublicationController({
         const report = await authenticityApi.deleteRecord(artworkId, record.id);
         setCleanupFailures(report.failures);
         if (report.failures.length > 0) {
-          onError(`记录已删除，但有 ${report.failures.length} 个文件清理失败；请重试清理。`, "warning");
+          onError(t("authenticity.publication.record-deleted-cleanup-failed", { count: String(report.failures.length) }), "warning");
         }
         // 成功横幅对应的就是这条记录时才清空；删除其它记录不能带走当前发布结果。
         if (result?.id === record.id) {

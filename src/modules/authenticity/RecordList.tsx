@@ -1,6 +1,7 @@
 import { BadgeCheck } from "lucide-react";
 import { formatBytes } from "../../shared/format";
 import type { CertificationRecordSummary } from "./types";
+import { useT, T, useLocale, formatDateTime } from "../../shared/i18n/index";
 
 interface RecordListProps<T extends CertificationRecordSummary> {
   records: T[];
@@ -13,11 +14,13 @@ interface RecordListProps<T extends CertificationRecordSummary> {
 }
 
 export function RecordList<T extends CertificationRecordSummary>({ records, onNavigate, compact = false, selectedId = null, evidence = {} }: RecordListProps<T>) {
+  const locale = useLocale();
+  const t = useT();
   return <section className={`record-list${compact ? " compact" : ""}`}>
-    {!compact && <header><strong>分支导出记录</strong><span>{records.length} 条</span></header>}
-    {records.length === 0 ? <div className="records-empty">没有匹配的导出记录。</div> : records.map((record) => <button type="button" data-record-id={record.id} className={`record-row${selectedId === record.id ? " selected" : ""}`} key={record.id} onClick={() => onNavigate(record)}>
+    {!compact && <header><strong>{t("authenticity.record-list.title")}</strong><span>{t("authenticity.record-list.count", { count: records.length })}</span></header>}
+    {records.length === 0 ? <div className="records-empty">{t("authenticity.record-list.empty")}</div> : records.map((record) => <button type="button" data-record-id={record.id} className={`record-row${selectedId === record.id ? " selected" : ""}`} key={record.id} onClick={() => onNavigate(record)}>
       <BadgeCheck size={16} />
-      <span><strong>{record.title}</strong><small>{record.creator || "作者未声明"} · {record.artworkTitle}{record.artworkTrashed && <em className="record-trashed">作品在回收站</em>} / {record.branchTitle} · {new Date(record.createdMs).toLocaleString()}</small><small>{record.outputPath} · {formatBytes(record.outputBytes)}</small>{evidence[record.id] && <small>候选证据：{evidence[record.id].map((source) => source === "c2pa" ? "C2PA" : "TrustMark").join(" + ")}</small>}<code>{record.watermarkId ?? "无 TrustMark"}</code></span>
+      <span><strong>{record.title}</strong><small>{record.creator || t("authenticity.record-list.creator-undeclared")} · {record.artworkTitle}{record.artworkTrashed && <em className="record-trashed">{t("authenticity.record-list.artwork-trashed")}</em>} / {record.branchTitle} · {formatDateTime(record.createdMs, locale)}</small><small>{record.outputPath} · {formatBytes(record.outputBytes)}</small>{evidence[record.id] && <small>{t("authenticity.record-list.evidence-prefix")}{evidence[record.id].map((source) => source === "c2pa" ? "C2PA" : "TrustMark").join(" + ")}</small>}<code>{record.watermarkId ?? t("authenticity.record-list.no-trustmark")}</code></span>
       <i>{record.trustmarkEnabled ? "C2PA + TrustMark" : "C2PA"}</i>
     </button>)}
   </section>;

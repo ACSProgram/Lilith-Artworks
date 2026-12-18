@@ -17,7 +17,7 @@ import {
   type SetStateAction,
 } from "react";
 import { errorMessage } from "../../shared/errors";
-import { translateUiText } from "../../shared/i18n/uiText";
+import { translateUiText, t } from "../../shared/i18n/index";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import {
   pinBoardApi,
@@ -157,7 +157,7 @@ export function usePinBoardTransfers({
       return;
     }
     setTransferProgress((current) => ({
-      label: translateUiText(event.phaseText) || event.phase || "正在处理图片",
+      label: translateUiText(event.phaseText) || event.phase || t("pin-board.transfer.processing"),
       current: event.current ?? 0,
       total: event.total ?? 0,
       // 可取消性由发起方决定，原生进度事件只更新数字。
@@ -201,7 +201,7 @@ export function usePinBoardTransfers({
       || current.interactionState.textEditing) return null;
     // 命令发出前画板已经换了一块：目标与基线会分叉，直接不发。
     if (current.currentBoardId !== targetBoardId) {
-      setStatus("画板已切换，本次操作未执行");
+      setStatus(t("pin-board.transfer.board-changed-skip"));
       return null;
     }
     // 粘贴/导入会改变画板内容：先退出文字放置模式，避免下一次点击意外落成新文字。
@@ -210,7 +210,7 @@ export function usePinBoardTransfers({
     // 保存期间切走了画板：命令已经无从下手，也不再碰画布。这里必须说话——静默返回
     // 会让用户以为操作生效了。
     if (current.currentBoardId !== targetBoardId) {
-      setStatus("画板已切换，本次操作未执行");
+      setStatus(t("pin-board.transfer.board-changed-skip"));
       return null;
     }
     const revision = current.boardRevision;
@@ -222,7 +222,7 @@ export function usePinBoardTransfers({
       // 会拿着旧 revision 去写，被判「画板已被其他窗口修改」，直到进程重启。
       recordBoardRevision(targetBoardId, result.view.revision);
       if (current.currentBoardId !== targetBoardId) {
-        setStatus(`${success(result.itemIds.length)}（画板已切换，结果保存在原画板）`);
+        setStatus(t("pin-board.transfer.result-other-board", { message: String(success(result.itemIds.length)) }));
         return result;
       }
       // 命令期间基线又被推进：画板重新装载过，视图里已经含这次的结果，不能再插一遍。
@@ -255,7 +255,7 @@ export function usePinBoardTransfers({
       await strokeQueueRef.current;
       const bytes = await clipboardImageBytes();
       if (bytes) {
-        setTransferProgress({ label: "正在处理剪贴板图片", current: 0, total: 3 });
+        setTransferProgress({ label: t("pin-board.transfer.processing-clipboard"), current: 0, total: 3 });
         await replaceAfterImageMutation(selected, (renderer, revision) => {
           const [centerX, centerY] = renderer.placementPoint;
           return pinBoardApi.importPinBoardClipboardImage(
@@ -266,7 +266,7 @@ export function usePinBoardTransfers({
             centerY,
             revision,
           );
-        }, (count) => `已从剪贴板导入 ${count} 张图片`);
+        }, (count) => t("pin-board.transfer.clipboard-imported", { count: String(count) }));
         return;
       }
 
@@ -286,7 +286,7 @@ export function usePinBoardTransfers({
       }
       transferCancelRef.current = false;
       setTransferProgress({
-        label: "正在导入图片",
+        label: t("pin-board.transfer.importing"),
         current: 0,
         total: paths.length,
         cancellable: true,
@@ -302,9 +302,9 @@ export function usePinBoardTransfers({
           arrangementGapRatio,
           revision,
         );
-      }, (count) => `已导入 ${count} 张图片`);
+      }, (count) => t("pin-board.transfer.imported-count", { count: String(count) }));
       // 取消时原生侧整笔回滚（不会留下半批条目），这里只把状态文案说清楚。
-      if (transferCancelRef.current) setStatus("已取消导入");
+      if (transferCancelRef.current) setStatus(t("pin-board.transfer.import-cancelled"));
     } catch (error) {
       setStatus(errorMessage(error));
     } finally {
@@ -322,7 +322,7 @@ export function usePinBoardTransfers({
     const current = rendererRef.current;
     if (!current || selected === null || transferBusyRef.current) return;
     if (current.userLocked || current.interactionState.exporting) {
-      setStatus("画板已锁定，无法导入图片");
+      setStatus(t("pin-board.transfer.import-locked"));
       return;
     }
     // 拖入没有经过画布的按下，编辑会话不会自行提交；先提交再导入，与「点击外部
@@ -334,7 +334,7 @@ export function usePinBoardTransfers({
     }
     const images = Array.from(files).filter((file) => DROP_IMAGE_PATTERN.test(file.name));
     if (images.length === 0) {
-      setStatus("请拖入 PNG、JPEG、WebP、BMP 或 GIF 图片");
+      setStatus(t("pin-board.transfer.drop-hint"));
       return;
     }
     transferBusyRef.current = true;
@@ -356,7 +356,7 @@ export function usePinBoardTransfers({
         const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
         if (bytes.length === 0) continue;
         setTransferProgress({
-          label: "正在导入图片",
+          label: t("pin-board.transfer.importing"),
           current: imported,
           total: images.length,
           cancellable: true,
@@ -371,7 +371,7 @@ export function usePinBoardTransfers({
             centerY,
             revision,
           ),
-          (count) => `已导入 ${count} 张图片`,
+          (count) => t("pin-board.transfer.imported-count", { count: String(count) }),
         );
         if (!result) break;
         imported += result.itemIds.length;
@@ -389,11 +389,11 @@ export function usePinBoardTransfers({
           centerX += placedWidth + placedHeight * arrangementGapRatio;
         }
       }
-      if (transferCancelRef.current) setStatus(`已取消导入，本次导入 ${imported} 张图片`);
+      if (transferCancelRef.current) setStatus(t("pin-board.transfer.import-cancelled-count", { count: String(imported) }));
       else if (imported > 0) {
         setStatus(current.currentBoardId === selected
-          ? `已导入 ${imported} 张图片`
-          : `已导入 ${imported} 张图片（画板已切换，剩余图片未导入）`);
+          ? t("pin-board.transfer.imported-count", { count: String(imported) })
+          : t("pin-board.transfer.imported-board-changed", { count: String(imported) }));
       }
     } catch (error) {
       setStatus(errorMessage(error));
@@ -418,16 +418,16 @@ export function usePinBoardTransfers({
     if (!current
       || current.userLocked
       || selected === null
-      || transferBusyRef.current) return "当前画板无法添加文字";
-    if (!current.interactionState.textEditing?.isNew) return "当前没有正在新建的文字";
+      || transferBusyRef.current) return t("pin-board.text.create-unavailable");
+    if (!current.interactionState.textEditing?.isNew) return t("pin-board.text.no-new-text");
     // 目标画板取渲染器此刻装载的那块：文字编辑会话属于它，`selected` 只是它的镜像。
     const boardId = current.currentBoardId;
     transferBusyRef.current = true;
     try {
       // 新文字不经过保存载荷：先落地未保存的改动，再由创建命令一次写库。
-      if (!await current.save()) return "画板保存失败，文字尚未添加";
+      if (!await current.save()) return t("pin-board.text.save-failed");
       // 保存期间切走了画板：目标与基线会分叉，命令不能发。
-      if (current.currentBoardId !== boardId) return "画板已切换，文字尚未添加";
+      if (current.currentBoardId !== boardId) return t("pin-board.text.board-changed-not-added");
       const result = await pinBoardApi.createPinBoardText(
         artworkId,
         boardId,
@@ -448,14 +448,14 @@ export function usePinBoardTransfers({
       // 但账本必须推进——否则切回这块画板时装载会取到旧 revision，之后每次保存都被判
       // 「画板已被其他窗口修改」。
       recordBoardRevision(boardId, result.view.revision);
-      if (current.currentBoardId !== boardId) return "画板已切换，文字已添加在原画板";
+      if (current.currentBoardId !== boardId) return t("pin-board.text.board-changed-added");
       current.applyMutationResult(result.view, result.itemIds);
       current.completeNewTextEdit();
       setInteraction(current.interactionState);
       return null;
     } catch (error) {
       const message = errorMessage(error);
-      setStatus(`无法添加文字：${message}`);
+      setStatus(t("pin-board.text.add-failed", { message: String(message) }));
       return message;
     } finally {
       transferBusyRef.current = false;
@@ -537,7 +537,7 @@ export function usePinBoardTransfers({
       if (!directory || !await current.save()) return;
       transferCancelRef.current = false;
       setTransferProgress({
-        label: "正在导出图片",
+        label: t("pin-board.transfer.exporting-images"),
         current: 0,
         total: itemIds.length,
         cancellable: true,
@@ -548,9 +548,9 @@ export function usePinBoardTransfers({
         itemIds,
         directory,
       );
-      setStatus(`已导出 ${count} 个条目`);
+      setStatus(t("pin-board.transfer.exported-items", { count: String(count) }));
     } catch (error) {
-      setStatus(transferCancelRef.current ? "已取消导出" : errorMessage(error));
+      setStatus(transferCancelRef.current ? t("pin-board.transfer.export-cancelled") : errorMessage(error));
     } finally {
       setTransferProgress(null);
       transferBusyRef.current = false;
@@ -596,7 +596,7 @@ export function usePinBoardTransfers({
       || current.interactionState.textEditing) return;
     const plan = current.canvasExportPlan(request.scale, request.margin, canvasExportLimit);
     if (!plan) {
-      setStatus("画板没有可导出的内容");
+      setStatus(t("pin-board.transfer.export-empty"));
       return;
     }
     // 文件名由对话框给出，原生端会清掉非法字符并在重名时追加序号。
@@ -604,7 +604,7 @@ export function usePinBoardTransfers({
     transferBusyRef.current = true;
     transferCancelRef.current = false;
     setTransferProgress({
-      label: "正在导出画板",
+      label: t("pin-board.transfer.exporting-canvas"),
       current: 0,
       total: plan.totalTiles,
       cancellable: true,
@@ -614,16 +614,16 @@ export function usePinBoardTransfers({
         directory: request.directory,
         fileName,
         onProgress: (sent, total) => setTransferProgress({
-          label: "正在导出画板",
+          label: t("pin-board.transfer.exporting-canvas"),
           current: sent,
           total,
           cancellable: true,
         }),
         isCancelled: () => transferCancelRef.current,
       });
-      setStatus(`已导出 ${plan.width}×${plan.height} 的 PNG：${path}`);
+      setStatus(t("pin-board.transfer.canvas-exported", { width: String(plan.width), height: String(plan.height), path: String(path) }));
     } catch (error) {
-      setStatus(transferCancelRef.current ? "已取消导出" : `导出失败：${errorMessage(error)}`);
+      setStatus(transferCancelRef.current ? t("pin-board.transfer.export-cancelled") : t("pin-board.transfer.export-failed", { reason: String(errorMessage(error)) }));
     } finally {
       setTransferProgress(null);
       transferBusyRef.current = false;

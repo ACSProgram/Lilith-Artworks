@@ -8,7 +8,7 @@ import type {
   UpgradeReport,
 } from "../types";
 import { errorMessage } from "../../shared/errors";
-import { translateUiText } from "../../shared/i18n/uiText";
+import { isKeyedUiText, translateUiText, t, type UiText } from "../../shared/i18n/index";
 import { setRuntimeEventRepositoryKey, useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import { preparePinBoardRuntimeChange } from "../../modules/pin-board/lifecycle";
 
@@ -16,8 +16,15 @@ export type StartupPhase = "loading" | "state" | "upgrading" | "backingUp" | "ch
 
 export interface StartupProgress {
   label: string;
+  /** 文案来自文案表时的稳定阶段 key（`UiText.key` 或本地静态 key）；旧事件阶段没有稳定 key。 */
+  stageKey: string | null;
   current: number;
   total: number;
+}
+
+/** 进度文案的稳定 key：只认结构化 `UiText`，旧字符串阶段与兜底阶段返回 `null`。 */
+function stageKeyOf(text: UiText | null | undefined): string | null {
+  return isKeyedUiText(text) ? text.key : null;
 }
 
 export interface StartupController {
@@ -113,7 +120,12 @@ export function useStartupController(): StartupController {
         setBackupOperationId(event.operationId);
       }
       if (event.type === "operationProgress") {
-        setProgress({ label: translateUiText(event.phaseText) || event.phase || "正在备份仓库", current: event.current ?? 0, total: event.total ?? 0 });
+        setProgress({
+          label: translateUiText(event.phaseText) || event.phase || t("app.startup.backing-up"),
+          stageKey: stageKeyOf(event.phaseText),
+          current: event.current ?? 0,
+          total: event.total ?? 0,
+        });
       }
       if (event.type === "operationFinished") setProgress(null);
     }
@@ -123,7 +135,8 @@ export function useStartupController(): StartupController {
     }
     if (event.type === "operationProgress") {
       setProgress({
-        label: translateUiText(event.phaseText) || event.phase || "正在升级",
+        label: translateUiText(event.phaseText) || event.phase || t("app.startup.upgrading"),
+        stageKey: stageKeyOf(event.phaseText),
         current: event.current ?? 0,
         total: event.total ?? 0,
       });
@@ -141,7 +154,12 @@ export function useStartupController(): StartupController {
         const task = runtime.tasks?.find((item) => item.kind === "repositoryBackup" && item.repositoryMaintenance);
         if (!disposed && task) {
           setBackupOperationId((current) => current ?? task.operationId);
-          setProgress({ label: translateUiText(task.progressLabel) || "正在准备备份", current: task.progressCurrent, total: task.progressTotal });
+          setProgress({
+            label: translateUiText(task.progressLabel) || t("app.startup.preparing-backup"),
+            stageKey: stageKeyOf(task.progressLabel),
+            current: task.progressCurrent,
+            total: task.progressTotal,
+          });
         }
       } catch { /* Operation result remains authoritative. */ }
     };
@@ -177,7 +195,7 @@ export function useStartupController(): StartupController {
   }, [phase]);
 
   const chooseRepository = useCallback(async () => {
-    const selected = await open({ directory: true, multiple: false, title: "选择作品仓库文件夹" });
+    const selected = await open({ directory: true, multiple: false, title: t("app.startup.choose-repository-folder") });
     if (typeof selected !== "string") return;
     // 主界面仍挂载时，先结算素材板再卸载工作区；结算失败即中止切换，保持旧仓库。
     if (phase === "ready") {
@@ -262,7 +280,7 @@ export function useStartupController(): StartupController {
     setBackupOperationId(null);
     setError(null);
     setBackupReport(null);
-    setProgress({ label: "准备升级", current: 0, total: 0 });
+    setProgress({ label: t("app.startup.preparing-upgrade"), stageKey: "app.startup.preparing-upgrade", current: 0, total: 0 });
     try {
       const report = await appApi.runStartupUpgrade(
         path,
@@ -330,7 +348,7 @@ export function useStartupController(): StartupController {
     setPhase("backingUp");
     setBackupOperationId(null);
     setBackupBusy(true);
-    setProgress({ label: "正在准备备份", current: 0, total: 0 });
+    setProgress({ label: t("app.startup.preparing-backup"), stageKey: "app.startup.preparing-backup", current: 0, total: 0 });
     setBackupReport(null);
     setError(null);
     try {

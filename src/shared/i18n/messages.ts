@@ -1,6 +1,6 @@
 /**
- * 前端最小文案表：直接读取仓库 `locales/zh-CN/*.json`（与 Rust 内嵌同一批文件），
- * 不引入新依赖。阶段三再补完整语言运行时与英文表。
+ * 前端文案表：直接读取仓库 `locales/{zh-CN,en-US}/*.json`（与 Rust 内嵌同一批文件），
+ * 不引入新依赖。`zh-CN` 是源语言与最终兜底；`en-US` 在阶段三仍允许缺项。
  */
 import app from "../../../locales/zh-CN/app.json";
 import authenticity from "../../../locales/zh-CN/authenticity.json";
@@ -11,10 +11,19 @@ import library from "../../../locales/zh-CN/library.json";
 import pinBoard from "../../../locales/zh-CN/pin-board.json";
 import progress from "../../../locales/zh-CN/progress.json";
 import settings from "../../../locales/zh-CN/settings.json";
+import enApp from "../../../locales/en-US/app.json";
+import enAuthenticity from "../../../locales/en-US/authenticity.json";
+import enCommon from "../../../locales/en-US/common.json";
+import enErrors from "../../../locales/en-US/errors.json";
+import enHistory from "../../../locales/en-US/history.json";
+import enLibrary from "../../../locales/en-US/library.json";
+import enPinBoard from "../../../locales/en-US/pin-board.json";
+import enProgress from "../../../locales/en-US/progress.json";
+import enSettings from "../../../locales/en-US/settings.json";
 
 export type UiLocale = "zh-CN" | "en-US";
 
-const zhMessages: Record<string, string> = {
+export const zhMessages = {
   ...common,
   ...app,
   ...settings,
@@ -24,6 +33,24 @@ const zhMessages: Record<string, string> = {
   ...pinBoard,
   ...errors,
   ...progress,
+} as const;
+
+export type MessageKey = keyof typeof zhMessages;
+
+/** 查表用的宽松视图：英文表允许缺项，复数变体 key 也不在 `MessageKey` 联合里。 */
+export type MessageTable = Readonly<Record<string, string | undefined>>;
+
+/** 阶段三英文表允许缺项；阶段四写齐后再收紧为 `Record<MessageKey, string>`。 */
+export const enMessages: Readonly<Partial<Record<MessageKey, string>>> = {
+  ...enCommon,
+  ...enApp,
+  ...enSettings,
+  ...enLibrary,
+  ...enHistory,
+  ...enAuthenticity,
+  ...enPinBoard,
+  ...enErrors,
+  ...enProgress,
 };
 
 /** 单层 `{name}` 替换；缺失参数保留占位，插入值不再二次扫描（与 Rust catalog 一致）。 */
@@ -55,23 +82,19 @@ export function interpolateMessage(
   return output + rest;
 }
 
-/**
- * 按语言查表并渲染；当前只有 zh-CN 表，缺失 key 回退为 key 本身。
- * 复数规则与 Rust 一致：仅 en-US 且存在 `_one`/`_other` 变体时，按 count === "1" 选择。
- */
-export function getMessage(
-  key: string,
-  locale: UiLocale = "zh-CN",
-  params?: Record<string, string>,
-): string {
-  let template: string | undefined;
-  if (locale === "en-US") {
-    const one = zhMessages[`${key}_one`];
-    const other = zhMessages[`${key}_other`];
-    if (one !== undefined || other !== undefined) {
-      template = (params?.count === "1" ? one : other) ?? zhMessages[key];
-    }
+const missingWarnings = new Set<string>();
+
+/** 开发模式对缺失 key 只告警一次；生产构建不输出。 */
+export function warnMissingMessage(key: string, locale: UiLocale): void {
+  const marker = `${locale}:${key}`;
+  if (missingWarnings.has(marker)) return;
+  missingWarnings.add(marker);
+  if (import.meta.env?.DEV) {
+    console.warn(`[i18n] missing message key: ${key} (${locale})`);
   }
-  template ??= zhMessages[key] ?? key;
-  return interpolateMessage(template, params);
+}
+
+/** 仅供测试复位缺失告警去重集合。 */
+export function resetMissingMessageWarningsForTests(): void {
+  missingWarnings.clear();
 }

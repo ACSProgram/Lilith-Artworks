@@ -10,6 +10,7 @@ import {
 import { ContextMenu } from "../../shared/ui/ContextMenu";
 import type { BoardDropPosition } from "./boardOrder";
 import type { PinBoardSummary } from "./types";
+import { useT } from "../../shared/i18n/index";
 
 /** 侧栏画板拖放排序使用的自定义 dataTransfer 类型。 */
 const PIN_BOARD_DRAG_TYPE = "application/x-lilith-pin-board-board";
@@ -57,6 +58,7 @@ export function PinBoardSidebar({
   onPermanentDelete,
   onEmptyTrash,
 }: PinBoardSidebarProps) {
+  const t = useT();
   const [listContextMenu, setListContextMenu] = useState<{
     board: PinBoardSummary | null;
     trash: boolean;
@@ -103,18 +105,18 @@ export function PinBoardSidebar({
     <aside className="pin-board-sidebar">
       <header>
         <div>
-          <strong>素材板</strong>
+          <strong>{t("pin-board.title")}</strong>
           <small>
             {boards
-              ? `${boards.length} 个画板`
-              : "正在载入"}
+              ? t("pin-board.sidebar.board-count", { count: String(boards.length) })
+              : t("pin-board.sidebar.loading")}
           </small>
         </div>
         <button
           className="icon-button"
           type="button"
-          title="新建画板"
-          aria-label="新建画板"
+          title={t("pin-board.sidebar.new-board")}
+          aria-label={t("pin-board.sidebar.new-board")}
           disabled={transferBusy || unavailable}
           onClick={onCreate}
         >
@@ -182,7 +184,7 @@ export function PinBoardSidebar({
                     setDraggingBoardId(null);
                     setBoardDropTarget(null);
                   }}
-                  title={boards.length > 1 ? `拖动可调整顺序：${board.name}` : board.name}
+                  title={boards.length > 1 ? t("pin-board.sidebar.drag-hint", { name: String(board.name) }) : board.name}
                 >
                   <Images size={16} />
                   <span>{board.name}</span>
@@ -192,8 +194,8 @@ export function PinBoardSidebar({
             {boards.length === 0 && (
               <div className="pin-board-tree-empty">
                 {unavailable
-                  ? "素材板不可用，新建画板已停用"
-                  : "尚无画板，点击右上角“新建画板”"}
+                  ? t("pin-board.sidebar.unavailable")
+                  : t("pin-board.sidebar.empty")}
               </div>
             )}
           </div>
@@ -209,14 +211,14 @@ export function PinBoardSidebar({
           }}
         >
           <Trash2 size={16} />
-          <span>回收站</span>
+          <span>{t("pin-board.trash.heading")}</span>
           <small>{trash.length}</small>
           {trash.length > 0 && (
             <button
               type="button"
               className="icon-button"
-              title="清空回收站"
-              aria-label="清空回收站"
+              title={t("pin-board.trash.empty")}
+              aria-label={t("pin-board.trash.empty")}
               onClick={onEmptyTrash}
             >
               <Trash2 size={14} />
@@ -234,13 +236,13 @@ export function PinBoardSidebar({
                 event.stopPropagation();
                 openMenu({ board, trash: true, x: event.clientX, y: event.clientY });
               }}
-              title={`来自作品“${board.artworkTitle}”；右键恢复或永久删除`}
+              title={t("pin-board.trash.from-artwork", { title: String(board.artworkTitle) })}
             >
               <Images size={16} />
               <span>{board.name}</span>
             </button>
           ))}
-          {trash.length === 0 && <div className="pin-board-trash-empty">回收站为空</div>}
+          {trash.length === 0 && <div className="pin-board-trash-empty">{t("pin-board.trash.empty-hint")}</div>}
         </div>
       </div>
       {listContextMenu && (
@@ -252,42 +254,42 @@ export function PinBoardSidebar({
               key: "heading",
               heading: true,
               label: listContextMenu.trash
-                ? "画板回收站"
-                : listContextMenu.board?.name ?? "素材板",
+                ? t("pin-board.trash.board-list-title")
+                : listContextMenu.board?.name ?? t("pin-board.title"),
               icon: listContextMenu.trash ? <Trash2 size={15} /> : <Images size={15} />,
             },
             ...(listContextMenu.trash
               ? listContextMenu.board
                 ? [
-                    { key: "restore", label: "恢复到原作品", icon: <Undo2 size={15} />, onClick: () => {
+                    { key: "restore", label: t("pin-board.sidebar.restore"), icon: <Undo2 size={15} />, onClick: () => {
                       const board = listContextMenu.board!;
                       setListContextMenu(null);
                       onRestore(board.boardId);
                     } },
-                    { key: "permanent-delete", label: "永久删除", icon: <Trash2 size={15} />, danger: true, onClick: () => {
+                    { key: "permanent-delete", label: t("pin-board.common.delete-forever"), icon: <Trash2 size={15} />, danger: true, onClick: () => {
                       onPermanentDelete(listContextMenu.board!);
                       setListContextMenu(null);
                     } },
                   ]
                 : [
-                    { key: "empty-trash", label: "清空回收站", icon: <Trash2 size={15} />, disabled: trash.length === 0, onClick: () => {
+                    { key: "empty-trash", label: t("pin-board.trash.empty"), icon: <Trash2 size={15} />, disabled: trash.length === 0, onClick: () => {
                       onEmptyTrash();
                       setListContextMenu(null);
                     } },
                   ]
               : listContextMenu.board
                 ? [
-                    { key: "rename", label: "重命名", icon: <Pencil size={15} />, onClick: () => {
+                    { key: "rename", label: t("pin-board.common.rename"), icon: <Pencil size={15} />, onClick: () => {
                       onRename(listContextMenu.board!);
                       setListContextMenu(null);
                     } },
-                    { key: "trash", label: "移入回收站", icon: <Trash2 size={15} />, danger: true, onClick: () => {
+                    { key: "trash", label: t("pin-board.common.move-to-trash"), icon: <Trash2 size={15} />, danger: true, onClick: () => {
                       onTrash(listContextMenu.board!);
                       setListContextMenu(null);
                     } },
                   ]
                 : [
-                    { key: "create", label: "新建画板", icon: <Plus size={15} />, disabled: unavailable, onClick: () => {
+                    { key: "create", label: t("pin-board.sidebar.new-board"), icon: <Plus size={15} />, disabled: unavailable, onClick: () => {
                       onCreate();
                       setListContextMenu(null);
                     } },

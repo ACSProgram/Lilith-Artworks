@@ -167,6 +167,7 @@ import {
   coalescedStrokeSamples,
   drawStrokePreview as paintStrokePreview,
 } from "./strokePreview";
+import { t } from "../../shared/i18n/index";
 
 /** 结算遇到 `repository_busy` 时的重试间隔。 */
 const FINALIZE_BUSY_RETRY_DELAY_MS = 300;
@@ -703,14 +704,14 @@ export class PinBoardRenderer {
     gpu.released = true;
     this.gpuUnavailable = true;
     this.generation += 1;
-    const reason = info?.message || info?.reason || "未知原因";
+    const reason = info?.message || info?.reason || t("pin-board.renderer.unknown-reason");
     const attempt = this.gpuRecoveryAttempts + 1;
     if (this.gpuRecoveryAttempts >= GPU_RECOVERY_MAX_ATTEMPTS) {
       diagnosticsLog(
         "warn",
         `pin-board gpu device lost, recovery limit reached: gpuSeq=${gpu.sequence}, attempts=${this.gpuRecoveryAttempts}, reason=${reason}`,
       );
-      this.onError(`WebGPU 设备已丢失且重建次数已达上限：${reason}`);
+      this.onError(t("pin-board.renderer.gpu-lost", { reason: String(reason) }));
       return;
     }
     this.gpuRecoveryAttempts += 1;
@@ -768,7 +769,7 @@ export class PinBoardRenderer {
     } catch (error) {
       // 重建失败时保持 GPU 不可用（挂起绘制），避免持续对失效设备绘图刷错误。
       diagnosticsLog("warn", `pin-board gpu recovery failed: error=${errorMessage(error)}`);
-      this.onError(`素材板 GPU 恢复失败：${errorMessage(error)}`);
+      this.onError(t("pin-board.renderer.gpu-recovery-failed", { reason: String(errorMessage(error)) }));
     }
   }
 
@@ -1670,7 +1671,7 @@ export class PinBoardRenderer {
   /** 校验并解出新建文字的创建载荷；失败时编辑会话与草稿保留。 */
   resolveNewTextEdit(): PinBoardNewTextResult {
     const edit = this.textEdit;
-    if (!edit?.isNew) return { ok: false, error: "当前没有正在新建的文字" };
+    if (!edit?.isNew) return { ok: false, error: t("pin-board.text.no-new-text") };
     return resolveNewPinBoardTextDraft(edit.draft, edit.center);
   }
 
@@ -2325,7 +2326,7 @@ export class PinBoardRenderer {
       }
     }
     this.afterModelChange(session.before.map((snapshot) => snapshot.itemId));
-    if (discardedChanges) this.onNotice("未确认的阵列编辑已丢弃");
+    if (discardedChanges) this.onNotice(t("pin-board.renderer.arrange-discarded"));
     return true;
   }
 
@@ -2763,7 +2764,7 @@ export class PinBoardRenderer {
           `pin-board save failed: boardId=${boardId}, elapsedMs=${Math.round(performance.now() - started)}, error=${errorMessage(error)}`,
         );
         // 已释出的画板没有界面可提示：它的改动在后台队列里，由队列决定重试或报错。
-        if (this.boardId === boardId) this.onError(`画板保存失败：${errorMessage(error)}`);
+        if (this.boardId === boardId) this.onError(t("pin-board.renderer.save-failed", { reason: String(errorMessage(error)) }));
         return false;
       })
       .finally(() => {
@@ -2812,7 +2813,7 @@ export class PinBoardRenderer {
           "warn",
           `pin-board finalize failed: boardId=${boardId}, error=${errorMessage(error)}`,
         );
-        if (this.boardId === boardId) this.onError(`画板结算失败：${errorMessage(error)}`);
+        if (this.boardId === boardId) this.onError(t("pin-board.renderer.finalize-failed", { reason: String(errorMessage(error)) }));
         return false;
       })
       .finally(() => {
@@ -4115,7 +4116,7 @@ export class PinBoardRenderer {
     } catch (error) {
       if (!this.destroyed && !this.drawErrorReported) {
         this.drawErrorReported = true;
-        this.onError(`画布渲染失败：${errorMessage(error)}`);
+        this.onError(t("pin-board.renderer.draw-failed", { reason: String(errorMessage(error)) }));
       }
     }
   }
@@ -4371,7 +4372,7 @@ export class PinBoardRenderer {
         current = target.get(image.itemId) ?? null;
         const reserved = this.reserveTextureBytes(image.itemId, reservationBytes, isPreview);
         if (!reserved) {
-          lastError = new Error("纹理显存预算不足");
+          lastError = new Error(t("pin-board.renderer.texture-budget-exhausted"));
           continue;
         }
         try {
@@ -4415,7 +4416,7 @@ export class PinBoardRenderer {
       const previous = this.failedTextureDimensions.get(image.itemId) ?? 0;
       this.failedTextureDimensions.set(image.itemId, Math.max(previous, maxDimension));
       // 缩略图失败静默（高清失败仍按原样上报），避免预算波动反复打扰用户。
-      if (!isPreview) this.onError(`图片 ${image.itemId} 加载失败：${errorMessage(error)}`);
+      if (!isPreview) this.onError(t("pin-board.renderer.image-load-failed", { itemId: String(image.itemId), reason: String(errorMessage(error)) }));
     }
   }
 

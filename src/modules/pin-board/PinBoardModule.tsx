@@ -43,6 +43,7 @@ import { PinBoardCanvasStage } from "./PinBoardCanvasStage";
 import { PinBoardContextMenu } from "./PinBoardContextMenu";
 import { PinBoardExportDialog } from "./PinBoardDialogs";
 import { PinBoardTransferProgress } from "./PinBoardTransferProgress";
+import { t, useT } from "../../shared/i18n/index";
 
 /**
  * 素材板快捷键默认值，与设置页默认项保持一致。
@@ -77,9 +78,7 @@ interface PinBoardModuleProps {
  * 原始原因保留在文案里，好区分「没有可用适配器」「缺少 BC7 纹理压缩」这几种不同的处置方式。
  */
 export function pinBoardUnavailableNotice(reason: string): string {
-  return "素材板需要支持 WebGPU 与 BC7 纹理压缩的图形适配器，当前环境不可用"
-    + `（${reason}）。请更新显卡驱动、开启虚拟机的 3D 加速，或改在具备可用适配器的环境`
-    + "运行后重启应用；其余功能不受影响。";
+  return t("pin-board.unavailable-notice") + t("pin-board.unavailable-notice-detail", { reason }) + t("pin-board.unavailable-notice-tail");
 }
 
 /**
@@ -120,7 +119,8 @@ function afterLayoutSettles(): Promise<void> {
 }
 
 export function PinBoardModule({ artworkId, active, settings }: PinBoardModuleProps) {
-  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "素材板操作" });
+  const t = useT();
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: t("pin-board.action") });
   /**
    * 渲染器创建失败的常驻原因。素材板完全依赖 WebGPU，创建失败后画布不会再可用，
    * 因此这条说明独立于 4.5 秒自动清除的 `status` 单独保存。
@@ -282,22 +282,22 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
     if (confirmRequest.kind === "trash") {
       return {
         icon: <Trash2 aria-hidden="true" size={18} />,
-        eyebrow: "素材板",
-        title: "移入回收站",
+        eyebrow: t("pin-board.title"),
+        title: t("pin-board.common.move-to-trash"),
         subject: `“${confirmRequest.board.name}”`,
-        description: "画板将移入素材板回收站，可随时恢复或永久删除。",
-        action: "移入回收站",
+        description: t("pin-board.module.trash-description"),
+        action: t("pin-board.common.move-to-trash"),
       };
     }
     if (confirmRequest.kind === "permanent-delete") {
       return {
         icon: <Trash2 aria-hidden="true" size={18} />,
-        eyebrow: "素材板回收站",
-        title: "永久删除画板",
+        eyebrow: t("pin-board.trash.dialog-title"),
+        title: t("pin-board.module.delete-board-title"),
         subject: `“${confirmRequest.board.name}”`,
-        description: "画板及其全部图片文件将被永久删除，此操作无法撤销。",
+        description: t("pin-board.module.delete-board-description"),
         detail: null,
-        action: "拖动到底永久删除",
+        action: t("pin-board.module.delete-board-action"),
         danger: true,
         emphasis: true,
         slideToConfirm: true,
@@ -305,22 +305,22 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
     }
     return {
       icon: <Trash2 aria-hidden="true" size={18} />,
-      eyebrow: "素材板回收站",
-      title: "清空回收站",
-      subject: `${trash.length} 块画板`,
-      description: "回收站中的所有画板及其图片文件将被永久删除，此操作无法撤销。",
+      eyebrow: t("pin-board.trash.dialog-title"),
+      title: t("pin-board.trash.empty"),
+      subject: t("pin-board.module.trash-count", { count: String(trash.length) }),
+      description: t("pin-board.module.empty-trash-description"),
       detail: null,
-      action: "拖动到底清空回收站",
+      action: t("pin-board.module.empty-trash-action"),
       danger: true,
       emphasis: true,
       slideToConfirm: true,
     };
-  }, [confirmRequest, trash.length]);
+  }, [confirmRequest, t, trash.length]);
 
   const title = useMemo(() => {
-    if (!boards || selected === null) return "素材板";
-    return boards.find((board) => board.boardId === selected)?.name ?? `画板 ${selected}`;
-  }, [boards, selected]);
+    if (!boards || selected === null) return t("pin-board.title");
+    return boards.find((board) => board.boardId === selected)?.name ?? t("pin-board.module.board-fallback-title", { id: String(selected) });
+  }, [boards, selected, t]);
 
   const run = (action: () => void) => {
     action();
@@ -363,7 +363,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
     } catch (error) {
       fullscreenRef.current = previous;
       setFullscreen(previous);
-      setStatus(`无法切换全屏：${errorMessage(error)}`);
+      setStatus(t("pin-board.status.fullscreen-failed", { reason: String(errorMessage(error)) }));
     } finally {
       current?.endViewportResize();
       fullscreenBusyRef.current = false;
@@ -522,7 +522,7 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
             className={`pin-board-status pin-board-settle${pendingSettle.failure ? " failed" : ""}`}
             role="status"
             title={pendingSettle.failure
-              ? `${pendingSettle.failure.message}（画板 ${pendingSettle.failure.boardId}）`
+              ? t("pin-board.status.settle-failed-title", { message: String(pendingSettle.failure.message), boardId: String(pendingSettle.failure.boardId) })
               : undefined}
           >
             {pendingSettle.failure
@@ -530,13 +530,12 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
               : <LoaderCircle className="spin" size={16} />}
             <span>
               {pendingSettle.failure
-                ? `${pendingSettle.count} 块画板的改动还没写进仓库：${pendingSettle.failure.message}`
-                : `正在后台保存 ${pendingSettle.count} 块画板的改动`}
+                ? t("pin-board.status.settle-failed", { count: String(pendingSettle.count), message: String(pendingSettle.failure.message) })
+                : t("pin-board.status.settle-saving", { count: String(pendingSettle.count) })}
             </span>
             {pendingSettle.failure && (
               <button type="button" className="pin-board-settle-retry" onClick={retryPendingSettle}>
-                重试
-              </button>
+                {t("pin-board.common.retry")}</button>
             )}
           </div>
         )}
@@ -597,10 +596,10 @@ export function PinBoardModule({ artworkId, active, settings }: PinBoardModulePr
         )}
         {labelPrompt && (
           <PromptDialog
-            title={labelPrompt.kind === "rename" ? "重命名画板" : "新建画板"}
-            label="画板名称"
+            title={labelPrompt.kind === "rename" ? t("pin-board.module.rename-board-title") : t("pin-board.sidebar.new-board")}
+            label={t("pin-board.module.board-name-label")}
             initialValue={labelPrompt.kind === "rename" ? labelPrompt.board.name : ""}
-            confirmLabel={labelPrompt.kind === "rename" ? "重命名" : "创建"}
+            confirmLabel={labelPrompt.kind === "rename" ? t("pin-board.common.rename") : t("pin-board.common.create")}
             onConfirm={submitLabelPrompt}
             onCancel={() => setLabelPrompt(null)}
           />

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { UiText } from "./i18n/uiText";
+import type { UiText } from "./i18n/index";
 
-export type { UiText } from "./i18n/uiText";
+export type { UiText } from "./i18n/index";
 
 /** 结构化命令错误的可选字段。命令出口统一返回 `CommandError` 后，前端把
  * `code` / `kind` / `retryable` / `operationId` / `text` 挂到 Error 上；

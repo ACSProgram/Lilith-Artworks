@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import { formatBytes } from "../shared/format";
-import { translateUiText, type UiText } from "../shared/i18n/uiText";
+import { translateUiText, type UiText, type MessageKey, useT, useLocale, formatDateTime } from "../shared/i18n/index";
 import { SettingsOperationProgress } from "./SettingsOperationProgress";
 import type {
   ExternalArtworkStorage,
@@ -18,13 +18,13 @@ import type {
   StorageCategoryKind,
 } from "./types";
 
-const CATEGORY_LABELS: Record<StorageCategoryKind, string> = {
-  snapshot: "历史快照",
-  delta: "历史增量",
-  finalArtifact: "最终成品",
-  certification: "认证输出",
-  boardDds: "画板图片（DDS）",
-  other: "其它",
+const CATEGORY_LABELS: Record<StorageCategoryKind, MessageKey> = {
+  snapshot: "app.storage.category.snapshot",
+  delta: "app.storage.category.delta",
+  finalArtifact: "app.storage.category.final-artifact",
+  certification: "app.storage.category.certification",
+  boardDds: "app.storage.category.board-dds",
+  other: "app.storage.category.other",
 };
 
 const CATEGORY_ORDER: StorageCategoryKind[] = [
@@ -84,7 +84,9 @@ export function RepositoryStoragePanel({
   onCancelScan,
   onScanExternal,
 }: RepositoryStoragePanelProps) {
+  const t = useT();
   const [mode, setMode] = useState<"recorded" | "disk">("recorded");
+  const locale = useLocale();
   const scannedAt = scan?.scannedAtMs;
 
   useEffect(() => {
@@ -163,8 +165,8 @@ export function RepositoryStoragePanel({
     return (
       <div className="storage-empty" role="status">
         <HardDrive aria-hidden="true" size={20} />
-        <strong>仓库不可用</strong>
-        <small>配置并打开作品仓库后，这里会显示仓储空间状态。</small>
+        <strong>{t("app.repository.unavailable")}</strong>
+        <small>{t("app.storage.empty-description")}</small>
       </div>
     );
   }
@@ -173,7 +175,7 @@ export function RepositoryStoragePanel({
     return (
       <div className="storage-empty" role="status">
         <LoaderCircle className="spin" aria-hidden="true" size={20} />
-        <strong>正在读取仓储空间…</strong>
+        <strong>{t("app.storage.loading")}</strong>
       </div>
     );
   }
@@ -181,9 +183,9 @@ export function RepositoryStoragePanel({
   if (!overview && error) {
     return (
       <div className="storage-empty is-error" role="alert">
-        <strong>无法读取仓储空间</strong>
+        <strong>{t("app.storage.read-error")}</strong>
         <small>{error}</small>
-        <button className="secondary-button" type="button" onClick={onRefresh}>重试</button>
+        <button className="secondary-button" type="button" onClick={onRefresh}>{t("app.action.retry")}</button>
       </div>
     );
   }
@@ -192,11 +194,11 @@ export function RepositoryStoragePanel({
     <div className="storage-overview">
       <div className="storage-toolbar">
         <div className="storage-toolbar-copy">
-          <strong>仓储空间</strong>
-          <small>只读统计。库内记录、库外记录和磁盘实际占用分开显示，不会自动合并。</small>
+          <strong>{t("app.storage.title")}</strong>
+          <small>{t("app.storage.subtitle")}</small>
           {busy && (
             <small className="storage-busy-note" role="status">
-              当前任务：{translateUiText(busyLabel) || "已有备份操作正在运行"}
+              {t("app.storage.current-task", { label: translateUiText(busyLabel) || t("app.storage.busy-fallback") })}
             </small>
           )}
         </div>
@@ -206,20 +208,20 @@ export function RepositoryStoragePanel({
             type="button"
             onClick={onRefresh}
             disabled={busy || loading || scanning}
-            title={busy ? "当前有长任务正在运行" : undefined}
+            title={busy ? t("app.storage.long-task-running") : undefined}
           >
             {loading ? <LoaderCircle className="spin" aria-hidden="true" size={15} /> : <RefreshCw aria-hidden="true" size={15} />}
-            刷新
+            {t("app.storage.refresh")}
           </button>
           <button
             className="secondary-button"
             type="button"
             onClick={onScan}
             disabled={busy || scanning || loading}
-            title={busy ? "当前有长任务正在运行" : undefined}
+            title={busy ? t("app.storage.long-task-running") : undefined}
           >
             {scanning ? <LoaderCircle className="spin" aria-hidden="true" size={15} /> : <ScanLine aria-hidden="true" size={15} />}
-            {scan ? "重新扫描磁盘" : "扫描磁盘占用"}
+            {scan ? t("app.storage.rescan-disk") : t("app.storage.scan-disk")}
           </button>
         </div>
       </div>
@@ -234,17 +236,17 @@ export function RepositoryStoragePanel({
 
       {scan && (
         <small className="storage-scan-note">
-          磁盘扫描于 {new Date(scan.scannedAtMs).toLocaleString()} · {scan.fileCount} 个文件
+          {t("app.storage.scan-note", { time: formatDateTime(scan.scannedAtMs, locale), count: scan.fileCount })}
         </small>
       )}
 
       {error && overview && (
         <p className="storage-warning storage-refresh-warning">
-          刷新失败，以下仍是上一次读取的结果：{error}
+          {t("app.storage.refresh-failed-prefix")}{error}
         </p>
       )}
 
-      <div className="segmented-control storage-mode-control" role="radiogroup" aria-label="统计口径">
+      <div className="segmented-control storage-mode-control" role="radiogroup" aria-label={t("app.storage.mode-aria")}>
         <button
           type="button"
           role="radio"
@@ -252,8 +254,7 @@ export function RepositoryStoragePanel({
           className={effectiveMode === "recorded" ? "active" : ""}
           onClick={() => setMode("recorded")}
         >
-          数据库记录
-        </button>
+          {t("app.storage.mode-recorded")}</button>
         <button
           type="button"
           role="radio"
@@ -262,43 +263,42 @@ export function RepositoryStoragePanel({
           disabled={!scan}
           onClick={() => setMode("disk")}
         >
-          磁盘实际
-        </button>
+          {t("app.storage.mode-disk")}</button>
       </div>
 
       <div className="storage-total-grid">
         <div>
-          <small>库内记录</small>
+          <small>{t("app.storage.internal-recorded")}</small>
           <strong>{formatBytes(overview?.internalRecordedBytes ?? 0)}</strong>
-          <span>库内历史、成品和认证输出；库外见下方</span>
+          <span>{t("app.storage.internal-recorded-hint")}</span>
         </div>
         <div>
-          <small>磁盘实际</small>
-          <strong>{scan ? formatBytes(scan.totalBytes) : "未扫描"}</strong>
-          <span>仅仓库目录，不含外置作品与外部导出文件</span>
+          <small>{t("app.storage.mode-disk")}</small>
+          <strong>{scan ? formatBytes(scan.totalBytes) : t("app.storage.not-scanned")}</strong>
+          <span>{t("app.storage.disk-not-scanned-hint")}</span>
         </div>
         <div>
-          <small>快照压缩比</small>
+          <small>{t("app.storage.snapshot-compression-ratio")}</small>
           <strong>{formatRatio(overview?.compression.snapshot.ratio ?? null)}</strong>
-          <span>逻辑大小 / 快照文件</span>
+          <span>{t("app.storage.snapshot-compression-hint")}</span>
         </div>
         <div>
-          <small>增量还原比</small>
+          <small>{t("app.storage.delta-restore-ratio")}</small>
           <strong>{formatRatio(overview?.compression.delta.ratio ?? null)}</strong>
-          <span>父节点逻辑 / 增量文件</span>
+          <span>{t("app.storage.delta-restore-hint")}</span>
         </div>
       </div>
 
       {overview && overview.unavailableArtworks.length > 0 && (
         <p className="storage-warning">
-          有 {overview.unavailableArtworks.length} 个作品的作品库无法读取，历史与成品未计入以上数字。
+          {t("app.storage.unavailable-artworks-warning", { count: overview.unavailableArtworks.length })}
         </p>
       )}
 
       <div className="settings-section storage-section">
-        <div className="settings-section-title"><ChartPie aria-hidden="true" size={17} /><h3>库内分类占比</h3></div>
+        <div className="settings-section-title"><ChartPie aria-hidden="true" size={17} /><h3>{t("app.storage.category-share")}</h3></div>
         {total === 0 ? (
-          <p className="storage-muted">仓库暂无数据。</p>
+          <p className="storage-muted">{t("app.storage.no-data")}</p>
         ) : (
           <div className="storage-category-list">
             {categories.map((category) => {
@@ -306,8 +306,8 @@ export function RepositoryStoragePanel({
               return (
                 <div className="storage-category-row" key={category.kind}>
                   <div className="storage-category-copy">
-                    <strong>{CATEGORY_LABELS[category.kind]}</strong>
-                    <small>{category.fileCount} 个文件</small>
+                    <strong>{t(CATEGORY_LABELS[category.kind])}</strong>
+                    <small>{t("app.storage.category-files", { count: category.fileCount })}</small>
                   </div>
                   <span>{formatBytes(category.bytes)} · {percent.toFixed(1)}%</span>
                   <div className="storage-category-bar" aria-hidden="true">
@@ -320,36 +320,36 @@ export function RepositoryStoragePanel({
         )}
         {effectiveMode === "disk" && scan && (
           <div className="storage-other-breakdown">
-            <span>数据库与 WAL：{formatBytes(scan.otherBreakdown.sqliteBytes)}</span>
-            <span>仓库临时文件：{formatBytes(scan.otherBreakdown.tempBytes)}</span>
-            <span>未识别文件：{formatBytes(scan.otherBreakdown.unrecognizedBytes)}</span>
-            <span>升级残留：{formatBytes(scan.otherBreakdown.upgradeResidueBytes)}</span>
+            <span>{t("app.storage.breakdown-sqlite", { size: formatBytes(scan.otherBreakdown.sqliteBytes) })}</span>
+            <span>{t("app.storage.breakdown-temp", { size: formatBytes(scan.otherBreakdown.tempBytes) })}</span>
+            <span>{t("app.storage.breakdown-unrecognized", { size: formatBytes(scan.otherBreakdown.unrecognizedBytes) })}</span>
+            <span>{t("app.storage.breakdown-upgrade-residue", { size: formatBytes(scan.otherBreakdown.upgradeResidueBytes) })}</span>
           </div>
         )}
         {scan && scan.missingFiles.length > 0 && (
           <p className="storage-warning">
-            数据库记录了但磁盘上未找到：
+            {t("app.storage.missing-files-prefix")}
             {scan.missingFiles
-              .map((entry) => `${CATEGORY_LABELS[entry.kind]} ${entry.count}`)
-              .join("、")}
+              .map((entry) => t("app.storage.missing-file-item", { category: t(CATEGORY_LABELS[entry.kind]), count: entry.count }))
+              .join(t("app.storage.list-separator"))}
           </p>
         )}
         {scan && (scan.externalArtworks.length > 0 || scan.unavailableArtworks.length > 0) && (
           <p className="storage-muted">
             {scan.externalArtworks.length > 0
-              ? `另有 ${scan.externalArtworks.length} 个外置作品不在仓库目录里，未计入磁盘占用。`
+              ? t("app.storage.scan-external-note", { count: scan.externalArtworks.length })
               : ""}
             {scan.unavailableArtworks.length > 0
-              ? `${scan.externalArtworks.length > 0 ? " " : ""}${scan.unavailableArtworks.length} 个作品库无法读取，已跳过。`
+              ? `${scan.externalArtworks.length > 0 ? " " : ""}${t("app.storage.scan-unavailable-note", { count: scan.unavailableArtworks.length })}`
               : ""}
           </p>
         )}
       </div>
 
       <div className="settings-section storage-section">
-        <div className="settings-section-title"><Database aria-hidden="true" size={17} /><h3>库内作品占比与明细</h3></div>
+        <div className="settings-section-title"><Database aria-hidden="true" size={17} /><h3>{t("app.storage.artwork-share")}</h3></div>
         {sortedArtworks.length === 0 && unassignedBytes === 0 ? (
-          <p className="storage-muted">库里还没有作品数据。</p>
+          <p className="storage-muted">{t("app.storage.no-artwork-data")}</p>
         ) : (
           <div className="storage-artwork-list">
             {sortedArtworks.map((artwork) => {
@@ -358,10 +358,10 @@ export function RepositoryStoragePanel({
                 <details className="storage-artwork" key={artwork.artworkId}>
                   <summary>
                     <div className="storage-artwork-copy">
-                      <strong>{artwork.title}{artwork.trashed ? " · 回收站" : ""}</strong>
+                      <strong>{artwork.title}{artwork.trashed ? t("app.storage.trashed-suffix") : ""}</strong>
                       <small>
-                        {artwork.groupPath.length > 0 ? artwork.groupPath.join(" / ") : "根级"}
-                        {" · "}{artwork.branchCount} 个分支 · {artwork.nodeCount} 个节点
+                        {artwork.groupPath.length > 0 ? artwork.groupPath.join(" / ") : t("app.storage.root-group")}
+                        {t("app.storage.artwork-branch-count", { count: artwork.branchCount })}{t("app.storage.artwork-node-count", { count: artwork.nodeCount })}
                       </small>
                     </div>
                     <div className="storage-artwork-size">
@@ -374,25 +374,22 @@ export function RepositoryStoragePanel({
                       <details className="storage-branch" key={branch.branchId}>
                         <summary>
                           <span>{branch.title}</span>
-                          <small>{effectiveMode === "disk" ? "记录 " : ""}{formatBytes(branch.recordedBytes)}</small>
+                          <small>{effectiveMode === "disk" ? t("app.storage.recorded-prefix") : ""}{formatBytes(branch.recordedBytes)}</small>
                         </summary>
                         <div className="storage-branch-body">
                           <p className="storage-branch-summary">
-                            快照 {formatBytes(branch.snapshotBytes)} ·
-                            增量 {formatBytes(branch.deltaBytes)} ·
-                            成品 {formatBytes(branch.finalArtifactBytes)} ·
-                            认证 {formatBytes(branch.certificationBytes)}
+                            {t("app.storage.branch-summary", { snapshot: formatBytes(branch.snapshotBytes), delta: formatBytes(branch.deltaBytes), finalArtifact: formatBytes(branch.finalArtifactBytes), certification: formatBytes(branch.certificationBytes) })}
                           </p>
                           {branch.finalArtifact && (
                             <div className="storage-record-row">
-                              <span>最终成品</span>
+                              <span>{t("app.storage.category.final-artifact")}</span>
                               <small title={branch.finalArtifact.sourcePath}>{branch.finalArtifact.sourcePath}</small>
                               <strong>{formatBytes(branch.finalArtifact.byteSize)}</strong>
                             </div>
                           )}
                           {branch.certificationRecords.map((record) => (
                             <div className="storage-record-row" key={record.id}>
-                              <span>{record.title || "认证记录"}</span>
+                              <span>{record.title || t("app.storage.certification-record-fallback")}</span>
                               <small title={record.outputPath}>{record.outputPath}</small>
                               <strong>{formatBytes(record.outputBytes)}</strong>
                             </div>
@@ -402,15 +399,15 @@ export function RepositoryStoragePanel({
                               <div className="storage-node-copy">
                                 <strong>{node.title}</strong>
                                 <small>
-                                  {new Date(node.createdMs).toLocaleString()} ·
-                                  {node.isCheckpoint ? " 检查点" : " 普通节点"} ·
-                                  {node.hasSnapshot ? " 快照" : " 增量"}
+                                  {formatDateTime(node.createdMs, locale)} ·
+                                  {node.isCheckpoint ? t("app.storage.node-kind-checkpoint") : t("app.storage.node-kind-normal")} ·
+                                  {node.hasSnapshot ? t("app.storage.node-kind-snapshot") : t("app.storage.node-kind-delta")}
                                 </small>
                               </div>
                               <div className="storage-node-size">
-                                <span>逻辑 {formatBytes(node.logicalSize)}</span>
-                                <span>{node.hasSnapshot ? "快照文件" : "重建读取"} {formatBytes(node.chunkFileSize)}</span>
-                                <span>{node.chunkCount} 块</span>
+                                <span>{t("app.storage.logical-size", { size: formatBytes(node.logicalSize) })}</span>
+                                <span>{node.hasSnapshot ? t("app.storage.storage-kind-snapshot") : t("app.storage.storage-kind-rebuild")} {formatBytes(node.chunkFileSize)}</span>
+                                <span>{t("app.storage.chunk-count", { count: node.chunkCount })}</span>
                                 <span>{formatRatio(node.compressionRatio)}</span>
                               </div>
                             </div>
@@ -424,10 +421,10 @@ export function RepositoryStoragePanel({
                           const ddsBytes = ddsByBoard.get(board.boardId);
                           return (
                             <div className="storage-board-row" key={board.boardId}>
-                              <span>{board.name}{board.trashed ? " · 回收站" : ""}</span>
+                              <span>{board.name}{board.trashed ? t("app.storage.trashed-suffix") : ""}</span>
                               <small>
-                                {board.imageCount} 个条目
-                                {ddsBytes != null ? ` · ${formatBytes(ddsBytes)}` : " · 未扫描磁盘"}
+                                {t("app.storage.board-image-count", { count: board.imageCount })}
+                                {ddsBytes != null ? ` · ${formatBytes(ddsBytes)}` : t("app.storage.disk-not-scanned-suffix")}
                               </small>
                             </div>
                           );
@@ -441,11 +438,11 @@ export function RepositoryStoragePanel({
             {unassignedBytes > 0 && (
               <div className="storage-artwork is-unassigned">
                 <div className="storage-artwork-copy">
-                  <strong>未归属</strong>
+                  <strong>{t("app.storage.unassigned")}</strong>
                   <small>
                     {effectiveMode === "disk"
-                      ? "数据库、临时文件与未识别文件"
-                      : overview?.unassigned.map((entry) => CATEGORY_LABELS[entry.kind]).join("、")}
+                      ? t("app.storage.unassigned-disk-hint")
+                      : overview?.unassigned.map((entry) => t(CATEGORY_LABELS[entry.kind])).join(t("app.storage.list-separator"))}
                   </small>
                 </div>
                 <div className="storage-artwork-size">
@@ -459,39 +456,38 @@ export function RepositoryStoragePanel({
       </div>
 
       <div className="settings-section storage-section">
-        <div className="settings-section-title"><HardDrive aria-hidden="true" size={17} /><h3>外置作品</h3></div>
+        <div className="settings-section-title"><HardDrive aria-hidden="true" size={17} /><h3>{t("app.storage.external-section")}</h3></div>
         {externalArtworks.length === 0 ? (
-          <p className="storage-muted">没有外置作品。</p>
+          <p className="storage-muted">{t("app.storage.external-empty")}</p>
         ) : (
           <>
             <div className="storage-external-summary">
-              <span>{externalArtworks.length} 个作品 · 记录占用 {formatBytes(externalRecordedBytes)}</span>
+              <span>{t("app.storage.external-summary", { count: externalArtworks.length, size: formatBytes(externalRecordedBytes) })}</span>
               <span>
                 {externalOfflineCount > 0
-                  ? `${externalArtworks.length - externalOfflineCount} 个可达 · ${externalOfflineCount} 个当前不可达`
-                  : "全部可达"}
+                  ? t("app.storage.external-reachable-summary", { reachable: externalArtworks.length - externalOfflineCount, offline: externalOfflineCount })
+                  : t("app.storage.external-all-reachable")}
               </span>
               <button
                 className="secondary-button"
                 type="button"
                 onClick={onScanExternal}
                 disabled={busy || externalScanning}
-                title="只统计当前连着的外置作品，不会扫描整个磁盘"
+                title={t("app.storage.external-scan-hint")}
               >
                 {externalScanning
                   ? <LoaderCircle className="spin" aria-hidden="true" size={15} />
                   : <ScanLine aria-hidden="true" size={15} />}
-                {externalStorage ? "重新统计外置占用" : "统计外置占用"}
+                {externalStorage ? t("app.storage.external-rescan") : t("app.storage.external-scan")}
               </button>
             </div>
             <p className="storage-muted">
-              外置作品不在仓库目录里，所以不计入磁盘占用；实际占用需要手动统计，只算作品自己的文件。
-            </p>
+              {t("app.storage.external-hint")}</p>
             {externalCategories.length > 0 && (
               <div className="storage-other-breakdown">
                 {externalCategories.map((category) => (
                   <span key={category.kind}>
-                    {CATEGORY_LABELS[category.kind]}：{formatBytes(category.bytes)}
+                    {t(CATEGORY_LABELS[category.kind])}{t("app.storage.colon")}{formatBytes(category.bytes)}
                   </span>
                 ))}
               </div>
@@ -502,19 +498,19 @@ export function RepositoryStoragePanel({
                 return (
                   <div className="storage-external-row" key={artwork.artworkId}>
                     <div className="storage-artwork-copy">
-                      <strong>{artwork.title}{artwork.trashed ? " · 回收站" : ""}</strong>
+                      <strong>{artwork.title}{artwork.trashed ? t("app.storage.trashed-suffix") : ""}</strong>
                       <small title={artwork.storageRoot ?? undefined}>{artwork.storageRoot}</small>
                     </div>
                     <div className="storage-external-facts">
-                      <span>{artwork.reachable ? "可达" : "不可达"}</span>
-                      <span>记录 {formatBytes(artwork.recordedBytes)}</span>
+                      <span>{artwork.reachable ? t("app.storage.reachable") : t("app.storage.unreachable")}</span>
+                      <span>{t("app.storage.recorded-size", { size: formatBytes(artwork.recordedBytes) })}</span>
                       {usage && (
                         <span>
                           {usage.unavailableReason === null
-                            ? `作品数据 ${formatBytes(usage.managedBytes ?? 0)}`
+                            ? t("app.storage.work-data", { size: formatBytes(usage.managedBytes ?? 0) })
                             : translateUiText(usage.unavailableReason)}
                           {usage.unavailableReason === null && (usage.otherEntries ?? 0) > 0
-                            ? ` · 另有 ${usage.otherEntries} 个其它文件`
+                            ? t("app.storage.other-entries", { count: usage.otherEntries ?? 0 })
                             : ""}
                         </span>
                       )}
@@ -525,7 +521,7 @@ export function RepositoryStoragePanel({
             </div>
             {externalStorage && (
               <p className="storage-muted">
-                作品数据合计 {formatBytes(externalDiskBytes)}，不含作品文件夹里的其它文件。
+                {t("app.storage.external-total", { size: formatBytes(externalDiskBytes) })}
               </p>
             )}
           </>

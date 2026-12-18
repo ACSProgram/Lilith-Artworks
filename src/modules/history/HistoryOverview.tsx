@@ -5,6 +5,7 @@ import {
   buildHistoryTree, HISTORY_NODE_WIDTH_MAX, HISTORY_NODE_WIDTH_MIN,
 } from "./historyModel";
 import type { ArtworkHistory, HistoryNode } from "./types";
+import { useT } from "../../shared/i18n/index";
 
 interface HistoryOverviewProps {
   history: ArtworkHistory;
@@ -28,6 +29,7 @@ export function HistoryOverview({
   renderNode,
   onJump,
 }: HistoryOverviewProps) {
+  const t = useT();
   const roots = useMemo(() => buildHistoryTree(history.nodes), [history.nodes]);
 
   return <>
@@ -45,12 +47,12 @@ export function HistoryOverview({
     >
       <header>
         <div className="history-graph-title">
-          <strong>历史总览</strong>
-          <span>{history.nodes.length} 个节点 · {history.branches.length} 个分支</span>
+          <strong>{t("history.overview.title")}</strong>
+          <span>{t("history.graph.node-count", { count: history.nodes.length })}{t("history.graph.branch-count", { count: history.branches.length })}</span>
         </div>
         <div className="mindmap-controls">
-          <label title="调整历史节点卡片的最小宽度">
-            <span>节点宽度</span>
+          <label title={t("history.overview.node-width-hint")}>
+            <span>{t("history.overview.node-width")}</span>
             <input
               type="range"
               min={HISTORY_NODE_WIDTH_MIN}
@@ -61,25 +63,23 @@ export function HistoryOverview({
             />
             <output>{mindmapNodeWidth}px</output>
           </label>
-          <div className="segmented-control" aria-label="历史排列">
+          <div className="segmented-control" aria-label={t("history.overview.layout-aria-label")}>
             <button
               className={mindmapMode === "compact" ? "active" : ""}
               type="button"
               onClick={() => onMindmapModeChange("compact")}
             >
-              紧凑
-            </button>
+              {t("history.overview.mode-compact")}</button>
             <button
               className={mindmapMode === "timeline" ? "active" : ""}
               type="button"
               onClick={() => onMindmapModeChange("timeline")}
             >
-              时间轴
-            </button>
+              {t("history.overview.mode-timeline")}</button>
           </div>
         </div>
       </header>
-      {!history.nodes.length && <div className="history-empty">提交工作文件以创建第一个历史节点。</div>}
+      {!history.nodes.length && <div className="history-empty">{t("history.overview.empty-hint")}</div>}
       <Mindmap
         branches={roots}
         renderNode={renderNode}

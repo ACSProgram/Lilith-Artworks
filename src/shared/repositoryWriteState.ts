@@ -1,7 +1,8 @@
 import { IDLE_BACKUP_RUNTIME, useOptionalRuntimeProgress } from "./runtimeProgressContext";
-import { translateUiText } from "./i18n/uiText";
+import { t, translateUiText, useT } from "./i18n/index";
 
 export function useRepositoryWriteState() {
+  const t = useT();
   const runtime = useOptionalRuntimeProgress()?.runtime ?? IDLE_BACKUP_RUNTIME;
   const tasks = runtime.tasks ?? [];
   // 仓库级维护屏障只由全仓任务持有；作品作用域任务即使带了标记也只影响它自己，
@@ -16,21 +17,24 @@ export function useRepositoryWriteState() {
   };
 
   const blockedReason = exclusiveTask
-    ? `${translateUiText(exclusiveTask.progressLabel) || "仓库维护"}，仓库级维护期间所有作品写入暂不可用`
+    ? t("common.write-guard.repository-blocked", {
+      label: translateUiText(exclusiveTask.progressLabel) || t("common.write-guard.repository-maintenance"),
+    })
     : null;
 
   return { runtime, tasks, exclusiveTask, canWrite, blockedReason };
 }
 
 export function useWriteGuard({ artworkId, action }: { artworkId?: string | null; action: string }) {
+  const t = useT();
   const { canWrite, blockedReason, tasks } = useRepositoryWriteState();
   const blocked = !canWrite(artworkId);
   const scopedTask = tasks.find((task) => task.scope === "artwork" && task.artworkId === artworkId);
   const reason = blockedReason ?? (scopedTask
-    ? "该作品正在执行维护任务，稍后可继续"
+    ? t("common.write-guard.artwork-busy")
     : null);
   return {
     disabled: blocked,
-    title: blocked ? reason ?? `${action}暂不可用` : undefined,
+    title: blocked ? reason ?? t("common.write-guard.action-unavailable", { action }) : undefined,
   };
 }

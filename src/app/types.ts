@@ -1,5 +1,5 @@
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
-import type { UiText } from "../shared/i18n/uiText";
+import type { UiText } from "../shared/i18n/index";
 import type { ManagedUsageSummary } from "../shared/storageUsage";
 
 export type Theme = "system" | "light" | "dark";

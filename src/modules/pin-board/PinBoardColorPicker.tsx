@@ -5,6 +5,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
+import { useT } from "../../shared/i18n/index";
 
 interface Hsv {
   hue: number;
@@ -118,6 +119,7 @@ export function PinBoardColorPicker({
   value: string;
   onChange: (color: string) => void;
 }) {
+  const t = useT();
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
   const open = anchor !== null;
   const [hsv, setHsv] = useState<Hsv>(() => (
@@ -268,7 +270,7 @@ export function PinBoardColorPicker({
           ref={popoverRef}
           className="pin-board-color-popover"
           role="dialog"
-          aria-label="选择颜色"
+          aria-label={t("pin-board.color.choose")}
           style={{
             left: anchor.left,
             top: anchor.top,
@@ -280,7 +282,7 @@ export function PinBoardColorPicker({
             className="pin-board-color-area"
             role="slider"
             tabIndex={0}
-            aria-label="饱和度与亮度"
+            aria-label={t("pin-board.color.saturation-value")}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(hsv.value * 100)}
@@ -313,7 +315,7 @@ export function PinBoardColorPicker({
             className="pin-board-color-hue"
             role="slider"
             tabIndex={0}
-            aria-label="色相"
+            aria-label={t("pin-board.color.hue")}
             aria-valuemin={0}
             aria-valuemax={360}
             aria-valuenow={Math.round(hsv.hue)}
@@ -343,7 +345,7 @@ export function PinBoardColorPicker({
               value={hexDraft}
               maxLength={7}
               spellCheck={false}
-              aria-label="十六进制颜色"
+              aria-label={t("pin-board.color.hex")}
               onChange={(event) => {
                 const digits = event.target.value
                   .replace(/[^0-9a-f]/gi, "")
@@ -361,7 +363,7 @@ export function PinBoardColorPicker({
               }}
             />
           </div>
-          <div className="pin-board-color-presets" role="group" aria-label="预设颜色">
+          <div className="pin-board-color-presets" role="group" aria-label={t("pin-board.color.presets")}>
             {COLOR_PRESETS.map((preset) => (
               <button
                 key={preset}

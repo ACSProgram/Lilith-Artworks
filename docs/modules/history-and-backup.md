@@ -349,3 +349,4 @@ scan_repository_storage_disk
 - 节点卡片固定使用滑条给出的宽度并在所属子树内居中，父节点不会被多分支画布横向拉长；时间轴下沉节点的竖向连接线延伸到卡片顶部。
 - 窄布局下页面标题、分支选择、提交区和精简工具栏分行排列，长 Artwork 标题使用省略显示；未保存状态使用主题化警告色。
 - 全局设置快照统计当前未进回收站、未被成品锁定且启用自动备份的不同工作文件数；设置弹窗每次打开时刷新该统计。
+- 历史页的时间轴分组、上次检查/成功时间与节点日期统一用 `formatDateTime` / `formatDate` / `formatTime(ms, locale)` 格式化，locale 来自 `useLocale()`；时间轴按本地日期分组时也使用同一 locale。界面文案从 `src/shared/i18n` 的 `t` / `useT` 读取，key 位于 `locales/zh-CN/history.json`；`historyDefaultTitles.ts` 中的 `AUTOMATIC_TITLE` / `MANUAL_TITLE` 用于与后端持久化的默认标题比对，不是展示文案，保留为数据常量。

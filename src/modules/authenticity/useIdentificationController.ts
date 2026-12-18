@@ -13,6 +13,7 @@ import type {
   PreviewImage,
 } from "./types";
 import type { TileRequest } from "./previewTile";
+import { t } from "../../shared/i18n/index";
 
 interface IdentificationControllerOptions {
   onError: Notify;
@@ -50,7 +51,7 @@ export function useIdentificationController({ onError }: IdentificationControlle
   const choose = useCallback(async () => {
     const selected = await open({
       multiple: false,
-      filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "tif", "tiff"] }],
+      filters: [{ name: t("authenticity.identification.default-file-label"), extensions: ["png", "jpg", "jpeg", "webp", "tif", "tiff"] }],
     });
     if (typeof selected !== "string") return;
     await runPreview(async () => {
@@ -141,7 +142,7 @@ export function useIdentificationController({ onError }: IdentificationControlle
   // 框选放大镜：识别页的取样源是待识别图片本身（仓库之外的外部文件），
   // 由后端按同一条路径授权检查访问。
   const previewLoupe = useCallback((tile: TileRequest) => {
-    if (!path) return Promise.reject(new Error("尚未选择待识别图片"));
+    if (!path) return Promise.reject(new Error(t("authenticity.identification.no-image-chosen")));
     return authenticityApi.previewTile({ source: "external", cacheToken: null, branchId: null, path, ...tile });
   }, [path]);
 

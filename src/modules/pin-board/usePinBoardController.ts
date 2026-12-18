@@ -24,6 +24,7 @@ import type {
   PinBoardTransferProgress,
   PinBoardView,
 } from "./types";
+import { t } from "../../shared/i18n/index";
 
 export interface PinBoardControllerOptions {
   artworkId: string;
@@ -343,7 +344,7 @@ export function usePinBoardController({
     // 移入回收站会推进画板 revision：导入正在写这块画板时，原生那笔长事务会被判成
     // 「画板已被其他窗口修改」，提示还指向错误的原因。与排序一样在传输期间让路。
     if (transfers.isTransferBusy()) {
-      setStatus("画板正在导入或导出，稍后再操作");
+      setStatus(t("pin-board.status.transfer-busy"));
       return;
     }
     try {
@@ -395,7 +396,7 @@ export function usePinBoardController({
       await refreshBoards();
       if (artworkIdRef.current !== artworkId) return;
       if (report.pendingCount > 0) {
-        setStatus(`画板已删除，但有 ${report.pendingCount} 个图片文件仍待清理，将在下次启动时重试。`);
+        setStatus(t("pin-board.status.deleted-pending-cleanup", { count: String(report.pendingCount) }));
       }
     } catch (error) {
       setStatus(errorMessage(error));
@@ -408,7 +409,7 @@ export function usePinBoardController({
       await refreshBoards();
       if (artworkIdRef.current !== artworkId) return;
       if (report.pendingCount > 0) {
-        setStatus(`回收站已清空，但有 ${report.pendingCount} 个图片文件仍待清理，将在下次启动时重试。`);
+        setStatus(t("pin-board.status.trash-empty-pending-cleanup", { count: String(report.pendingCount) }));
       }
     } catch (error) {
       setStatus(errorMessage(error));
@@ -438,7 +439,7 @@ export function usePinBoardController({
     if (items.length === 0) return;
     clipboardRef.current = items;
     setClipboardCount(items.length);
-    setStatus(`已复制 ${items.length} 个条目`);
+    setStatus(t("pin-board.status.copied-items", { count: String(items.length) }));
   }, []);
 
   /**
@@ -456,9 +457,9 @@ export function usePinBoardController({
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": new Blob([buffer], { type: "image/png" }) }),
       ]);
-      setStatus("已复制图片到系统剪贴板");
+      setStatus(t("pin-board.status.copied-image"));
     } catch (error) {
-      setStatus(`无法复制图片到系统剪贴板：${errorMessage(error)}`);
+      setStatus(t("pin-board.status.copy-image-failed", { reason: String(errorMessage(error)) }));
     }
   }, [artworkId, selected]);
 
@@ -473,7 +474,7 @@ export function usePinBoardController({
     if (!current || current.interactionState.transferLocked) return;
     // 导入/导出正占着原生写事务：这时发粘贴只会撞 revision 冲突，直接说明。
     if (transfers.isTransferBusy()) {
-      setStatus("画板正在导入或导出，稍后再粘贴");
+      setStatus(t("pin-board.status.paste-busy"));
       return;
     }
     // 粘贴命令同样异步落库并推进 revision：期间画板临时只读，既不让画布在命令
@@ -489,7 +490,7 @@ export function usePinBoardController({
         centerY,
         revision,
       );
-    }, (count) => `已粘贴 ${count} 个条目`).finally(() => {
+    }, (count) => t("pin-board.status.pasted-items", { count: String(count) })).finally(() => {
       current.setTransferLocked(false);
       setInteraction(current.interactionState);
     });

@@ -15,6 +15,7 @@ import type {
   MoveLibraryNodesRequest,
   TrashExternalArtwork,
 } from "./types";
+import { t } from "../../shared/i18n/index";
 
 const EMPTY_TREE: LibraryTree = { nodes: [], groupCount: 0, artworkCount: 0 };
 const EXPANDED_STORAGE_KEY = "lilith-artworks:library:expanded";
@@ -269,7 +270,7 @@ export function useLibraryController({
   const applyCleanupReport = useCallback((report: CleanupReport) => {
     setCleanupFailures(report.failures);
     if (report.failures.length > 0) {
-      onError(`元数据已删除，但有 ${report.failures.length} 个文件清理失败；可在回收站中重试。`, "warning");
+      onError(t("library.cleanup.failure-notice", { count: String(report.failures.length) }), "warning");
     }
   }, [onError]);
 

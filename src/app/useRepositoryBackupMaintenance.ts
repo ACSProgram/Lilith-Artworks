@@ -6,6 +6,7 @@ import { useRequestEpoch } from "../shared/useRequestEpoch";
 import type { ExternalArtworkStorage, RepositoryBackupReport } from "./types";
 import type { SettingsController } from "./useSettingsController";
 import type { Notify, SettingsOperation } from "./useSettingsOperationRunner";
+import { t } from "../shared/i18n/index";
 
 /**
  * 设置页展示的「最近一次整仓备份」：命令返回的报告加上完成时间。本次运行的结果与
@@ -148,7 +149,7 @@ export function useRepositoryBackupMaintenance(
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "选择备份保存位置",
+      title: t("app.startup.choose-backup-destination"),
     });
     if (typeof selected !== "string") return;
     const includedIds = backupExternalArtworks === null
@@ -158,19 +159,19 @@ export function useRepositoryBackupMaintenance(
       const report = await appApi.createRepositoryBackup(selected, includedIds);
       setLastRepositoryBackup({ report, completedAtMs: Date.now() });
       const reclaimed = report.reclaimedStagingDirectories > 0
-        ? `，并清理了 ${report.reclaimedStagingDirectories} 个上次备份残留的临时文件夹`
+        ? t("app.backup-maint.reclaimed", { count: report.reclaimedStagingDirectories })
         : "";
       const reclaimFailed = report.failedStagingDirectories > 0
-        ? `（另有 ${report.failedStagingDirectories} 个备份临时文件夹没能清理，不影响本次备份）`
+        ? t("app.backup-maint.reclaim-failed", { count: report.failedStagingDirectories })
         : "";
       const external = report.externalIncludedArtworks > 0
-        ? `，并包含 ${report.externalIncludedArtworks} 个外置作品`
+        ? t("app.backup-maint.external-included", { count: report.externalIncludedArtworks })
         : "";
       const externalExcluded = report.externalExcludedArtworks > 0
-        ? `；${report.externalExcludedArtworks} 个外置作品未包含`
+        ? t("app.backup-maint.external-excluded", { count: report.externalExcludedArtworks })
         : "";
       notify(
-        `备份已校验：${report.fileCount} 个文件、${report.historyNodes} 个历史节点${external}${reclaimed}${reclaimFailed}${externalExcluded}。恢复时选择 ${report.repositoryPath}`,
+        t("app.backup-maint.validated", { files: report.fileCount, nodes: report.historyNodes, details: external + reclaimed + reclaimFailed + externalExcluded, path: report.repositoryPath }),
         report.failedStagingDirectories > 0 ? "warning" : "success",
       );
     });

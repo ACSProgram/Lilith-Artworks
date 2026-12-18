@@ -8,6 +8,7 @@ import type {
 import { tileOverlayStyle, type TileRequest } from "./previewTile";
 import { usePreviewTiles } from "./usePreviewTiles";
 import { usePreviewViewport } from "./usePreviewViewport";
+import { useT } from "../../shared/i18n/index";
 
 interface PublicationPreviewDialogProps {
   preview: PublicationPreview;
@@ -22,6 +23,7 @@ interface PublicationPreviewDialogProps {
 }
 
 export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlocked = false, publishBlockedReason, onRequestTile, onBack, onCancel, onPublish }: PublicationPreviewDialogProps) {
+  const t = useT();
   const view = usePreviewViewport(preview);
   const { tile, desiredTileKey } = usePreviewTiles({
     preview,
@@ -37,14 +39,14 @@ export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlo
   return <div className="dialog-backdrop publication-preview-backdrop" onMouseDown={() => { if (!busy) onBack(); }}>
     <section className="publication-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="publication-preview-title" onMouseDown={(event) => event.stopPropagation()}>
       <header>
-        <div><small>发布前检查</small><h2 id="publication-preview-title">导出预览</h2><span>{preview.sourceWidth} x {preview.sourceHeight} · {formatBytes(preview.outputBytes)} · {preview.cacheHit ? "复用缓存" : `渲染 ${preview.renderMs} ms / 编码 ${preview.encodeMs} ms`}</span></div>
+        <div><small>{t("authenticity.preview.eyebrow")}</small><h2 id="publication-preview-title">{t("authenticity.preview.export-title")}</h2><span>{preview.sourceWidth} x {preview.sourceHeight} · {formatBytes(preview.outputBytes)} · {preview.cacheHit ? t("authenticity.preview.cache-hit") : t("authenticity.preview.render-encode", { render: String(preview.renderMs), encode: String(preview.encodeMs) })}</span></div>
         <div className="preview-zoom-controls">
-          <button className="icon-button" type="button" title="缩小" onClick={view.zoomOut}><ZoomOut size={16} /></button>
-          <button className="zoom-value" type="button" title="按原始像素显示（100% 为 1:1）" onClick={view.zoomToActualSize}>{Math.round(view.effectiveZoom * 100)}%</button>
-          <button className="icon-button" type="button" title="放大" onClick={view.zoomIn}><ZoomIn size={16} /></button>
-          <button className="icon-button" type="button" title="适应窗口" onClick={view.resetZoom}><Maximize2 size={16} /></button>
-          <button className={`icon-button${view.showOriginal ? " active" : ""}`} type="button" title={view.showOriginal ? "显示压缩预览" : "显示原图"} disabled={view.imageSwitching} onClick={() => void view.toggleOriginal()}><ImageIcon size={16} /></button>
-          <button className="icon-button" type="button" title="关闭预览" disabled={busy} onClick={onBack}><X size={17} /></button>
+          <button className="icon-button" type="button" title={t("authenticity.preview.zoom-out")} onClick={view.zoomOut}><ZoomOut size={16} /></button>
+          <button className="zoom-value" type="button" title={t("authenticity.preview.actual-size")} onClick={view.zoomToActualSize}>{Math.round(view.effectiveZoom * 100)}%</button>
+          <button className="icon-button" type="button" title={t("authenticity.preview.zoom-in")} onClick={view.zoomIn}><ZoomIn size={16} /></button>
+          <button className="icon-button" type="button" title={t("authenticity.preview.fit-window")} onClick={view.resetZoom}><Maximize2 size={16} /></button>
+          <button className={`icon-button${view.showOriginal ? " active" : ""}`} type="button" title={view.showOriginal ? t("authenticity.preview.show-compressed") : t("authenticity.preview.show-original")} disabled={view.imageSwitching} onClick={() => void view.toggleOriginal()}><ImageIcon size={16} /></button>
+          <button className="icon-button" type="button" title={t("authenticity.preview.close")} disabled={busy} onClick={onBack}><X size={17} /></button>
         </div>
       </header>
       <div className="publication-preview-stage">
@@ -63,7 +65,7 @@ export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlo
               className="publication-preview-image"
               style={{ width: `${view.displayWidth}px`, height: `${view.displayHeight}px` }}
             >
-              <img ref={view.imageRef} src={image.dataUrl} alt={view.showOriginal ? "原始成品预览" : "导出预览"} draggable={false} onLoad={view.syncViewport} style={{ width: `${view.displayWidth}px`, height: `${view.displayHeight}px` }} />
+              <img ref={view.imageRef} src={image.dataUrl} alt={view.showOriginal ? t("authenticity.preview.original-alt") : t("authenticity.preview.export-title")} draggable={false} onLoad={view.syncViewport} style={{ width: `${view.displayWidth}px`, height: `${view.displayHeight}px` }} />
               {tile && tile.key === desiredTileKey && <img
                 className="publication-preview-tile"
                 src={tile.image.dataUrl}
@@ -76,7 +78,7 @@ export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlo
         </div>
         {view.navigable && view.navigationRect && <div
           className="publication-preview-navigator"
-          title="拖动以定位预览区域"
+          title={t("authenticity.preview.navigator-title")}
           style={{ aspectRatio: `${image.width} / ${image.height}` }}
           {...view.navigatorPointerHandlers}
         >
@@ -84,7 +86,7 @@ export function PublicationPreviewDialog({ preview, busy, cancelling, publishBlo
           <span style={{ left: `${view.navigationRect.left}%`, top: `${view.navigationRect.top}%`, width: `${view.navigationRect.width}%`, height: `${view.navigationRect.height}%` }} />
         </div>}
       </div>
-      <footer><span>{busy ? (cancelling ? "正在安全取消；已开始的原子发布收尾不会中断。" : "正在写入 C2PA；时间戳服务最长等待 30 秒。") : view.showOriginal ? "当前显示原始成品，用于快速对比；放大后叠加源分辨率局部。" : "缩略图使用正式发布的背景合成、TrustMark 与 JPEG 编码参数；放大后叠加源分辨率局部。"}</span><div><button className="secondary-button" type="button" disabled={busy} onClick={onBack}>返回调整</button><button className={busy ? "secondary-button" : "primary-button"} type="button" disabled={cancelling || (!busy && publishBlocked)} title={!busy && publishBlocked ? publishBlockedReason : undefined} onClick={busy ? onCancel : onPublish}>{busy ? (cancelling ? <LoaderCircle className="spin" size={16} /> : <X size={16} />) : <ImageDown size={16} />}{busy ? (cancelling ? "正在取消" : "取消签名") : "签名并发布"}</button></div></footer>
+      <footer><span>{busy ? (cancelling ? t("authenticity.preview.cancel-safe-status") : t("authenticity.preview.publishing-status")) : view.showOriginal ? t("authenticity.preview.original-hint") : t("authenticity.preview.thumbnail-hint")}</span><div><button className="secondary-button" type="button" disabled={busy} onClick={onBack}>{t("authenticity.preview.back")}</button><button className={busy ? "secondary-button" : "primary-button"} type="button" disabled={cancelling || (!busy && publishBlocked)} title={!busy && publishBlocked ? publishBlockedReason : undefined} onClick={busy ? onCancel : onPublish}>{busy ? (cancelling ? <LoaderCircle className="spin" size={16} /> : <X size={16} />) : <ImageDown size={16} />}{busy ? (cancelling ? t("authenticity.preview.cancelling") : t("authenticity.preview.cancel-signing")) : t("authenticity.preview.sign-and-publish")}</button></div></footer>
     </section>
   </div>;
 }

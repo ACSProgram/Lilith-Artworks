@@ -3,9 +3,10 @@ import { useEffect } from "react";
 import { formatProgressPercent } from "../shared/format";
 import { useRuntimeProgress } from "../shared/runtimeProgressContext";
 import { useRepositoryWriteState } from "../shared/repositoryWriteState";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, useT } from "../shared/i18n/index";
 
 export function RepositoryWriteBanner() {
+  const t = useT();
   const { exclusiveTask } = useRepositoryWriteState();
   const { cancel, cancelPending, refresh } = useRuntimeProgress();
   useEffect(() => {
@@ -25,17 +26,17 @@ export function RepositoryWriteBanner() {
   const progress = exclusiveTask.progressTotal > 0
     ? formatProgressPercent(exclusiveTask.progressCurrent, exclusiveTask.progressTotal)
     : null;
-  const label = translateUiText(exclusiveTask.progressLabel) || "仓库维护进行中";
+  const label = translateUiText(exclusiveTask.progressLabel) || t("app.write-banner.default-title");
 
   return (
     <aside className="repository-write-banner" role="status" aria-live="polite">
       <LoaderCircle className="spin" aria-hidden="true" size={16} />
-      <span>{label}{progress === null ? " · 仓库级维护期间所有作品写入暂不可用" : ` · ${progress} · 仓库级维护期间所有作品写入暂不可用`}</span>
+      <span>{label}{progress === null ? t("app.write-banner.unavailable-suffix") : t("app.write-banner.unavailable-suffix-progress", { progress: String(progress) })}</span>
       <button
         className="icon-button"
         type="button"
-        title="取消当前操作"
-        aria-label="取消当前操作"
+        title={t("app.operation.cancel-aria")}
+        aria-label={t("app.operation.cancel-aria")}
         disabled={cancelPending}
         onClick={() => void cancel(exclusiveTask.operationId)}
       >

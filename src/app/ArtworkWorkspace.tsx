@@ -13,6 +13,7 @@ import { useArtworkSummary } from "../modules/history/useArtworkSummary";
 import { PinBoardModule } from "../modules/pin-board/PinBoardModule";
 import type { PinBoardModuleSettings } from "../modules/pin-board/types";
 import type { CleanupReport } from "../shared/fileCleanup";
+import { useT } from "../shared/i18n/index";
 
 type WorkspaceView = "history" | "publish" | "identify" | "pin-board";
 
@@ -74,6 +75,7 @@ export function ArtworkWorkspace({
   onRetryFileCleanup,
   historyCache,
 }: ArtworkWorkspaceProps) {
+  const t = useT();
   const [state, setState] = useState<WorkspaceState>(() => makeWorkspaceState(artworkId, historyCache, initialView, initialBranchId));
   // 在渲染期同步，React 会丢弃这次输出并立即用新状态重画：不会产生旧作品内容的中间帧。
   if (state.artworkId !== artworkId) setState(makeWorkspaceState(artworkId, historyCache, initialView, initialBranchId));
@@ -126,11 +128,11 @@ export function ArtworkWorkspace({
   const setBranchId = (next: string | null) => setState((current) => ({ ...current, branchId: next }));
 
   return <div className="artwork-workspace">
-    <nav className="artwork-tabs" aria-label="Artwork 工作区">
-      <button className={view === "pin-board" ? "active" : ""} type="button" onClick={() => setView("pin-board")}><Images size={16} />素材板</button>
-      <button className={view === "history" ? "active" : ""} type="button" onClick={() => setView("history")}><GitCommitVertical size={16} />版本历史</button>
-      <button className={view === "publish" ? "active" : ""} type="button" onClick={() => setView("publish")}><ShieldCheck size={16} />发布与认证</button>
-      <button className={view === "identify" ? "active" : ""} type="button" onClick={() => setView("identify")}><Fingerprint size={16} />识别与溯源</button>
+    <nav className="artwork-tabs" aria-label={t("app.workspace.aria-label")}>
+      <button className={view === "pin-board" ? "active" : ""} type="button" onClick={() => setView("pin-board")}><Images size={16} />{t("app.workspace.tab-pin-board")}</button>
+      <button className={view === "history" ? "active" : ""} type="button" onClick={() => setView("history")}><GitCommitVertical size={16} />{t("app.workspace.tab-history")}</button>
+      <button className={view === "publish" ? "active" : ""} type="button" onClick={() => setView("publish")}><ShieldCheck size={16} />{t("app.workspace.tab-publish")}</button>
+      <button className={view === "identify" ? "active" : ""} type="button" onClick={() => setView("identify")}><Fingerprint size={16} />{t("app.workspace.tab-identify")}</button>
     </nav>
     <div className="artwork-view">
       {/* 三个标签页同一时刻只挂一个，共用一个边界：崩掉只影响当前页，切到别的标签页
@@ -138,7 +140,7 @@ export function ArtworkWorkspace({
       <ErrorBoundary
         label={`artwork-view:${view}`}
         resetKeys={[artworkId, view]}
-        fallback={(state) => <SectionErrorFallback title="当前页面渲染出错" {...state} />}
+        fallback={(state) => <SectionErrorFallback title={t("app.workspace.section-render-error")} {...state} />}
       >
         {/* 切换作品时按 key={artworkId} 整块重置这三个标签页，与过去整棵工作区重挂载的行为一致；
             素材板窗格不带 key，跨作品保留渲染器与 GPU 设备（见文档 keep-alive 语义）。 */}
@@ -161,7 +163,7 @@ export function ArtworkWorkspace({
         <ErrorBoundary
           label={`pin-board:${artworkId}`}
           resetKeys={[artworkId]}
-          fallback={(state) => <SectionErrorFallback title="素材板渲染出错" {...state} />}
+          fallback={(state) => <SectionErrorFallback title={t("app.workspace.pin-board-render-error")} {...state} />}
         >
           <PinBoardModule
             artworkId={artworkId}

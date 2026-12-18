@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState } from "react";
 import { errorMessage } from "../../shared/errors";
 import type { NoticeTone } from "../../shared/notice";
+import { t, type MessageKey } from "../../shared/i18n/index";
 
 export type AuthenticityOperationKind = "preview" | "publish";
 
-const CANCELLED_MESSAGE: Record<AuthenticityOperationKind, string> = {
-  preview: "质量预览已取消。",
-  publish: "签名发布已取消。",
+/** 模块级只保存 key，实际翻译在调用时读取当前界面语言。 */
+const CANCELLED_MESSAGE_KEYS: Record<AuthenticityOperationKind, MessageKey> = {
+  preview: "authenticity.operation.preview-cancelled",
+  publish: "authenticity.operation.publish-cancelled",
 };
 
 interface OperationState {
@@ -69,7 +71,7 @@ export function useAuthenticityOperation({
       completed: cancelled && !reportNow ? kind : null,
     };
     setCancelling(false);
-    if (reportNow) onError(CANCELLED_MESSAGE[kind], "info");
+    if (reportNow) onError(t(CANCELLED_MESSAGE_KEYS[kind]), "info");
   }, [onError]);
 
   const cancel = useCallback(async () => {
@@ -81,7 +83,7 @@ export function useAuthenticityOperation({
       if (accepted && kind) {
         if (state.current.completed === kind) {
           state.current.completed = null;
-          onError(CANCELLED_MESSAGE[kind], "info");
+          onError(t(CANCELLED_MESSAGE_KEYS[kind]), "info");
         } else if (state.current.active === kind) {
           state.current.notice = kind;
         }

@@ -5,6 +5,7 @@ import type { NormalizedRegion, PreviewImage } from "./types";
 import type { TileRequest } from "./previewTile";
 import { WATERMARK_MIN_STABLE_EDGE, watermarkSizeWarnings } from "./publicationValidation";
 import { RegionLoupe } from "./RegionLoupe";
+import { useT } from "../../shared/i18n/index";
 
 type ImageTarget = "publish" | "decode";
 
@@ -20,6 +21,7 @@ interface RegionEditorProps {
 }
 
 export function RegionEditor({ target, preview, regions, maxRegions, onChange, readOnly = false, loupe }: RegionEditorProps) {
+  const t = useT();
   const stageRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
@@ -83,7 +85,7 @@ export function RegionEditor({ target, preview, regions, maxRegions, onChange, r
     : [];
   return <div className={`region-stage${readOnly ? " read-only" : ""}`} ref={stageRef}>
     {frame && <div className="region-image-frame" style={frame}>
-      <img src={preview.dataUrl} alt={target === "publish" ? "最终成品预览" : "待识别图片预览"} draggable={false} />
+      <img src={preview.dataUrl} alt={target === "publish" ? t("authenticity.region-editor.publish-alt") : t("authenticity.region-editor.decode-alt")} draggable={false} />
       <div
         className="region-layer"
         onPointerDown={onPointerDown}
@@ -92,8 +94,8 @@ export function RegionEditor({ target, preview, regions, maxRegions, onChange, r
         onPointerCancel={finish}
         onPointerLeave={() => setPointer(null)}
       >
-        {regions.map((region, index) => <div className="region-box" style={style(region)} key={`${region.x}-${region.y}-${index}`}><span>{target === "publish" ? `区域 ${index + 1}` : "识别区域"}</span>{target === "publish" && !readOnly && <button type="button" title="移除区域" onPointerDown={(event) => event.stopPropagation()} onClick={() => onChange(regions.filter((_, item) => item !== index))}><X size={12} /></button>}</div>)}
-        {draft && <div className="region-box draft" style={style(draft)}><span>框选中</span></div>}
+        {regions.map((region, index) => <div className="region-box" style={style(region)} key={`${region.x}-${region.y}-${index}`}><span>{target === "publish" ? t("authenticity.region-editor.region-label", { index: String(index + 1) }) : t("authenticity.region-editor.decode-region-label")}</span>{target === "publish" && !readOnly && <button type="button" title={t("authenticity.region-editor.remove-region")} onPointerDown={(event) => event.stopPropagation()} onClick={() => onChange(regions.filter((_, item) => item !== index))}><X size={12} /></button>}</div>)}
+        {draft && <div className="region-box draft" style={style(draft)}><span>{t("authenticity.region-editor.draft-label")}</span></div>}
       </div>
     </div>}
     {!readOnly && loupe && pointer && frame && stageSize && <RegionLoupe
@@ -107,7 +109,7 @@ export function RegionEditor({ target, preview, regions, maxRegions, onChange, r
       base={preview}
       request={loupe.request}
     />}
-    {target === "publish" && regions.length > 0 && !readOnly && <button className="clear-regions" type="button" onClick={() => onChange([])}><Trash2 size={13} />清除区域</button>}
-    {sizeWarnings.length > 0 && <p className="region-size-warning" role="status"><AlertCircle size={14} aria-hidden="true" /><span>{sizeWarnings.map(({ regionIndex }) => `区域 ${regionIndex + 1}`).join("、")} 的任一边小于 {WATERMARK_MIN_STABLE_EDGE} px，数字水印可能无法回读；发布仍会继续。</span></p>}
+    {target === "publish" && regions.length > 0 && !readOnly && <button className="clear-regions" type="button" onClick={() => onChange([])}><Trash2 size={13} />{t("authenticity.region-editor.clear-regions")}</button>}
+    {sizeWarnings.length > 0 && <p className="region-size-warning" role="status"><AlertCircle size={14} aria-hidden="true" /><span>{t("authenticity.region-editor.size-warning", { regions: sizeWarnings.map(({ regionIndex }) => t("authenticity.region-editor.region-label", { index: regionIndex + 1 })).join(t("authenticity.list-separator")), edge: WATERMARK_MIN_STABLE_EDGE })}</span></p>}
   </div>;
 }

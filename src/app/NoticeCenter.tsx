@@ -8,6 +8,7 @@ import {
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import type { NoticeTone } from "../shared/notice";
 import { NoticeContext, type NoticeContextValue } from "./noticeContext";
+import { useT } from "../shared/i18n/index";
 
 const NOTICE_DURATION_MS = 7_000;
 
@@ -28,6 +29,7 @@ const NOTICE_ICONS: Record<NoticeTone, typeof AlertCircle> = {
  * 提示条本身固定渲染一次，避免多个页面复制同一段 DOM。
  */
 export function NoticeCenter({ children }: { children: ReactNode }) {
+  const t = useT();
   const [notice, setNotice] = useState<NoticeState | null>(null);
 
   useEffect(() => {
@@ -52,8 +54,8 @@ export function NoticeCenter({ children }: { children: ReactNode }) {
           role={notice.tone === "error" || notice.tone === "warning" ? "alert" : "status"}
         >
           <NoticeIcon aria-hidden="true" size={20} />
-          <div><strong>操作提示</strong><span>{notice.message}</span></div>
-          <button type="button" title="关闭提示" onClick={() => setNotice(null)}>
+          <div><strong>{t("app.notice.title")}</strong><span>{notice.message}</span></div>
+          <button type="button" title={t("app.notice.close")} onClick={() => setNotice(null)}>
             <X aria-hidden="true" size={16} />
           </button>
           <i aria-hidden="true" />

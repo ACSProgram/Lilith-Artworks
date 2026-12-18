@@ -7,7 +7,7 @@ import type { MouseEvent } from "react";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import type { Notify } from "../../shared/notice";
 import { formatBytes, formatProgressPercent } from "../../shared/format";
-import { translateUiText } from "../../shared/i18n/uiText";
+import { translateUiText, useT, useLocale, formatDateTime } from "../../shared/i18n/index";
 import { ContextMenu } from "../../shared/ui/ContextMenu";
 import type { ContextMenuItem } from "../../shared/ui/ContextMenu";
 import {
@@ -56,6 +56,7 @@ export function HistoryModule({
   artworkId, selectedBranchId, refreshVersion = 0, onSelectBranch, onHistoryChanged,
   onError, onRevealPath, historyCache,
 }: HistoryModuleProps) {
+  const t = useT();
   const {
     history, loading, busy, runtime, visibleRuntime, backgroundTasks = [], commitError, clearCommitError,
     saveBranch, commitBranch,
@@ -63,6 +64,7 @@ export function HistoryModule({
     setCheckpoint, forkBranch, renameNode, readNodeFormat, readNodeThumbnail,
     refreshNodeThumbnail, cancelOperation,
   } = useHistoryController({ artworkId, refreshVersion, onHistoryChanged, onError, cache: historyCache });
+  const locale = useLocale();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [commitNote, setCommitNote] = useState("");
   const [commitFeedback, setCommitFeedback] = useState<string | null>(null);
@@ -79,7 +81,7 @@ export function HistoryModule({
   // 写操作要和后台任务共用运行锁，因此沿用 runtime.busy；草稿输入只在本页自己的
   // 或另一个前台用户操作进行时锁住，后台自动备份与空闲校验期间可以继续编辑，
   // 写回等锁释放后再发生。
-  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "历史写入" });
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: t("history.write-guard-action") });
   const writeLocked = busy || runtime.busy || repositoryWriteGuard.disabled;
   const draftLocked = busy || (runtime.busy && runtime.taskKind === "userOperation");
 
@@ -160,8 +162,8 @@ export function HistoryModule({
     setCommitNote("");
     if (result.historyId) setSelectedNodeId(result.historyId);
     setCommitFeedback(result.created
-      ? "提交成功，已创建新的历史节点"
-      : "检查完成：当前内容已经是最新备份（可能已由自动备份记录）");
+      ? t("history.commit.created")
+      : t("history.commit.already-latest"));
   };
 
   const beginRestore = async (node: HistoryNode) => {
@@ -246,7 +248,7 @@ export function HistoryModule({
   // 正常路径下应用已在激活作品前读取历史并写入缓存，首帧即有数据；
   // 这里只兜底预读失败等异常路径。缓存命中时静默刷新，不整页替换。
   if (loading || !history) {
-    return <div className="history-loading"><LoaderCircle className="spin" size={18} />读取分支历史</div>;
+    return <div className="history-loading"><LoaderCircle className="spin" size={18} />{t("history.loading")}</div>;
   }
 
   const jumpToNode = (nodeId: string) => {
@@ -305,16 +307,16 @@ export function HistoryModule({
       <span className="history-node-copy">
         <strong>{node.title}</strong>
         {node.note && node.note !== node.title && <small>{node.note}</small>}
-        <small>{new Date(node.createdMs).toLocaleString()} · {formatBytes(node.logicalSize)} · Chunk {formatBytes(node.chunkFileSize)}</small>
+        <small>{formatDateTime(node.createdMs, locale)} · {formatBytes(node.logicalSize)} · Chunk {formatBytes(node.chunkFileSize)}</small>
         <code>{node.sha256}</code>
       </span>
       <span className="history-labels">
         {node.verifyIssue && <i className={`verify-issue-label ${node.verifyIssue}`}>{verifyIssueLabel(node.verifyIssue)}</i>}
         {heads.map((branch) => <i className={branch.id === selectedBranchId ? "current-branch-label" : undefined} key={branch.id}>{branch.title} HEAD</i>)}
-        {forks.map((branch) => <i className="fork-label" key={branch.id}>{branch.title} 分支起点</i>)}
-        {node.isCheckpoint && <i>检查点</i>}
-        {publishedCount > 0 && <i className="published-label">已发布 {publishedCount}</i>}
-        {selectedForCompact && <i className="selected-label">待精简</i>}
+        {forks.map((branch) => <i className="fork-label" key={branch.id}>{t("history.node.fork-origin", { title: branch.title })}</i>)}
+        {node.isCheckpoint && <i>{t("history.node.checkpoint")}</i>}
+        {publishedCount > 0 && <i className="published-label">{t("history.node.published-count", { count: publishedCount })}</i>}
+        {selectedForCompact && <i className="selected-label">{t("history.node.pending-compact")}</i>}
       </span>
     </button>;
   };
@@ -327,7 +329,7 @@ export function HistoryModule({
     if (unique) {
       items.push({
         key: "enter-branch",
-        label: `进入分支：${unique.title}`,
+        label: t("history.action.enter-branch", { title: String(unique.title) }),
         icon: <GitBranch size={15} />,
         onClick: () => enterBranch(unique),
       });
@@ -335,7 +337,7 @@ export function HistoryModule({
     for (const branch of children) {
       items.push({
         key: `delete-branch-${branch.id}`,
-        label: `删除分支：${branch.title}`,
+        label: t("history.action.delete-branch", { title: String(branch.title) }),
         icon: <Trash2 size={15} />,
         danger: true,
         onClick: () => setConfirmRequest({ kind: "delete-branch", node, branch }),
@@ -345,19 +347,19 @@ export function HistoryModule({
     items.push(
       {
         key: "edit-name",
-        label: "编辑节点名称",
+        label: t("history.action.edit-node-name"),
         icon: <Pencil size={15} />,
         onClick: () => setEditOpen(true),
       },
       {
         key: "fork",
-        label: "从此处创建分支",
+        label: t("history.action.fork-from-node"),
         icon: <GitFork size={15} />,
         onClick: () => setForkOpen(true),
       },
       {
         key: "restore",
-        label: "恢复到文件",
+        label: t("history.action.restore-to-file"),
         icon: <Download size={15} />,
         onClick: () => void beginRestore(node),
       },
@@ -365,14 +367,14 @@ export function HistoryModule({
     items.push(node.isCheckpoint && isForcedCheckpoint(node, history)
       ? {
         key: "checkpoint",
-        label: "强制检查点",
+        label: t("history.action.force-checkpoint"),
         icon: <CircleDot size={15} />,
         disabled: true,
-        disabledTitle: "分支 head、分支起点和分叉点必须保留",
+        disabledTitle: t("history.action.force-checkpoint-disabled"),
       }
       : {
         key: "checkpoint",
-        label: node.isCheckpoint ? "取消检查点" : "设为检查点",
+        label: node.isCheckpoint ? t("history.action.unset-checkpoint") : t("history.action.set-checkpoint"),
         icon: <CircleDot size={15} />,
         onClick: () => setConfirmRequest({ kind: "checkpoint", node, enable: !node.isCheckpoint }),
       });
@@ -381,7 +383,7 @@ export function HistoryModule({
         { key: "separator-nodes", divider: true },
         {
           key: "delete-nodes",
-          label: "删除此节点及后续历史",
+          label: t("history.action.delete-subtree"),
           icon: <Trash2 size={15} />,
           danger: true,
           onClick: () => {
@@ -405,11 +407,11 @@ export function HistoryModule({
 
   return <div className={`history-workspace${compactMode ? " compacting" : ""}`}>
     <header className="history-header">
-      <div className="history-title"><span>Artwork 历史</span><h1>{history.artworkTitle}</h1></div>
+      <div className="history-title"><span>{t("history.header.title")}</span><h1>{history.artworkTitle}</h1></div>
       <div className="history-header-actions">
-        <div className="segmented-control" aria-label="历史视图">
-          <button className={view === "overview" ? "active" : ""} onClick={() => { setView("overview"); exitCompactMode(); }}>总览</button>
-          <button className={view === "branch" ? "active" : ""} onClick={() => setView("branch")}>当前分支</button>
+        <div className="segmented-control" aria-label={t("history.view.aria-label")}>
+          <button className={view === "overview" ? "active" : ""} onClick={() => { setView("overview"); exitCompactMode(); }}>{t("history.view.overview")}</button>
+          <button className={view === "branch" ? "active" : ""} onClick={() => setView("branch")}>{t("history.view.branch")}</button>
         </div>
         <select value={selectedBranchId ?? ""} onChange={(event) => {
           onSelectBranch(event.target.value);
@@ -419,7 +421,7 @@ export function HistoryModule({
           {history.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.title}</option>)}
         </select>
         {canResetArtwork && <details className="history-more-menu">
-          <summary className="icon-button" title="更多历史操作"><MoreVertical size={17} /></summary>
+          <summary className="icon-button" title={t("history.more.aria-label")}><MoreVertical size={17} /></summary>
           <div><button className="danger" type="button" disabled={writeLocked} onClick={(event) => {
             (event.currentTarget.closest("details") as HTMLDetailsElement).open = false;
             setConfirmRequest({
@@ -427,15 +429,15 @@ export function HistoryModule({
               branchCount: history.branches.length,
               nodeCount: history.nodes.length,
             });
-          }}><RotateCcw size={15} />重置作品历史</button></div>
+          }}><RotateCcw size={15} />{t("history.action.reset-artwork")}</button></div>
         </details>}
       </div>
       {visibleRuntime.busy && <OperationProgress runtime={visibleRuntime} onCancel={cancelOperation} />}
       {backgroundTasks.length > 0 && <details className="background-task-summary">
-        <summary>{backgroundTasks.length} 个后台任务</summary>
+        <summary>{t("history.background.task-count", { count: backgroundTasks.length })}</summary>
         <ul>{backgroundTasks.map((task) => <li key={task.operationId}>
-          <span>{translateUiText(task.progressLabel) || "正在处理"}</span>
-          <small>{task.artworkId ? `作品 ${task.artworkId}` : "跨作品"}</small>
+          <span>{translateUiText(task.progressLabel) || t("history.progress.working")}</span>
+          <small>{task.artworkId ? t("history.background.artwork-item", { artworkId: String(task.artworkId) }) : t("history.background.cross-artwork")}</small>
         </li>)}</ul>
       </details>}
     </header>
@@ -447,31 +449,31 @@ export function HistoryModule({
         {view === "branch" && selectedBranch.createdFromHistoryId && <button className="danger-button" type="button" disabled={writeLocked} onClick={() => {
           const origin = history.nodes.find((node) => node.id === selectedBranch.createdFromHistoryId);
           if (origin) setConfirmRequest({ kind: "delete-branch", node: origin, branch: selectedBranch });
-        }}><Trash2 size={15} />删除分支</button>}
+        }}><Trash2 size={15} />{t("history.action.delete-branch-button")}</button>}
       </div>
     </section>}
 
     <section className="history-toolbar">
       <div className="commit-block">
-        <label htmlFor="commit-note">主动提交</label>
+        <label htmlFor="commit-note">{t("history.commit.label")}</label>
         <div className="commit-control">
-          <input id="commit-note" value={commitNote} maxLength={500} placeholder="添加本次提交备注（可选）" disabled={!selectedBranch || !selectedBranch.sourcePath || selectedBranch.finalArtifactLocked || draftLocked} onChange={(event) => setCommitNote(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void commit(); }} />
-          <button className="primary-button" type="button" disabled={!selectedBranch || !selectedBranch.sourcePath || selectedBranch.finalArtifactLocked || writeLocked} onClick={() => void commit()}>{visibleRuntime.busy && visibleRuntime.activeBranchId === selectedBranch?.id ? <LoaderCircle className="spin" size={16} /> : <Play size={16} />}提交</button>
+          <input id="commit-note" value={commitNote} maxLength={500} placeholder={t("history.commit.note-placeholder")} disabled={!selectedBranch || !selectedBranch.sourcePath || selectedBranch.finalArtifactLocked || draftLocked} onChange={(event) => setCommitNote(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void commit(); }} />
+          <button className="primary-button" type="button" disabled={!selectedBranch || !selectedBranch.sourcePath || selectedBranch.finalArtifactLocked || writeLocked} onClick={() => void commit()}>{visibleRuntime.busy && visibleRuntime.activeBranchId === selectedBranch?.id ? <LoaderCircle className="spin" size={16} /> : <Play size={16} />}{t("history.commit.submit-button")}</button>
         </div>
-        {selectedBranch && !selectedBranch.sourcePath && <span className="commit-feedback muted" role="status">该分支未选择工作文件，自动备份与主动提交不可用。</span>}
+        {selectedBranch && !selectedBranch.sourcePath && <span className="commit-feedback muted" role="status">{t("history.commit.no-source-path-hint")}</span>}
         {commitFeedback && <span className="commit-feedback" role="status"><Check size={13} />{commitFeedback}</span>}
         {commitError && <span className="commit-feedback error" role="alert"><AlertTriangle size={13} />{commitError}</span>}
       </div>
-      {!compactMode && <button className="secondary-button" type="button" disabled={writeLocked || !selectedBranch || !branchLine.some((node) => canCompact(node, history))} onClick={startCompactMode}><ListCollapse aria-hidden="true" size={16} />精简当前分支</button>}
+      {!compactMode && <button className="secondary-button" type="button" disabled={writeLocked || !selectedBranch || !branchLine.some((node) => canCompact(node, history))} onClick={startCompactMode}><ListCollapse aria-hidden="true" size={16} />{t("history.compact.start")}</button>}
     </section>
 
     {compactMode && <div className="compact-mode-bar">
-      <ListCollapse aria-hidden="true" size={16} /><div><strong>精简 {selectedBranch?.title}</strong><span>选择当前分支上的普通中间节点</span></div>
-      <strong className="compact-count">{compactSelection.size} 个已选</strong>
+      <ListCollapse aria-hidden="true" size={16} /><div><strong>{t("history.compact.title", { title: selectedBranch?.title ?? "" })}</strong><span>{t("history.compact.hint")}</span></div>
+      <strong className="compact-count">{t("history.compact.selected-count", { count: compactSelection.size })}</strong>
       <button className="danger-button" type="button" disabled={!compactSelection.size || writeLocked} onClick={() => {
         setConfirmRequest({ kind: "compact", selectedCount: compactSelection.size });
-      }}><Trash2 size={15} />删除节点</button>
-      <button className="text-button" type="button" onClick={exitCompactMode}>退出</button>
+      }}><Trash2 size={15} />{t("history.compact.delete-nodes")}</button>
+      <button className="text-button" type="button" onClick={exitCompactMode}>{t("history.compact.exit")}</button>
     </div>}
 
     <div className={`history-main${view === "overview" && mindmapMode === "timeline" ? " with-timeline" : ""}`}>
@@ -539,10 +541,11 @@ export function HistoryModule({
 }
 
 function OperationProgress({ runtime, onCancel }: { runtime: BackupRuntimeStatus; onCancel: () => void }) {
+  const t = useT();
   const hasTotal = runtime.progressTotal > 0;
   return <div className="operation-progress" role="status">
-    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{translateUiText(runtime.progressLabel) || "正在处理"}</span><strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong></div>
+    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{translateUiText(runtime.progressLabel) || t("history.progress.working")}</span><strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : t("history.progress.preparing")}</strong></div>
     <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />
-    <button className="icon-button" type="button" title="取消当前操作" onClick={onCancel}><X size={15} /></button>
+    <button className="icon-button" type="button" title={t("history.progress.cancel-aria-label")} onClick={onCancel}><X size={15} /></button>
   </div>;
 }

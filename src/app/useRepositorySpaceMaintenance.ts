@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { appApi } from "./api";
 import { errorMessage } from "../shared/errors";
 import { formatBytes } from "../shared/format";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, t, useLocale } from "../shared/i18n/index";
 import { useRequestEpoch } from "../shared/useRequestEpoch";
 import { useRuntimeSubscription } from "../shared/useRuntimeSubscription";
 import {
@@ -53,6 +53,7 @@ export function useRepositorySpaceMaintenance(
   notify: Notify,
   runSettingsOperation: (operation: SettingsOperation, action: () => Promise<void>) => Promise<void>,
 ): RepositorySpaceMaintenance {
+  const locale = useLocale();
   const [pendingCleanup, setPendingCleanup] = useState<PendingCleanupEntry[]>([]);
   const [externalCleanupTarget, setExternalCleanupTarget] = useState<PendingCleanupEntry | null>(null);
   const [scanCandidates, setScanCandidates] = useState<UnreferencedScanCandidate[] | null>(null);
@@ -153,7 +154,7 @@ export function useRepositorySpaceMaintenance(
       const scan = await appApi.scanRepositoryStorageDisk();
       setStorageDiskScan(scan);
       await refreshStorageOverview();
-      notify(`磁盘占用扫描完成：${scan.fileCount} 个文件，共 ${formatBytes(scan.totalBytes)}。`, "success");
+      notify(t("app.space-maint.disk-scan-complete", { files: scan.fileCount, size: formatBytes(scan.totalBytes) }), "success");
     },
   ), [notify, refreshStorageOverview, runSettingsOperation]);
 
@@ -176,9 +177,8 @@ export function useRepositorySpaceMaintenance(
         const unavailable = usage.length - available.length;
         notify(
           usage.length === 0
-            ? "没有外置作品需要统计。"
-            : `外置作品占用：${available.length} 个可用，共 ${formatBytes(bytes)}；`
-              + `${unavailable} 个当前不可用。`,
+            ? t("app.space-maint.no-external")
+            : t("app.space-maint.external-usage", { available: available.length, size: formatBytes(bytes), unavailable }),
           usage.length === 0 ? "info" : unavailable > 0 ? "warning" : "success",
         );
       } finally {
@@ -200,16 +200,16 @@ export function useRepositorySpaceMaintenance(
         // 措辞只说“暂时无法访问”：跳过发生在读队列之前，无法断言这些作品
         // 到底有没有待清理的文件。
         const skipped = report.skippedArtworks > 0
-          ? `，另有 ${report.skippedArtworks} 个作品暂时无法访问，本次没有处理`
+          ? t("app.space-maint.skipped-artworks", { count: report.skippedArtworks })
           : "";
         if (report.failures.length > 0) {
-          notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${translateUiText(report.failures[0].error)}${skipped}`, "warning");
+          notify(t("app.space-maint.cleanup-failed", { cleaned: report.cleanedCount, failed: report.failures.length, error: translateUiText(report.failures[0].error), skipped }), "warning");
         } else if (report.cleanedCount > 0) {
-          notify(`已清理 ${report.cleanedCount} 个待清理文件${skipped}。`, report.skippedArtworks > 0 ? "warning" : "success");
+          notify(t("app.space-maint.cleanup-done", { cleaned: report.cleanedCount, skipped }), report.skippedArtworks > 0 ? "warning" : "success");
         } else if (report.skippedArtworks > 0) {
-          notify(`这次没有清理到文件${skipped}。`, "warning");
+          notify(t("app.space-maint.cleanup-nothing-skipped", { skipped }), "warning");
         } else {
-          notify("没有待清理的文件。", "info");
+          notify(t("app.space-maint.no-pending-files"), "info");
         }
       });
     } finally {
@@ -225,8 +225,8 @@ export function useRepositorySpaceMaintenance(
       setScanCandidates(candidates);
       notify(
         candidates.length > 0
-          ? `垃圾文件扫描完成：发现 ${candidates.length} 个可清理文件，请确认后清理。`
-          : "垃圾文件扫描完成：没有发现可清理的文件。",
+          ? t("app.space-maint.scan-complete-found", { count: candidates.length })
+          : t("app.space-maint.scan-complete-empty"),
         "success",
       );
     },
@@ -243,9 +243,9 @@ export function useRepositorySpaceMaintenance(
         setScanCandidates(null);
         await refreshPendingCleanup();
         if (report.failures.length > 0) {
-          notify(`已清理 ${report.cleanedCount} 个文件，${report.failures.length} 个文件未能删除，已加入待清理队列可重试。`, "warning");
+          notify(t("app.space-maint.purge-partial", { cleaned: report.cleanedCount, failed: report.failures.length }), "warning");
         } else {
-          notify(`已清理 ${report.cleanedCount} 个垃圾文件。`, "success");
+          notify(t("app.space-maint.purge-done", { cleaned: report.cleanedCount }), "success");
         }
       });
     } finally {
@@ -257,17 +257,15 @@ export function useRepositorySpaceMaintenance(
   const repositoryCleanupCount = pendingCleanup
     .filter((entry) => !isExternalCleanupEntry(entry)).length;
   const pendingCleanupSummary = useMemo(() => {
-    if (!settings.repository.ready) return "仓库不可用";
-    if (pendingCleanup.length === 0) return "没有待清理的文件";
+    if (!settings.repository.ready) return t("app.repository.unavailable");
+    if (pendingCleanup.length === 0) return t("app.space-maint.no-pending-short");
     const failed = pendingCleanup.filter((entry) => entry.lastError).length;
     const external = pendingCleanup.length - repositoryCleanupCount;
     const externalNote = external > 0
-      ? `，另有 ${external} 项在仓库之外，需逐条确认后清理`
+      ? t("app.space-maint.external-note", { count: external })
       : "";
-    return `共 ${pendingCleanup.length} 项待清理${
-      failed > 0 ? `，其中 ${failed} 项上次删除失败` : ""
-    }${externalNote}`;
-  }, [pendingCleanup, repositoryCleanupCount, settings.repository.ready]);
+    return t("app.space-maint.pending-summary", { count: pendingCleanup.length, failedNote: failed > 0 ? t("app.space-maint.pending-failed-note", { count: failed }) : "", externalNote });
+  }, [locale, pendingCleanup, repositoryCleanupCount, settings.repository.ready]);
 
   return {
     pendingCleanup,

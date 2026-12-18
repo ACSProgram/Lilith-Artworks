@@ -1,6 +1,7 @@
 import { ChevronRight, LoaderCircle } from "lucide-react";
 import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { useT } from "./i18n/index";
 
 /**
  * 拖到该比例即视为完成。留出余量，让「接近底部就松手」按取消处理，
@@ -24,7 +25,7 @@ export const SLIDE_FALLBACK_TRAVEL = 200;
  */
 export function SlideToConfirm({
   label,
-  doneLabel = "已确认",
+  doneLabel,
   icon,
   disabled = false,
   onConfirm,
@@ -38,6 +39,8 @@ export function SlideToConfirm({
   disabled?: boolean;
   onConfirm: () => void;
 }) {
+  const t = useT();
+  const completedLabel = doneLabel ?? t("common.slide.confirmed");
   const [progress, setProgress] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [completed, setCompleted] = useState(false);
@@ -120,7 +123,7 @@ export function SlideToConfirm({
     style={{ "--slide-progress": progress } as CSSProperties}
   >
     <span className="slide-confirm-fill" aria-hidden="true" />
-    <span className="slide-confirm-label">{completed ? doneLabel : label}</span>
+    <span className="slide-confirm-label">{completed ? completedLabel : label}</span>
     <div
       className="slide-confirm-thumb"
       ref={thumb}
@@ -131,7 +134,7 @@ export function SlideToConfirm({
       aria-valuemax={100}
       aria-valuenow={Math.round(progress * 100)}
       aria-disabled={disabled || undefined}
-      title="向右拖动滑块到底即可确认；键盘可按 → 键逐步推进"
+      title={t("common.slide.confirm-hint")}
       onPointerDown={beginDrag}
       onKeyDown={onKeyDown}
     >

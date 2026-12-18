@@ -36,6 +36,16 @@ entries for the reader; they are not a template every entry has to fill.
   `i18n:v1:` prefix while legacy plain-text rows still read back. Headless
   progress markers and checkpoints use stable ASCII stage ids, and the i18n guard
   script gains phase-two rules for progress and report channels.
+- The frontend now reads every user-visible string from the shared
+  `locales/zh-CN/*.json` catalogs through a small in-house runtime under
+  `src/shared/i18n`: components subscribe with `useT()`, event handlers and
+  non-component code use `t()`, structured backend `UiText` renders through the
+  same store, and dates and numbers go through locale-aware formatters instead
+  of hardcoded `"zh-CN"` or host-default `toLocale*`. English catalogs may omit
+  entries and fall back to Chinese. `check-i18n.mjs` now scans production
+  TS/TSX sources for hardcoded Chinese and counts frontend key references in the
+  migration audit and unused-key report, while the Chinese display text stays
+  unchanged.
 
 ## 0.4.0-beta.1 - 2026-12-18
 

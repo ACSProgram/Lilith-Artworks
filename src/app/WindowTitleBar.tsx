@@ -1,5 +1,6 @@
 import { Archive, Settings } from "lucide-react";
 import { WindowControls } from "./WindowControls";
+import { useT } from "../shared/i18n/index";
 
 interface WindowTitleBarProps {
   repositoryLabel: string;
@@ -23,6 +24,7 @@ export function WindowTitleBar({
   onOpenSettings,
   onError,
 }: WindowTitleBarProps) {
+  const t = useT();
   return <header className={`topbar${startupMode ? " topbar-startup" : ""}`} data-tauri-drag-region>
     {!startupMode && (
       <>
@@ -38,7 +40,7 @@ export function WindowTitleBar({
     )}
     <div className="topbar-actions">
       {settingsEnabled && !startupMode && (
-        <button className="icon-button settings-button" type="button" title="设置" onClick={onOpenSettings}>
+        <button className="icon-button settings-button" type="button" title={t("app.window.settings")} onClick={onOpenSettings}>
           <Settings aria-hidden="true" size={18} />
         </button>
       )}

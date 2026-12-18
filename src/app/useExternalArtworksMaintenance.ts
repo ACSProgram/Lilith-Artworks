@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { appApi } from "./api";
 import { formatBytes } from "../shared/format";
 import { errorMessage } from "../shared/errors";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, t } from "../shared/i18n/index";
 import { useAsyncOperation } from "../shared/useAsyncOperation";
 import { useRequestEpoch } from "../shared/useRequestEpoch";
 import type { ExternalArtworkDetail, ExternalMoveReport, ExternalRelocationReport } from "./types";
@@ -86,12 +86,12 @@ export function useExternalArtworksMaintenance(
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "选择这个作品所在的文件夹",
+      title: t("app.external-maint.choose-folder-title"),
     });
     if (typeof selected !== "string") return;
     await runSettingsOperation("external-relocate", async () => {
       const result = await appApi.relocateExternalArtwork(artworkId, selected);
-      notify(`「${result.title}」已重新定位到 ${result.to}`, "success");
+      notify(t("app.external-maint.relocated", { title: result.title, to: result.to }), "success");
       await refreshExternalArtworks();
     });
   }, [notify, refreshExternalArtworks, runSettingsOperation]);
@@ -101,8 +101,8 @@ export function useExternalArtworksMaintenance(
       directory: true,
       multiple: false,
       title: originalDirectory
-        ? `选择这些作品的新位置（原位置 ${originalDirectory}）`
-        : "选择包含外置作品的文件夹（例如备份包里的 external-artworks）",
+        ? t("app.external-maint.choose-relocation-title", { original: originalDirectory })
+        : t("app.external-maint.choose-batch-folder-title"),
       defaultPath: originalDirectory,
     });
     if (typeof selected !== "string") return;
@@ -110,17 +110,17 @@ export function useExternalArtworksMaintenance(
       const report = await appApi.relocateExternalArtworksInDirectory(selected);
       setLastExternalRelocation(report);
       const skipped: string[] = [];
-      if (report.failed.length > 0) skipped.push(`${report.failed.length} 个作品未能匹配新位置`);
+      if (report.failed.length > 0) skipped.push(t("app.external-maint.failed-count", { count: report.failed.length }));
       if (report.unmatchedCandidates.length > 0) {
-        skipped.push(`${report.unmatchedCandidates.length} 个文件夹与作品不符`);
+        skipped.push(t("app.external-maint.unmatched-count", { count: report.unmatchedCandidates.length }));
       }
       if (report.unreadableCandidates.length > 0) {
-        skipped.push(`${report.unreadableCandidates.length} 个文件夹无法读取`);
+        skipped.push(t("app.external-maint.unreadable-count", { count: report.unreadableCandidates.length }));
       }
       notify(
         skipped.length > 0
-          ? `已重新定位 ${report.relocated.length} 个作品；${skipped.join("，")}`
-          : `已重新定位 ${report.relocated.length} 个作品`,
+          ? t("app.external-maint.relocated-summary", { count: report.relocated.length, skipped: skipped.join(t("app.external-maint.list-separator")) })
+          : t("app.external-maint.relocated-only", { count: report.relocated.length }),
         skipped.length > 0 ? "warning" : "success",
       );
       await refreshExternalArtworks();
@@ -132,12 +132,12 @@ export function useExternalArtworksMaintenance(
       const report = await appApi.moveExternalArtworkToInternal(artworkId);
       setLastExternalMove(report);
       const cleanup = report.cleanupError
-        ? `；源文件夹里的作品数据未能全部清理：${translateUiText(report.cleanupError)}`
+        ? t("app.external-maint.cleanup-error", { reason: translateUiText(report.cleanupError) })
         : report.cleanupPending
-          ? "；源文件夹里剩余的作品数据仍在待清理队列"
+          ? t("app.external-maint.cleanup-pending")
           : "";
       notify(
-        `「${report.title}」已转到库内：${report.files} 个文件、${formatBytes(report.bytes)}${cleanup}`,
+        t("app.external-maint.moved", { title: report.title, files: report.files, size: formatBytes(report.bytes), cleanup }),
         cleanup ? "warning" : "success",
       );
       await refreshExternalArtworks();

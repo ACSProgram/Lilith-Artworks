@@ -22,6 +22,7 @@ import {
 } from "./strokeRender";
 import { imageBounds, intersects, viewportBounds, type Bounds, type Viewport } from "./geometry";
 import type { GpuState } from "./rendererGpu";
+import { t } from "../../shared/i18n/index";
 
 /**
  * 笔迹缓冲的超扫边距（视口宽高的比例）：四周各扩这么多，平移在这个范围内既不改
@@ -140,7 +141,7 @@ export class StrokeLayer {
     } catch (error) {
       if (!isCurrent() || token !== this.loadToken) return false;
       diagnosticsLog("warn", `pin-board strokes failed: boardId=${boardId}, error=${errorMessage(error)}`);
-      onError(`笔迹读取失败：${errorMessage(error)}`);
+      onError(t("pin-board.stroke.read-failed", { reason: String(errorMessage(error)) }));
       return false;
     }
   }
@@ -256,7 +257,7 @@ export class StrokeLayer {
         "warn",
         `pin-board stroke buffer failed: boardId=${options.boardId}, error=${errorMessage(error)}`,
       );
-      options.onError(`笔迹缓冲创建失败：${errorMessage(error)}`);
+      options.onError(t("pin-board.stroke.buffer-failed", { reason: String(errorMessage(error)) }));
       return false;
     }
   }

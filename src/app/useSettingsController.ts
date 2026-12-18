@@ -19,7 +19,7 @@ import {
   type DiagnosticsStatus,
 } from "../shared/diagnostics";
 import { errorMessage } from "../shared/errors";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, type MessageKey, useT } from "../shared/i18n/index";
 import type { Notify } from "../shared/notice";
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
 import type {
@@ -30,14 +30,14 @@ import type {
 
 export type SettingsPage = "general" | "repository" | "space" | "external" | "backup" | "pin-board" | "debug";
 
-export const SETTINGS_PAGES: Array<{ id: SettingsPage; label: string }> = [
-  { id: "general", label: "通用" },
-  { id: "repository", label: "仓储" },
-  { id: "space", label: "空间" },
-  { id: "external", label: "外置作品" },
-  { id: "backup", label: "备份" },
-  { id: "pin-board", label: "素材板" },
-  { id: "debug", label: "调试" },
+export const SETTINGS_PAGES: Array<{ id: SettingsPage; label: MessageKey }> = [
+  { id: "general", label: "settings.nav.general" },
+  { id: "repository", label: "settings.nav.repository" },
+  { id: "space", label: "settings.nav.space" },
+  { id: "external", label: "settings.nav.external" },
+  { id: "backup", label: "settings.nav.backup" },
+  { id: "pin-board", label: "settings.nav.pin-board" },
+  { id: "debug", label: "settings.nav.debug" },
 ];
 
 const EMPTY_REPOSITORY_STATUS: RepositoryStatus = {
@@ -109,6 +109,7 @@ export function useSettingsController(notify: Notify): SettingsController {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("general");
   const [busy, setBusy] = useState(true);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsStatus | null>(null);
+  const tr = useT();
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -171,10 +172,10 @@ export function useSettingsController(notify: Notify): SettingsController {
   }, []);
 
   const repositoryLabel = useMemo(() => {
-    if (repository.ready) return "仓库就绪";
-    if (repository.configured) return "仓库不可用";
-    return "尚未配置仓库";
-  }, [repository]);
+    if (repository.ready) return tr("app.repository.ready");
+    if (repository.configured) return tr("app.repository.unavailable");
+    return tr("app.repository.not-configured");
+  }, [repository, tr]);
 
   const pinBoardSettings = useMemo(() => ({
     arrangementGapRatio: snapshot?.settings.pinBoard?.arrangementGapRatio ?? PIN_BOARD_ARRANGEMENT_GAP_RATIO,

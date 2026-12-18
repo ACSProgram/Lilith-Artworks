@@ -30,6 +30,7 @@
 - 右键菜单与「新建」菜单都使用共享 `ContextMenu`：提供新建、导入作品文件夹、重命名和移到回收站，并统一 Escape、外部点击、滚动与窗口缩放关闭。服务端再次校验叶节点、循环移动和多选父子去重，不依赖前端保证数据完整性。
 - 「导入作品文件夹…」只出现在根级与分组节点上，导入目标是右键的分组本身（在“全部作品”上则导入到根级）。文件夹由系统对话框选择，命令再按 fs scope 授权一次；成功后展开目标分组并刷新作品树，失败原因直接显示在统一错误通道。
 - Library 不直接导入应用、History 或 Authenticity 模块。应用层注入 Artwork 工作区渲染器、文件清理重试和自动备份关闭通知的目标查询，并把认证记录或待处理分支转换为应用层导航目标；Library 只负责展开祖先、切换当前 Artwork 和保存定位目标。
+- 界面文案从 `src/shared/i18n` 取 `t` / `useT`，key 位于 `locales/zh-CN/library.json`（共享控件与公共操作在 `common.json`，应用级提示在 `app.json`）；树、回收站与对话框里的时间统一用 `formatDateTime` / `formatDate(ms, locale)` 并由 `useLocale()` 提供 locale，不再写死 `"zh-CN"` 或调用不带 locale 的 `toLocale*`。
 - `useLibraryController.ts` 是 `library/api.ts` 的唯一消费者。仓库切换会递增请求代次并清空旧树、选择、搜索和回收站状态；树、搜索与回收站读取各有一份读取代次，旧仓库或同仓库更早的读取回来时直接丢弃，不能覆盖新状态。成功的仓库写操作经统一 `AppEvent` 的 `repositoryChanged` 即时刷新作品树；30 秒刷新保留为后台调度写库（没有事件）与丢事件的兜底。`LibraryModule.tsx` 只编排选择、上下文菜单、编辑器、回收站窗口和 Artwork 工作区渲染。
 - `src/app/App.settingsPage.test.tsx` 覆盖从设置页「更换仓库…」切到复用相同 Artwork/branch UUID 的克隆仓库 B：开始切换即卸载 A，B 不继承 Artwork/分支选择，A 的延迟搜索结果不能回流。
 

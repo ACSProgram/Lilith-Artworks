@@ -27,6 +27,7 @@ import type { PinBoardRenderer, PinBoardInteractionState } from "./renderer";
 import { PIN_BOARD_DRAWBAR_SHORTCUT } from "./strokeDrawing";
 import type { PinBoardModuleSettings, PinBoardView } from "./types";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
+import { useT } from "../../shared/i18n/index";
 
 function actionTitle(action: string, shortcut: string): string {
   const hint = shortcut.replace("CommandOrControl", "Ctrl").replaceAll("+", " + ");
@@ -90,7 +91,8 @@ export function PinBoardToolbar({
   onToggleFullscreen,
   onSave,
 }: PinBoardToolbarProps) {
-  const repositoryWriteGuard = useWriteGuard({ artworkId, action: "素材板操作" });
+  const t = useT();
+  const repositoryWriteGuard = useWriteGuard({ artworkId, action: t("pin-board.action") });
   const arranging = Boolean(interaction.arrangeEditing);
   /**
    * 编辑入口的统一禁用条件：锁定、整画布导出、导入写入、文字就地编辑与阵列排序编辑期间
@@ -112,7 +114,7 @@ export function PinBoardToolbar({
       <button
         className="icon-button"
         onClick={onToggleSidebar}
-        title={sidebar ? "收起画板列表" : "展开画板列表"}
+        title={sidebar ? t("pin-board.toolbar.sidebar-hide") : t("pin-board.toolbar.sidebar-show")}
       >
         {sidebar ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
       </button>
@@ -120,49 +122,49 @@ export function PinBoardToolbar({
         <strong>{title}</strong>
         <span>
           {view
-            ? `${renderer ? interaction.itemCount : view.items.filter((image) => !image.deleted).length} 个条目${view.missingTextures ? `，其中 ${view.missingTextures} 个位图缺失` : ""}`
-            : "选择画板"}
+            ? t("pin-board.toolbar.item-count", { count: renderer ? interaction.itemCount : view.items.filter((image) => !image.deleted).length }) + (view.missingTextures ? t("pin-board.toolbar.missing-suffix", { count: view.missingTextures }) : "")
+            : t("pin-board.toolbar.select-board")}
         </span>
       </div>
-      <div className="pin-board-actions" aria-label="画板工具">
-        <button className="icon-button" disabled={!renderer || !interaction.canUndo || editingBlocked} onClick={() => run(() => renderer?.undo())} title="撤销" aria-label="撤销"><Undo2 size={17} /></button>
-        <button className="icon-button" disabled={!renderer || !interaction.canRedo || editingBlocked} onClick={() => run(() => renderer?.redo())} title="恢复" aria-label="恢复"><Redo2 size={17} /></button>
+      <div className="pin-board-actions" aria-label={t("pin-board.toolbar.tools")}>
+        <button className="icon-button" disabled={!renderer || !interaction.canUndo || editingBlocked} onClick={() => run(() => renderer?.undo())} title={t("pin-board.toolbar.undo")} aria-label={t("pin-board.toolbar.undo")}><Undo2 size={17} /></button>
+        <button className="icon-button" disabled={!renderer || !interaction.canRedo || editingBlocked} onClick={() => run(() => renderer?.redo())} title={t("pin-board.toolbar.redo")} aria-label={t("pin-board.toolbar.redo")}><Redo2 size={17} /></button>
         <span className="pin-board-divider" />
-        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.zoomOut())} title="缩小视图" aria-label="缩小视图"><ZoomOut size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.zoomOut())} title={t("pin-board.toolbar.zoom-out")} aria-label={t("pin-board.toolbar.zoom-out")}><ZoomOut size={17} /></button>
         <span className="pin-board-zoom">{interaction.zoomPercent}%</span>
-        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.zoomIn())} title="放大视图" aria-label="放大视图"><ZoomIn size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.resetViewport())} title="重置视图" aria-label="重置视图"><LocateFixed size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.zoomIn())} title={t("pin-board.toolbar.zoom-in")} aria-label={t("pin-board.toolbar.zoom-in")}><ZoomIn size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.exporting} onClick={() => run(() => renderer?.resetViewport())} title={t("pin-board.context.reset-view")} aria-label={t("pin-board.context.reset-view")}><LocateFixed size={17} /></button>
         <button
           className={`icon-button${drawbarVisible ? " active" : ""}`}
           disabled={!renderer || !view || interaction.exporting || arranging}
           onClick={onToggleDrawbar}
           title={actionTitle(
-            drawbarVisible ? "隐藏标注工具条" : "显示标注工具条",
+            drawbarVisible ? t("pin-board.toolbar.hide-drawbar") : t("pin-board.toolbar.show-drawbar"),
             PIN_BOARD_DRAWBAR_SHORTCUT,
           )}
-          aria-label={drawbarVisible ? "隐藏标注工具条" : "显示标注工具条"}
+          aria-label={drawbarVisible ? t("pin-board.toolbar.hide-drawbar") : t("pin-board.toolbar.show-drawbar")}
           aria-pressed={drawbarVisible}
         ><PenTool size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={() => run(() => renderer?.flipSelected(true))} title="水平翻转" aria-label="水平翻转"><FlipHorizontal2 size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={() => run(() => renderer?.flipSelected(false))} title="垂直翻转" aria-label="垂直翻转"><FlipVertical2 size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.arrangeableCount < 2 || editingBlocked} onClick={() => run(() => renderer?.enterArrangeEdit())} title="阵列排序" aria-label="阵列排序"><LayoutGrid size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={onCopy} title="复制画板条目" aria-label="复制画板条目"><Copy size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.selectedCount !== 1 || interaction.exportableCount === 0 || editingBlocked} onClick={onCopyClipboard} title="复制图片到剪贴板" aria-label="复制图片到剪贴板"><ClipboardCopy size={17} /></button>
-        <button className="icon-button" disabled={!renderer || clipboardCount === 0 || editingBlocked} onClick={onPaste} title={repositoryWriteGuard.title ?? "粘贴画板条目"} aria-label="粘贴画板条目"><ClipboardPaste size={17} /></button>
-        <button className="icon-button" disabled={!renderer || editingBlocked || transferBusy} onClick={onImport} title="导入图片" aria-label="导入图片"><Upload size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={() => run(() => renderer?.flipSelected(true))} title={t("pin-board.context.flip-h")} aria-label={t("pin-board.context.flip-h")}><FlipHorizontal2 size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={() => run(() => renderer?.flipSelected(false))} title={t("pin-board.context.flip-v")} aria-label={t("pin-board.context.flip-v")}><FlipVertical2 size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.arrangeableCount < 2 || editingBlocked} onClick={() => run(() => renderer?.enterArrangeEdit())} title={t("pin-board.context.arrange")} aria-label={t("pin-board.context.arrange")}><LayoutGrid size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.selectedCount === 0 || editingBlocked} onClick={onCopy} title={t("pin-board.context.copy-board")} aria-label={t("pin-board.context.copy-board")}><Copy size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.selectedCount !== 1 || interaction.exportableCount === 0 || editingBlocked} onClick={onCopyClipboard} title={t("pin-board.context.copy-image")} aria-label={t("pin-board.context.copy-image")}><ClipboardCopy size={17} /></button>
+        <button className="icon-button" disabled={!renderer || clipboardCount === 0 || editingBlocked} onClick={onPaste} title={repositoryWriteGuard.title ?? t("pin-board.context.paste")} aria-label={t("pin-board.context.paste")}><ClipboardPaste size={17} /></button>
+        <button className="icon-button" disabled={!renderer || editingBlocked || transferBusy} onClick={onImport} title={t("pin-board.context.import-image")} aria-label={t("pin-board.context.import-image")}><Upload size={17} /></button>
         <button
           className={`icon-button${interaction.placingText ? " active" : ""}`}
           disabled={!renderer || (!interaction.placingText && (editingBlocked || transferBusy))}
           onClick={onAddText}
-          title={interaction.placingText ? "取消添加文字（右键或 Esc）" : "添加文字"}
-          aria-label={interaction.placingText ? "取消添加文字" : "添加文字"}
+          title={interaction.placingText ? t("pin-board.toolbar.cancel-text-hint") : t("pin-board.context.add-text")}
+          aria-label={interaction.placingText ? t("pin-board.toolbar.cancel-text") : t("pin-board.context.add-text")}
           aria-pressed={interaction.placingText}
         ><Type size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.exportableCount === 0 || editingBlocked || transferBusy} onClick={onExport} title="导出图片" aria-label="导出图片"><Download size={17} /></button>
-        <button className="icon-button" disabled={!renderer || interaction.itemCount === 0 || editingBlocked || transferBusy} onClick={onExportCanvas} title="导出画布 PNG" aria-label="导出画布 PNG"><ImageDown size={17} /></button>
-        <button className={`icon-button${interaction.locked ? " active" : ""}`} disabled={!renderer || interaction.exporting || interaction.transferLocked || arranging} onClick={onToggleLock} title={actionTitle(interaction.locked ? "解锁画板" : "锁定画板", settings.lockShortcut)} aria-label={interaction.locked ? "解锁画板" : "锁定画板"}>{interaction.locked ? <Lock size={17} /> : <Unlock size={17} />}</button>
-        <button className={`icon-button${fullscreen ? " active" : ""}`} disabled={!renderer} onClick={onToggleFullscreen} title={actionTitle(fullscreen ? "退出全屏" : "全屏显示", settings.fullscreenShortcut)} aria-label={fullscreen ? "退出全屏" : "全屏显示"}>{fullscreen ? <Minimize2 size={17} /> : <Fullscreen size={17} />}</button>
-        <button className="icon-button" disabled={!renderer || !canSave || interaction.saving || repositoryWriteGuard.disabled} onClick={onSave} title={repositoryWriteGuard.title ?? "保存画板"} aria-label="保存画板"><Save size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.exportableCount === 0 || editingBlocked || transferBusy} onClick={onExport} title={t("pin-board.context.export-image")} aria-label={t("pin-board.context.export-image")}><Download size={17} /></button>
+        <button className="icon-button" disabled={!renderer || interaction.itemCount === 0 || editingBlocked || transferBusy} onClick={onExportCanvas} title={t("pin-board.toolbar.export-canvas")} aria-label={t("pin-board.toolbar.export-canvas")}><ImageDown size={17} /></button>
+        <button className={`icon-button${interaction.locked ? " active" : ""}`} disabled={!renderer || interaction.exporting || interaction.transferLocked || arranging} onClick={onToggleLock} title={actionTitle(interaction.locked ? t("pin-board.toolbar.unlock") : t("pin-board.toolbar.lock"), settings.lockShortcut)} aria-label={interaction.locked ? t("pin-board.toolbar.unlock") : t("pin-board.toolbar.lock")}>{interaction.locked ? <Lock size={17} /> : <Unlock size={17} />}</button>
+        <button className={`icon-button${fullscreen ? " active" : ""}`} disabled={!renderer} onClick={onToggleFullscreen} title={actionTitle(fullscreen ? t("pin-board.common.exit-fullscreen") : t("pin-board.common.enter-fullscreen"), settings.fullscreenShortcut)} aria-label={fullscreen ? t("pin-board.common.exit-fullscreen") : t("pin-board.common.enter-fullscreen")}>{fullscreen ? <Minimize2 size={17} /> : <Fullscreen size={17} />}</button>
+        <button className="icon-button" disabled={!renderer || !canSave || interaction.saving || repositoryWriteGuard.disabled} onClick={onSave} title={repositoryWriteGuard.title ?? t("pin-board.toolbar.save")} aria-label={t("pin-board.toolbar.save")}><Save size={17} /></button>
       </div>
     </header>
   );

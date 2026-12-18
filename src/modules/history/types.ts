@@ -1,4 +1,4 @@
-import type { UiText } from "../../shared/i18n/uiText";
+import type { UiText } from "../../shared/i18n/index";
 
 export interface ArtworkHistory {
   artworkId: string;

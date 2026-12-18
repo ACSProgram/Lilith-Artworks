@@ -1,4 +1,4 @@
-import type { UiText } from "./i18n/uiText";
+import { t, type MessageKey, type UiText } from "./i18n/index";
 
 export interface CleanupFailure {
   id: string;
@@ -52,24 +52,25 @@ export interface UnreferencedScanCandidate {
  * 入队原因的展示文案。后端原因字符串是稳定的内部标识，这里只做展示层映射；
  * 未登记的原因直接回退为原字符串，避免新增入队点时静默丢失信息。
  */
-const CLEANUP_REASON_LABELS: Record<string, string> = {
-  pin_board_finalize: "画板结算",
-  pin_board_permanent_deletion: "永久删除画板",
-  pin_board_trash_emptied: "清空画板回收站",
-  history_branch_deletion: "删除分支",
-  history_subtree_deletion: "删除历史子树",
-  history_checkpoint_release: "取消检查点",
-  history_checkpoint_delta_replaced: "取消检查点替换增量",
-  history_commit_release: "提交释放旧快照",
-  history_snapshot_replaced: "修复快照替换",
-  history_compaction: "精简历史",
-  permanent_artwork_deletion: "永久删除作品",
-  permanent_artwork_cleanup: "清理外置作品数据",
-  cancel_branch_publication: "取消发布",
-  publish_certification: "认证导出",
-  unreferenced_scan: "垃圾文件扫描",
+const CLEANUP_REASON_LABELS: Record<string, MessageKey> = {
+  pin_board_finalize: "common.cleanup.reason.pin-board-finalize",
+  pin_board_permanent_deletion: "common.cleanup.reason.pin-board-permanent-deletion",
+  pin_board_trash_emptied: "common.cleanup.reason.pin-board-trash-emptied",
+  history_branch_deletion: "common.cleanup.reason.history-branch-deletion",
+  history_subtree_deletion: "common.cleanup.reason.history-subtree-deletion",
+  history_checkpoint_release: "common.cleanup.reason.history-checkpoint-release",
+  history_checkpoint_delta_replaced: "common.cleanup.reason.history-checkpoint-delta-replaced",
+  history_commit_release: "common.cleanup.reason.history-commit-release",
+  history_snapshot_replaced: "common.cleanup.reason.history-snapshot-replaced",
+  history_compaction: "common.cleanup.reason.history-compaction",
+  permanent_artwork_deletion: "common.cleanup.reason.permanent-artwork-deletion",
+  permanent_artwork_cleanup: "common.cleanup.reason.permanent-artwork-cleanup",
+  cancel_branch_publication: "common.cleanup.reason.cancel-branch-publication",
+  publish_certification: "common.cleanup.reason.publish-certification",
+  unreferenced_scan: "common.cleanup.reason.unreferenced-scan",
 };
 
 export function cleanupReasonLabel(reason: string): string {
-  return CLEANUP_REASON_LABELS[reason] ?? reason;
+  const key = CLEANUP_REASON_LABELS[reason];
+  return key ? t(key) : reason;
 }

@@ -14,6 +14,7 @@ import {
   type CanvasExportPlan,
 } from "./exportPolicy";
 import { pickPinBoardExportDirectory } from "./api";
+import { useT } from "../../shared/i18n/index";
 
 /**
  * 素材板本地对话框外壳：backdrop 点击与 Escape 关闭、统一的头部与页脚。
@@ -43,6 +44,7 @@ function PinBoardDialog({
   children: ReactNode;
   footer: ReactNode;
 }) {
+  const t = useT();
   return (
     <div
       className="modal-backdrop pin-board-dialog-backdrop"
@@ -72,7 +74,7 @@ function PinBoardDialog({
             <h2 id={titleId}>{title}</h2>
             <p>{subtitle}</p>
           </div>
-          <button className="icon-button" type="button" onClick={onClose} title="关闭" aria-label="关闭">
+          <button className="icon-button" type="button" onClick={onClose} title={t("pin-board.common.close")} aria-label={t("pin-board.common.close")}>
             <X size={17} />
           </button>
         </header>
@@ -119,6 +121,7 @@ export function PinBoardExportDialog({
   }) => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const [directory, setDirectory] = useState<string | null>(null);
   const [fileName, setFileName] = useState(boardName);
   const [margin, setMargin] = useState(CANVAS_EXPORT_DEFAULT_MARGIN);
@@ -220,8 +223,8 @@ export function PinBoardExportDialog({
       className="pin-board-export-dialog"
       titleId="pin-board-export-title"
       icon={<ImageDown size={18} />}
-      title="导出画布"
-      subtitle="把当前画板的全部可见内容合成一张透明 PNG"
+      title={t("pin-board.dialogs.export-canvas")}
+      subtitle={t("pin-board.dialogs.export-canvas-subtitle")}
       onSubmit={() => {
         if (!ready || !directory) return;
         onStart({
@@ -234,34 +237,34 @@ export function PinBoardExportDialog({
       onClose={onClose}
       footer={(
         <>
-          <button className="secondary-button" type="button" onClick={onClose}>取消</button>
+          <button className="secondary-button" type="button" onClick={onClose}>{t("pin-board.common.cancel")}</button>
           <button className="primary-button" type="submit" disabled={!ready}>
-            {plan?.overLimit ? "仍要导出" : "开始导出"}
+            {plan?.overLimit ? t("pin-board.dialogs.export-anyway") : t("pin-board.dialogs.start-export")}
           </button>
         </>
       )}
     >
       <div className="pin-board-dialog-field">
-        <span className="pin-board-dialog-label"><span>导出位置</span></span>
+        <span className="pin-board-dialog-label"><span>{t("pin-board.dialogs.export-location")}</span></span>
         <div className="pin-board-export-path">
           <span title={directory ?? undefined}>
-            {directory ?? "尚未选择文件夹"}
+            {directory ?? t("pin-board.dialogs.no-folder")}
           </span>
           <button type="button" className="secondary-button" disabled={picking} onClick={() => void chooseDirectory()}>
             <FolderOpen size={14} aria-hidden="true" />
-            选择…
+            {t("pin-board.dialogs.choose")}
           </button>
         </div>
       </div>
       <div className="pin-board-dialog-field">
-        <span className="pin-board-dialog-label"><span>文件名</span></span>
+        <span className="pin-board-dialog-label"><span>{t("pin-board.dialogs.file-name")}</span></span>
         <div className="pin-board-export-input">
           <input
             type="text"
             value={fileName}
             maxLength={80}
             spellCheck={false}
-            aria-label="导出文件名"
+            aria-label={t("pin-board.dialogs.export-file-name")}
             onChange={(event) => setFileName(event.target.value)}
           />
           <span className="pin-board-export-suffix">.png</span>
@@ -269,7 +272,7 @@ export function PinBoardExportDialog({
       </div>
       <div className="pin-board-export-grid">
         <div className="pin-board-dialog-field">
-          <span className="pin-board-dialog-label"><span>倍率</span></span>
+          <span className="pin-board-dialog-label"><span>{t("pin-board.dialogs.scale")}</span></span>
           <div className="pin-board-export-input">
             <input
               type="number"
@@ -277,7 +280,7 @@ export function PinBoardExportDialog({
               max={CANVAS_EXPORT_MAX_SCALE}
               step={0.01}
               value={scaleText}
-              aria-label="导出倍率"
+              aria-label={t("pin-board.dialogs.export-scale")}
               onChange={(event) => inputScale(event.target.value)}
               onBlur={commitScale}
             />
@@ -285,14 +288,14 @@ export function PinBoardExportDialog({
           </div>
         </div>
         <div className="pin-board-dialog-field">
-          <span className="pin-board-dialog-label"><span>宽度（像素）</span></span>
+          <span className="pin-board-dialog-label"><span>{t("pin-board.dialogs.width-px")}</span></span>
           <div className="pin-board-export-input">
             <input
               type="number"
               min={1}
               step={1}
               value={widthText}
-              aria-label="导出宽度"
+              aria-label={t("pin-board.dialogs.export-width")}
               disabled={!plan}
               onChange={(event) => inputWidth(event.target.value)}
               onBlur={() => {
@@ -302,7 +305,7 @@ export function PinBoardExportDialog({
           </div>
         </div>
         <div className="pin-board-dialog-field">
-          <span className="pin-board-dialog-label"><span>边距（像素）</span></span>
+          <span className="pin-board-dialog-label"><span>{t("pin-board.dialogs.margin-px")}</span></span>
           <div className="pin-board-export-input">
             <input
               type="number"
@@ -310,7 +313,7 @@ export function PinBoardExportDialog({
               max={CANVAS_EXPORT_MAX_MARGIN}
               step={1}
               value={marginText}
-              aria-label="导出边距"
+              aria-label={t("pin-board.dialogs.export-margin")}
               onChange={(event) => inputMargin(event.target.value)}
               onBlur={(event) => commitMargin(event.target.value)}
             />
@@ -320,24 +323,21 @@ export function PinBoardExportDialog({
       <div className="pin-board-export-summary" aria-live="polite">
         {plan ? (
           <div>
-            <span>输出尺寸</span>
-            <strong>{plan.width} × {plan.height} 像素</strong>
+            <span>{t("pin-board.dialogs.output-size")}</span>
+            <strong>{plan.width} × {plan.height} {t("pin-board.units.pixel")}</strong>
           </div>
         ) : (
-          <p className="pin-board-export-empty">当前画板没有可见内容，无法导出。</p>
+          <p className="pin-board-export-empty">{t("pin-board.dialogs.empty")}</p>
         )}
       </div>
       {plan?.overLimit && (
         <div className="pin-board-export-warning" role="alert">
           <AlertTriangle size={15} aria-hidden="true" />
-          <span>
-            最长边超过建议上限 {limit} 像素（取素材板设置里的纹理缓存等级），导出会更慢。
-          </span>
+          <span>{t("pin-board.dialogs.over-limit", { limit })}</span>
         </div>
       )}
       <p className="pin-board-export-hint">
-        同目录已有同名文件时自动追加序号，不会覆盖。
-      </p>
+        {t("pin-board.dialogs.suffix-hint")}</p>
     </PinBoardDialog>
   );
 }

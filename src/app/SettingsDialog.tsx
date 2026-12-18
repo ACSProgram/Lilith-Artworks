@@ -14,9 +14,11 @@ import { GeneralSettingsPage } from "./settings/GeneralSettingsPage";
 import { PinBoardSettingsPage } from "./settings/PinBoardSettingsPage";
 import { RepositorySettingsPage } from "./settings/RepositorySettingsPage";
 import { SpaceSettingsPage } from "./settings/SpaceSettingsPage";
+import { useT } from "../shared/i18n/index";
 
 /** 设置弹窗外壳：导航、头部、底部操作区与跨页确认弹窗。各页只接收显式属性。 */
 export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () => void }) {
+  const t = useT();
   const { settings, maintenance } = useAppRuntime();
   const { notify } = useNotice();
   const refreshStorageOverview = maintenance.refreshStorageOverview;
@@ -78,15 +80,15 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
             <div className="settings-heading">
               <span className="settings-heading-icon"><Settings aria-hidden="true" size={18} /></span>
               <div>
-                <h2 id="settings-title">设置</h2>
-                <small title={snapshot?.settingsPath}>应用与仓库</small>
+                <h2 id="settings-title">{t("app.window.settings")}</h2>
+                <small title={snapshot?.settingsPath}>{t("settings.dialog.subtitle")}</small>
               </div>
             </div>
-            <button className="icon-button" type="button" title="关闭设置" onClick={() => settings.closeSettings()}><X aria-hidden="true" size={18} /></button>
+            <button className="icon-button" type="button" title={t("settings.dialog.close")} onClick={() => settings.closeSettings()}><X aria-hidden="true" size={18} /></button>
           </header>
 
           <div className="settings-body">
-            <nav className="settings-navigation" aria-label="设置分类">
+            <nav className="settings-navigation" aria-label={t("settings.dialog.navigation-label")}>
               {SETTINGS_PAGES.map((page) => (
                 <button
                   key={page.id}
@@ -94,7 +96,7 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
                   className={settingsPage === page.id ? "active" : ""}
                   onClick={() => setSettingsPage(page.id)}
                 >
-                  {page.label}
+                  {t(page.label)}
                 </button>
               ))}
             </nav>
@@ -183,10 +185,10 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
           </div>
 
           <footer>
-            <button className="secondary-button" type="button" onClick={() => settings.closeSettings()}>取消</button>
+            <button className="secondary-button" type="button" onClick={() => settings.closeSettings()}>{t("common.action.cancel")}</button>
             <button className="primary-button" type="button" onClick={() => void settings.save()} disabled={settingsBusy}>
               {busy && <LoaderCircle className="spin" aria-hidden="true" size={16} />}
-              保存
+              {t("common.action.save")}
             </button>
           </footer>
         </section>
@@ -196,12 +198,12 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
         <ConfirmDialog
           view={{
             icon: <Trash2 size={20} />,
-            eyebrow: "不可撤销",
-            title: "清理垃圾文件",
-            subject: `${scanCandidates.length} 个可清理的文件`,
-            description: "这些文件删除后无法恢复；检查点相关的冗余数据会在取消检查点时重建。",
-            detail: "清理前会再次检查这些文件是否仍被引用、内容是否变化；已变化的会被保留。",
-            action: `清理 ${scanCandidates.length} 个文件`,
+            eyebrow: t("settings.dialog.confirm.irreversible"),
+            title: t("settings.dialog.scan.title"),
+            subject: t("settings.dialog.scan.subject", { count: scanCandidates.length }),
+            description: t("settings.dialog.scan.description"),
+            detail: t("settings.dialog.scan.detail"),
+            action: t("settings.dialog.scan.action", { count: scanCandidates.length }),
             danger: true,
           }}
           busy={maintenance.cleanupBusy}
@@ -215,35 +217,35 @@ export function SettingsDialog({ onChangeRepository }: { onChangeRepository: () 
           view={externalCleanupTarget.pathKind === "external_directory"
             ? {
               icon: <Trash2 size={20} />,
-              eyebrow: "外置作品 · 不可撤销",
-              title: "清理这个作品文件夹里的数据",
+              eyebrow: t("settings.dialog.external.eyebrow"),
+              title: t("settings.dialog.external.title"),
               subject: externalCleanupTarget.path,
-              description: "将删除作品文件夹里的作品库、历史版本、成品、画板等应用文件。"
-                + "其它文件不会被删除；文件夹变空时才会被移除。",
+              description: t("settings.dialog.external.description")
+                + t("settings.dialog.external.detail-first"),
               detail: [
                 // 作品行已随永久删除消失，标题查不到时用文件夹名标识这份数据。
-                `所属作品：${externalCleanupTarget.artworkTitle
+                t("settings.dialog.external.work-title", { title: externalCleanupTarget.artworkTitle
                   ?? externalCleanupTarget.path.split(/[\\/]/).filter(Boolean).pop()
-                  ?? "未知"}`,
-                "删不掉的文件会留在待清理队列里，可以稍后重试。",
+                  ?? t("settings.dialog.external.unknown-title") }),
+                t("settings.dialog.external.detail-last"),
               ].join("\n"),
-              action: "清理作品数据",
+              action: t("settings.dialog.external.action"),
               danger: true,
               emphasis: true,
               slideToConfirm: true,
             }
             : {
               icon: <Trash2 size={20} />,
-              eyebrow: "仓库外文件 · 不可撤销",
-              title: "确认删除这个仓库外文件",
+              eyebrow: t("settings.dialog.external-file.eyebrow"),
+              title: t("settings.dialog.external-file.title"),
               subject: externalCleanupTarget.path,
-              description: "该文件位于仓库之外，删除后无法从仓库恢复；仅在它确实是应用写出的认证导出残留时才应删除。",
+              description: t("settings.dialog.external-file.description"),
               detail: [
-                `所属作品：${externalCleanupTarget.artworkTitle ?? "未知"}`,
-                `期望 SHA-256：${externalCleanupTarget.expectedSha256 ?? "未记录"}`,
-                "删除前会再比对文件摘要；内容已变化的文件会被保留。",
+                t("settings.dialog.external-file.work-title", { title: externalCleanupTarget.artworkTitle ?? t("settings.dialog.external.unknown-title") }),
+                t("settings.dialog.external-file.expected-sha256", { hash: externalCleanupTarget.expectedSha256 ?? t("settings.dialog.external.unrecorded-sha256") }),
+                t("settings.dialog.external-file.detail-last"),
               ].join("\n"),
-              action: "删除这个文件",
+              action: t("settings.dialog.external-file.action"),
               danger: true,
               emphasis: true,
               slideToConfirm: true,

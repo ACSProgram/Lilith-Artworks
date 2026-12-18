@@ -1,5 +1,6 @@
 import { useEffect, useId, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { t, useT } from "../i18n/index";
 
 interface ModalProps {
   className?: string;
@@ -22,6 +23,7 @@ export function Modal({
   onClose,
   onSubmit,
 }: ModalProps) {
+  const t = useT();
   const titleId = useId();
   const descriptionId = useId();
 
@@ -56,7 +58,7 @@ export function Modal({
             {description && <p id={descriptionId}>{description}</p>}
           </div>
           {onClose && (
-            <button className="icon-button" type="button" onClick={onClose} title="关闭" aria-label="关闭">
+            <button className="icon-button" type="button" onClick={onClose} title={t("common.action.close")} aria-label={t("common.action.close")}>
               <X size={18} aria-hidden="true" />
             </button>
           )}

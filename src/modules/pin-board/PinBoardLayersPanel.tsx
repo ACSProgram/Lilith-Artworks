@@ -1,16 +1,17 @@
 import { ChevronUp, Eye, EyeOff, Layers3 } from "lucide-react";
 import { Fragment, useState } from "react";
+import { type MessageKey, useT } from "../../shared/i18n/index";
 import { STROKE_LAYER, isLayerVisible, type PinBoardLayerVisibility } from "./layers";
 
 /**
  * 图层顺序按「从上到下」列：标注层（笔迹）永远在最上，随后是顶层、中层、底层。
  * `layer` 即条目的 layer 值，0–2 由图片与文字共用，3 是笔迹的固定层。
  */
-const LAYER_ROWS: { layer: number; label: string; swatch: string }[] = [
-  { layer: STROKE_LAYER, label: "标注层", swatch: "annotation" },
-  { layer: 2, label: "顶层", swatch: "top" },
-  { layer: 1, label: "中层", swatch: "middle" },
-  { layer: 0, label: "底层", swatch: "bottom" },
+const LAYER_ROWS: { layer: number; label: MessageKey; swatch: string }[] = [
+  { layer: STROKE_LAYER, label: "pin-board.layers.annotation", swatch: "annotation" },
+  { layer: 2, label: "pin-board.layers.top", swatch: "top" },
+  { layer: 1, label: "pin-board.layers.middle", swatch: "middle" },
+  { layer: 0, label: "pin-board.layers.bottom", swatch: "bottom" },
 ];
 
 /**
@@ -38,6 +39,7 @@ export function PinBoardLayersPanel({
   onToggle: (layer: number, visible: boolean) => void;
   disabled: boolean;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   /** 有任一层被隐藏时按钮高亮，否则隐藏了图层却看不出来。 */
   const filtering = visibility.some((visible) => !visible);
@@ -45,17 +47,17 @@ export function PinBoardLayersPanel({
   return (
     <div className="pin-board-layers">
       {open ? (
-        <section className="pin-board-layers-panel" aria-label="图层可见性">
+        <section className="pin-board-layers-panel" aria-label={t("pin-board.layers.visibility")}>
           <header className="pin-board-layers-head">
             <Layers3 size={15} aria-hidden="true" />
-            <span>图层</span>
+            <span>{t("pin-board.layers.layers")}</span>
             <button
               type="button"
               className="icon-button"
               disabled={disabled}
               onClick={() => setOpen(false)}
-              title="收起图层"
-              aria-label="收起图层"
+              title={t("pin-board.layers.collapse")}
+              aria-label={t("pin-board.layers.collapse")}
             >
               <ChevronUp size={15} />
             </button>
@@ -71,14 +73,14 @@ export function PinBoardLayersPanel({
                   type="button"
                   className={`pin-board-layer-row${visible ? "" : " hidden"}`}
                   aria-pressed={visible}
-                  aria-label={row.label}
+                  aria-label={t(row.label)}
                   disabled={disabled}
                   onClick={() => onToggle(row.layer, !visible)}
-                  title={`${visible ? "隐藏" : "显示"}${row.label}`}
+                  title={t("pin-board.layers.toggle-title", { action: visible ? t("pin-board.layers.hide") : t("pin-board.layers.show"), label: t(row.label) })}
                 >
                   {visible ? <Eye size={15} aria-hidden="true" /> : <EyeOff size={15} aria-hidden="true" />}
                   <span className={`pin-board-layer-swatch ${row.swatch}`} />
-                  <span className="pin-board-layer-name">{row.label}</span>
+                  <span className="pin-board-layer-name">{t(row.label)}</span>
                   {count === undefined || count === null ? null : (
                     <span className="pin-board-layer-count" aria-hidden="true">{count}</span>
                   )}
@@ -93,8 +95,8 @@ export function PinBoardLayersPanel({
           className={`pin-board-layers-toggle${filtering ? " filtering" : ""}`}
           disabled={disabled}
           onClick={() => setOpen(true)}
-          title={filtering ? "图层（有图层被隐藏）" : "图层可见性"}
-          aria-label="图层可见性"
+          title={filtering ? t("pin-board.layers.filtering") : t("pin-board.layers.visibility")}
+          aria-label={t("pin-board.layers.visibility")}
           aria-expanded={false}
         >
           <Layers3 size={18} />

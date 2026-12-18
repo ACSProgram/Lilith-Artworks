@@ -1,5 +1,6 @@
 import type { ArtworkBranch, ArtworkHistory, CheckMode, HistoryNode, NodeVerifyIssue } from "./types";
-import { sameUiText } from "../../shared/i18n/uiText";
+import { AUTOMATIC_TITLE, MANUAL_TITLE } from "./historyDefaultTitles";
+import { sameUiText, t } from "../../shared/i18n/index";
 
 /** 历史页的两个视图。页面切换状态与预览 hook 共用同一个联合类型。 */
 export type HistoryViewMode = "overview" | "branch";
@@ -55,8 +56,6 @@ export function branchesContainingNode(history: ArtworkHistory, nodeId: string):
   });
 }
 
-const AUTOMATIC_TITLE = "自动备份";
-const MANUAL_TITLE = "主动提交";
 /** 与 `backup::worker::run_backup` 的 `MAX_TITLE_CHARS` 保持一致。 */
 const MAX_TITLE_CHARS = 160;
 
@@ -90,11 +89,11 @@ export function needsCompactSecondConfirm(node: HistoryNode): boolean {
 export function checkModeLabel(mode: CheckMode): string {
   switch (mode) {
     case "quick":
-      return "快速检查命中";
+      return t("history.check-mode.quick-hit");
     case "fallback":
-      return "快速检查退回全量";
+      return t("history.check-mode.fallback");
     case "full":
-      return "全量检查";
+      return t("history.check-mode.full");
   }
 }
 
@@ -103,11 +102,11 @@ export function formatCheckElapsed(elapsedMs: number): string {
   if (clamped < 1_000) return `${Math.round(clamped)} ms`;
   const tenths = Math.round(clamped / 100);
   // 按一位小数的显示值判断是否满一分钟，避免 59.96 秒显示成「60.0 秒」。
-  if (tenths < 600) return `${(tenths / 10).toFixed(1)} 秒`;
+  if (tenths < 600) return t("history.check-elapsed.seconds", { seconds: String((tenths / 10).toFixed(1)) });
   const totalSeconds = Math.round(clamped / 1_000);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
+  return seconds ? t("history.check-elapsed.minutes-seconds", { minutes: String(minutes), seconds: String(seconds) }) : t("history.check-elapsed.minutes", { minutes: String(minutes) });
 }
 
 /**
@@ -199,9 +198,9 @@ export function mergeNodeVerifyStates(
  */
 export function verifyIssueLabel(issue: NodeVerifyIssue): string {
   switch (issue) {
-    case "missing": return "文件丢失";
-    case "damaged": return "文件损坏";
-    case "unverifiable": return "无法检查";
+    case "missing": return t("history.verify.issue.missing");
+    case "damaged": return t("history.verify.issue.damaged");
+    case "unverifiable": return t("history.verify.issue.unverifiable");
   }
 }
 
@@ -213,8 +212,8 @@ export function verifyIssueLabel(issue: NodeVerifyIssue): string {
  */
 export function verifyIssueNotice(issue: NodeVerifyIssue): string {
   switch (issue) {
-    case "missing": return "该节点文件丢失，这个历史版本可能无法恢复";
-    case "damaged": return "该节点文件损坏，这个历史版本可能无法恢复";
-    case "unverifiable": return "后续版本的文件已丢失或损坏，无法确认这个历史版本是否完好";
+    case "missing": return t("history.verify.notice.missing");
+    case "damaged": return t("history.verify.notice.damaged");
+    case "unverifiable": return t("history.verify.notice.unverifiable");
   }
 }

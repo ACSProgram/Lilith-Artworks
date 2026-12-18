@@ -1,6 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { errorMessage } from "../shared/errors";
+import { useT } from "../shared/i18n/index";
 
 interface WindowControlsProps {
   /** 窗口命令失败时的上报出口。根兜底里 provider 已经卸载，省略即静默忽略。 */
@@ -15,6 +16,7 @@ interface WindowControlsProps {
  * 会直接抛错，取早了会让整块界面连渲染都过不去。同步抛错与 Promise 拒绝走同一个出口。
  */
 export function WindowControls({ onError }: WindowControlsProps) {
+  const t = useT();
   const run = (command: (win: ReturnType<typeof getCurrentWindow>) => Promise<void>) => {
     try {
       void command(getCurrentWindow()).catch((error: unknown) => onError?.(errorMessage(error)));
@@ -24,14 +26,14 @@ export function WindowControls({ onError }: WindowControlsProps) {
   };
 
   return (
-    <div className="window-controls" aria-label="窗口控制">
-      <button className="window-control" type="button" title="最小化" onClick={() => run((win) => win.minimize())}>
+    <div className="window-controls" aria-label={t("app.window.controls-label")}>
+      <button className="window-control" type="button" title={t("app.window.minimize")} onClick={() => run((win) => win.minimize())}>
         <Minus aria-hidden="true" size={16} />
       </button>
-      <button className="window-control" type="button" title="最大化或还原" onClick={() => run((win) => win.toggleMaximize())}>
+      <button className="window-control" type="button" title={t("app.window.maximize-or-restore")} onClick={() => run((win) => win.toggleMaximize())}>
         <Square aria-hidden="true" size={13} />
       </button>
-      <button className="window-control close" type="button" title="关闭" onClick={() => run((win) => win.close())}>
+      <button className="window-control close" type="button" title={t("app.window.close")} onClick={() => run((win) => win.close())}>
         <X aria-hidden="true" size={17} />
       </button>
     </div>

@@ -1,14 +1,15 @@
 import type { CertificationConfig, NormalizedRegion, WatermarkSizeWarning } from "./types";
+import { t } from "../../shared/i18n/index";
 
 /** 小选区水印警告的稳定边长阈值（像素），与后端 `WATERMARK_MIN_STABLE_EDGE` 一致。 */
 export const WATERMARK_MIN_STABLE_EDGE = 256;
 
 export function publicationPreviewError(config: CertificationConfig, privateKey: string): string | null {
-  if (!config.title.trim()) return "请输入作品标题后再生成质量预览。";
-  if (!config.creator.trim()) return "请输入创作者后再生成质量预览。";
-  if (!config.certificatePath.trim()) return "请选择 PEM 证书链后再生成质量预览。";
-  if (!privateKey.trim()) return "请输入 PEM 私钥后再生成质量预览。";
-  if (config.jpegQuality < 1 || config.jpegQuality > 100) return "JPEG 质量必须在 1 到 100 之间。";
+  if (!config.title.trim()) return t("authenticity.validation.title-required");
+  if (!config.creator.trim()) return t("authenticity.validation.creator-required");
+  if (!config.certificatePath.trim()) return t("authenticity.validation.certificate-required");
+  if (!privateKey.trim()) return t("authenticity.validation.private-key-required");
+  if (config.jpegQuality < 1 || config.jpegQuality > 100) return t("authenticity.validation.jpeg-quality-range");
   return null;
 }
 

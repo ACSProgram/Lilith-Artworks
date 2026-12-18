@@ -1,5 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import type { PinBoardTransferProgress as PinBoardTransferProgressState } from "./types";
+import { useT } from "../../shared/i18n/index";
 
 /**
  * 传输进度条：导入图片、导出图片与整画布导出共用同一条。
@@ -15,6 +16,7 @@ export function PinBoardTransferProgress({
   progress: PinBoardTransferProgressState;
   onCancel: () => void;
 }) {
+  const t = useT();
   const total = Math.max(progress.total, 1);
   const percent = Math.min(100, Math.max(0, Math.round((progress.current / total) * 100)));
   return (
@@ -34,8 +36,7 @@ export function PinBoardTransferProgress({
       <span className="pin-board-transfer-percent">{percent}%</span>
       {progress.cancellable && (
         <button type="button" className="pin-board-transfer-cancel" onClick={onCancel}>
-          取消
-        </button>
+          {t("pin-board.common.cancel")}</button>
       )}
     </div>
   );

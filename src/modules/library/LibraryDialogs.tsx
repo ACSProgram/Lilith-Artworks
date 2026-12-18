@@ -6,6 +6,7 @@ import type { ConfirmView } from "../../shared/ConfirmDialog";
 import type { CleanupFailure } from "../../shared/fileCleanup";
 import { formatBytes } from "../../shared/format";
 import type { LibraryNode, LibraryTrashEntry, TrashExternalArtwork } from "./types";
+import { t, useT, useLocale, formatDateTime } from "../../shared/i18n/index";
 
 export type EditorMode = "group" | "artwork" | "rename";
 
@@ -27,11 +28,12 @@ export function NodeEditor({ state, busy, onClose, onSubmit }: {
   onClose: () => void;
   onSubmit: (values: EditorValues) => Promise<void>;
 }) {
+  const t = useT();
   const [title, setTitle] = useState(state.node?.title ?? "");
-  const [branchTitle, setBranchTitle] = useState("主分支");
+  const [branchTitle, setBranchTitle] = useState(t("library.editor.default-branch"));
   const [sourcePath, setSourcePath] = useState("");
   const isArtwork = state.mode === "artwork";
-  const heading = state.mode === "rename" ? "重命名" : isArtwork ? "新建 Artwork" : "新建分组";
+  const heading = state.mode === "rename" ? t("common.action.rename") : isArtwork ? t("library.action.new-artwork") : t("library.action.new-group");
 
   const chooseSource = async () => {
     const selected = await open({ directory: false, multiple: false });
@@ -54,24 +56,24 @@ export function NodeEditor({ state, busy, onClose, onSubmit }: {
       >
         <header>
           <h2 id="node-editor-title">{heading}</h2>
-          <button className="icon-button" type="button" title="关闭" onClick={onClose}><X aria-hidden="true" size={18} /></button>
+          <button className="icon-button" type="button" title={t("common.action.close")} onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <div className="editor-fields">
-          <label><span>标题</span><input autoFocus value={title} maxLength={160} onChange={(event) => setTitle(event.target.value)} /></label>
+          <label><span>{t("library.editor.title-label")}</span><input autoFocus value={title} maxLength={160} onChange={(event) => setTitle(event.target.value)} /></label>
           {isArtwork && (
             <>
-              <label><span>初始分支标题</span><input value={branchTitle} maxLength={160} onChange={(event) => setBranchTitle(event.target.value)} /></label>
+              <label><span>{t("library.editor.initial-branch-label")}</span><input value={branchTitle} maxLength={160} onChange={(event) => setBranchTitle(event.target.value)} /></label>
               <label>
-                <span>工作文件（可选）</span>
-                <div className="path-control"><input value={sourcePath} onChange={(event) => setSourcePath(event.target.value)} placeholder="选择现有作品文件" /><button className="secondary-button" type="button" onClick={chooseSource}>浏览</button></div>
+                <span>{t("library.editor.work-file-label")}</span>
+                <div className="path-control"><input value={sourcePath} onChange={(event) => setSourcePath(event.target.value)} placeholder={t("library.editor.choose-work-file-placeholder")} /><button className="secondary-button" type="button" onClick={chooseSource}>{t("common.action.browse")}</button></div>
               </label>
-              {!sourcePath.trim() && <p className="editor-hint">未选择工作文件时，该分支的自动备份与主动提交不可用，但仍可使用素材板。</p>}
+              {!sourcePath.trim() && <p className="editor-hint">{t("library.editor.no-work-file-hint")}</p>}
             </>
           )}
         </div>
         <footer>
-          <button className="text-button" type="button" onClick={onClose}>取消</button>
-          <button className="primary-button" type="submit" disabled={!valid || busy}>{busy && <LoaderCircle className="spin" aria-hidden="true" size={16} />}{state.mode === "rename" ? "保存" : "创建"}</button>
+          <button className="text-button" type="button" onClick={onClose}>{t("common.action.cancel")}</button>
+          <button className="primary-button" type="submit" disabled={!valid || busy}>{busy && <LoaderCircle className="spin" aria-hidden="true" size={16} />}{state.mode === "rename" ? t("common.action.save") : t("common.action.create")}</button>
         </footer>
       </form>
     </div>
@@ -89,6 +91,8 @@ export function TrashDialog({ entries, externalArtworks, busy, cleanupFailures, 
   onEmpty: (cleanDataArtworkIds: string[]) => Promise<void>;
   onRetryCleanup: () => Promise<void>;
 }) {
+  const t = useT();
+  const locale = useLocale();
   const [pending, setPending] = useState<TrashConfirmTarget | null>(null);
   const [cleanSelection, setCleanSelection] = useState<Set<string>>(new Set());
   const [slideReady, setSlideReady] = useState(false);
@@ -152,27 +156,27 @@ export function TrashDialog({ entries, externalArtworks, busy, cleanupFailures, 
     <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}>
       <section className="trash-dialog" role="dialog" aria-modal="true" aria-labelledby="trash-title" onMouseDown={(event) => event.stopPropagation()}>
         <header>
-          <div><h2 id="trash-title">回收站</h2><small>{entries.length} 个项目</small></div>
-          <button className="icon-button" type="button" title="关闭" onClick={onClose}><X aria-hidden="true" size={18} /></button>
+          <div><h2 id="trash-title">{t("library.trash.title")}</h2><small>{t("library.trash.item-count", { count: entries.length })}</small></div>
+          <button className="icon-button" type="button" title={t("common.action.close")} onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <div className="trash-list">
-          {!entries.length && <div className="trash-empty"><Trash2 aria-hidden="true" size={24} /><span>回收站为空</span></div>}
+          {!entries.length && <div className="trash-empty"><Trash2 aria-hidden="true" size={24} /><span>{t("library.trash.empty")}</span></div>}
           {entries.map((entry) => (
             <article key={entry.id} className="trash-row">
               <div className="trash-kind">{entry.kind === "group" ? <FolderPlus aria-hidden="true" size={18} /> : <FileImage aria-hidden="true" size={18} />}</div>
               <div className="trash-copy">
                 <strong>{entry.title}</strong>
-                <span>{new Date(entry.deletedMs).toLocaleString()} · {entry.artworkCount} 个 Artwork{entry.originalParentTitle ? ` · 原位置：${entry.originalParentTitle}` : " · 原位置：根目录"}</span>
+                <span>{formatDateTime(entry.deletedMs, locale)} · {t("library.trash.artwork-count", { count: entry.artworkCount })}{entry.originalParentTitle ? t("library.trash.original-location", { title: entry.originalParentTitle }) : t("library.trash.original-location-root")}</span>
               </div>
-              <button className="icon-button" type="button" title="恢复" disabled={busy} onClick={() => void onRestore(entry)}><RotateCcw aria-hidden="true" size={16} /></button>
-              <button className="icon-button danger-icon" type="button" title="永久删除" disabled={busy} onClick={() => begin({ kind: "entry", entry })}><Trash2 aria-hidden="true" size={16} /></button>
+              <button className="icon-button" type="button" title={t("library.trash.restore")} disabled={busy} onClick={() => void onRestore(entry)}><RotateCcw aria-hidden="true" size={16} /></button>
+              <button className="icon-button danger-icon" type="button" title={t("library.trash.permanent-delete")} disabled={busy} onClick={() => begin({ kind: "entry", entry })}><Trash2 aria-hidden="true" size={16} /></button>
             </article>
           ))}
         </div>
-        {cleanupFailures.length > 0 && <div className="cleanup-failure-banner" role="status"><span><strong>{cleanupFailures.length} 个文件尚未清理</strong><small>{cleanupFailures[0].path}</small></span><button className="secondary-button" type="button" disabled={busy} onClick={() => void onRetryCleanup()}><RotateCcw aria-hidden="true" size={15} />重试清理</button></div>}
+        {cleanupFailures.length > 0 && <div className="cleanup-failure-banner" role="status"><span><strong>{t("library.trash.cleanup-failures", { count: cleanupFailures.length })}</strong><small>{cleanupFailures[0].path}</small></span><button className="secondary-button" type="button" disabled={busy} onClick={() => void onRetryCleanup()}><RotateCcw aria-hidden="true" size={15} />{t("library.trash.retry-cleanup")}</button></div>}
         <footer>
-          <span>永久删除不会进入其他回收站；外置作品的文件夹默认保留。</span>
-          <button className="danger-button" type="button" disabled={busy || !entries.length} onClick={() => begin({ kind: "empty" })}><Trash2 aria-hidden="true" size={16} />清空回收站</button>
+          <span>{t("library.trash.footer-hint")}</span>
+          <button className="danger-button" type="button" disabled={busy || !entries.length} onClick={() => begin({ kind: "empty" })}><Trash2 aria-hidden="true" size={16} />{t("library.trash.empty-button")}</button>
         </footer>
       </section>
     </div>
@@ -196,8 +200,8 @@ function externalArtworksFor(
 }
 
 function subjectFor(target: TrashConfirmTarget): string {
-  if (target.kind === "empty") return "回收站中的全部项目";
-  return `“${target.entry.title}”及其中 ${target.entry.artworkCount} 个 Artwork`;
+  if (target.kind === "empty") return t("library.trash.subject-all");
+  return t("library.trash.subject-entry", { title: String(target.entry.title), count: String(target.entry.artworkCount) });
 }
 
 function trashConfirmView(
@@ -211,20 +215,20 @@ function trashConfirmView(
   const empty = target.kind === "empty";
   return {
     icon: <Trash2 size={20} />,
-    eyebrow: "不可撤销",
-    title: empty ? "清空回收站" : "永久删除",
+    eyebrow: t("library.trash.confirm.eyebrow"),
+    title: empty ? t("library.trash.confirm.empty-title") : t("library.trash.permanent-delete"),
     subject: subjectFor(target),
     description: artworks.length
-      ? "库内作品会连同它在仓库里的全部数据一起删除；外置作品默认只从作品库移除，"
-        + "文件夹和里面的文件原样保留，之后可以重新导入。"
-      : "库内作品会连同它在仓库里的全部数据一起删除，无法恢复。",
+      ? t("library.trash.confirm.description-with-external-lead")
+        + t("library.trash.confirm.description-with-external-tail")
+      : t("library.trash.confirm.description-in-repo-only"),
     detail: artworks.length
-      ? "勾选的作品会一并清理它文件夹里的作品数据（作品库、历史版本、成品、画板）。"
-        + "其它文件不会被删除；文件夹变空时才会被移除。"
-      : "删除后无法通过回收站或历史版本找回。",
+      ? t("library.trash.confirm.detail-with-external-lead")
+        + t("library.trash.confirm.detail-with-external-tail")
+      : t("library.trash.confirm.detail-in-repo-only"),
     action: singleStep
-      ? (empty ? "拖动到底清空回收站" : "拖动到底永久删除")
-      : (empty ? "确认清空回收站" : "确认永久删除"),
+      ? (empty ? t("library.trash.confirm.slide-empty") : t("library.trash.confirm.slide-delete"))
+      : (empty ? t("library.trash.confirm.action-empty") : t("library.trash.confirm.action-delete")),
     danger: true,
     emphasis: true,
     slideToConfirm: singleStep,
@@ -236,12 +240,12 @@ function trashSlideDeleteConfirmView(target: TrashConfirmTarget): ConfirmView {
   const empty = target.kind === "empty";
   return {
     icon: <Trash2 size={20} />,
-    eyebrow: "不可撤销",
-    title: empty ? "清空回收站" : "永久删除",
+    eyebrow: t("library.trash.confirm.eyebrow"),
+    title: empty ? t("library.trash.confirm.empty-title") : t("library.trash.permanent-delete"),
     subject: subjectFor(target),
-    description: "库内作品会连同它在仓库里的全部数据一起删除，无法恢复。",
-    detail: "删除后无法通过回收站或历史版本找回。",
-    action: empty ? "拖动到底清空回收站" : "拖动到底永久删除",
+    description: t("library.trash.confirm.description-in-repo-only"),
+    detail: t("library.trash.confirm.detail-in-repo-only"),
+    action: empty ? t("library.trash.confirm.slide-empty") : t("library.trash.confirm.slide-delete"),
     danger: true,
     emphasis: true,
     slideToConfirm: true,
@@ -256,14 +260,14 @@ function trashCleanupConfirmView(
   const size = formatBytes(checkedBytes);
   return {
     icon: <Trash2 size={20} />,
-    eyebrow: "不可撤销",
-    title: target.kind === "empty" ? "清空并清理数据" : "永久删除并清理数据",
-    subject: `${checkedCount} 个外置作品（作品数据约 ${size}）`,
+    eyebrow: t("library.trash.confirm.eyebrow"),
+    title: target.kind === "empty" ? t("library.trash.confirm.action-empty-cleanup") : t("library.trash.confirm.action-delete-cleanup"),
+    subject: t("library.trash.cleanup-subject", { checkedCount: String(checkedCount), size: String(size) }),
     description: target.kind === "empty"
-      ? `清空回收站，并清理 ${checkedCount} 个外置作品文件夹里的作品数据（约 ${size}）。`
-      : `永久删除${subjectFor(target)}，并清理 ${checkedCount} 个外置作品文件夹里的作品数据（约 ${size}）。`,
-    detail: "你自己的文件不会被删除；文件夹变空时才会被移除。没删掉的文件会留在待清理队列里，可以稍后重试。",
-    action: `拖动到底确认清理 ${checkedCount} 个作品`,
+      ? t("library.trash.cleanup-description-empty", { checkedCount: String(checkedCount), size: String(size) })
+      : t("library.trash.cleanup-description-entry", { subject: String(subjectFor(target)), checkedCount: String(checkedCount), size: String(size) }),
+    detail: t("library.trash.confirm.detail-cleanup"),
+    action: t("library.trash.cleanup-slide-action", { checkedCount: String(checkedCount) }),
     danger: true,
     emphasis: true,
     slideToConfirm: true,
@@ -279,7 +283,7 @@ function artifactsChecklist(
   if (artworks.length === 0) return null;
   return (
     <div className="trash-cleanup-list">
-      <p>外置作品（勾选后一并清理作品数据）</p>
+      <p>{t("library.trash.cleanup-checklist-title")}</p>
       {artworks.map((artwork) => (
         <label
           key={artwork.artworkId}
@@ -296,7 +300,7 @@ function artifactsChecklist(
             <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
           </span>
           <span className="trash-cleanup-size">
-            {artwork.hasManagedData ? formatBytes(artwork.managedBytes ?? 0) : "没有可清理的数据"}
+            {artwork.hasManagedData ? formatBytes(artwork.managedBytes ?? 0) : t("library.trash.no-cleanable-data")}
           </span>
         </label>
       ))}

@@ -2,6 +2,7 @@ import { LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import type { NodePreview } from "./types";
+import { useT } from "../../shared/i18n/index";
 
 /** 卡片在视口中的水平与顶边位置：浮层贴它的右侧，放不下时翻到左侧。 */
 export interface PreviewAnchor {
@@ -46,11 +47,12 @@ function RefreshButton({ overlay, refreshing, disabled, onRefresh, onEnter, onLe
   onEnter?: () => void;
   onLeave?: () => void;
 }) {
+  const t = useT();
   return <button
     className={`icon-button history-preview-refresh${overlay ? " history-preview-refresh-overlay" : ""}`}
     type="button"
-    title="重新获取缩略图"
-    aria-label="重新获取缩略图"
+    title={t("history.preview.refresh")}
+    aria-label={t("history.preview.refresh")}
     disabled={disabled || refreshing}
     onClick={onRefresh}
     onMouseEnter={onEnter}
@@ -59,7 +61,8 @@ function RefreshButton({ overlay, refreshing, disabled, onRefresh, onEnter, onLe
 }
 
 function LoadingPreview() {
-  return <span className="history-preview-empty"><LoaderCircle className="spin" size={12} />读取预览…</span>;
+  const t = useT();
+  return <span className="history-preview-empty"><LoaderCircle className="spin" size={12} />{t("history.preview.loading")}</span>;
 }
 
 function MissingPreview({ refreshing, disabled, onRefresh, onEnter, onLeave }: {
@@ -69,8 +72,9 @@ function MissingPreview({ refreshing, disabled, onRefresh, onEnter, onLeave }: {
   onEnter?: () => void;
   onLeave?: () => void;
 }) {
+  const t = useT();
   return <span className="history-preview-empty">
-    <span>无可用预览</span>
+    <span>{t("history.preview.unavailable")}</span>
     <RefreshButton
       refreshing={refreshing}
       disabled={disabled}
@@ -104,6 +108,7 @@ interface HoverPreviewProps {
 export function HoverPreview({
   anchor, title, preview, refreshing, disabled, onRefresh, onEnter, onLeave,
 }: HoverPreviewProps) {
+  const t = useT();
   const [shown, setShown] = useState<LoadedImage | null>(null);
   const [incoming, setIncoming] = useState<LoadedImage | null>(null);
 
@@ -173,13 +178,13 @@ export function HoverPreview({
           className="history-hover-image"
           style={{ maxWidth: MAX_CONTENT_WIDTH, maxHeight: MAX_CONTENT_HEIGHT }}
           src={preview.dataUrl}
-          alt={`${title} 的缩略图`}
+          alt={t("history.preview.thumbnail-alt", { title: String(title) })}
         />}
         {shown && <img
           className="history-hover-image"
           style={{ width: content.width, height: content.height }}
           src={shown.src}
-          alt={`${title} 的缩略图`}
+          alt={t("history.preview.thumbnail-alt", { title: String(title) })}
         />}
         {incoming && <img
           key={incoming.src}
@@ -227,11 +232,12 @@ interface InspectorPreviewProps {
  * 与读取失败仍保留占位和刷新入口，存量节点因此可以手动补一次抽取。
  */
 export function InspectorPreview({ title, preview, refreshing, disabled, onRefresh }: InspectorPreviewProps) {
+  const t = useT();
   if (preview && !preview.supported && !preview.dataUrl) return null;
   return <div className="history-preview">
     {preview?.dataUrl
       ? <>
-        <img src={preview.dataUrl} alt={`${title} 的缩略图`} />
+        <img src={preview.dataUrl} alt={t("history.preview.thumbnail-alt", { title: String(title) })} />
         <RefreshButton overlay refreshing={refreshing} disabled={disabled} onRefresh={onRefresh} />
       </>
       : preview

@@ -12,6 +12,7 @@ import type {
   PinBoardView,
   SavePinBoardResult,
 } from "./types";
+import { t } from "../../shared/i18n/index";
 
 /**
  * 进度不再走 `Channel`：导入/导出与其它长命令一样经 `CommandContext`
@@ -211,7 +212,7 @@ export async function pickPinBoardImagePaths(): Promise<string[]> {
   const picked = await openDialog({
     multiple: true,
     directory: false,
-    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tga", "dds"] }],
+    filters: [{ name: t("pin-board.image-filter"), extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tga", "dds"] }],
   });
   return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
 }

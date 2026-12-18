@@ -9,6 +9,7 @@ import {
 } from "react";
 import { flattenTree, orderedSelection } from "./tree";
 import type { ArtworkSummary, LibraryNode, MoveLibraryNodesRequest } from "./types";
+import { useT } from "../../shared/i18n/index";
 
 type DropPosition = "before" | "inside" | "after";
 
@@ -218,17 +219,19 @@ function TreeRow({
  * 因此这里不出现「损坏」——没有结论时不说坏。
  */
 function ArtworkLocationBadge({ artwork }: { artwork: ArtworkSummary | null }) {
+  const t = useT();
   if (!artwork || artwork.location !== "external") return null;
   if (artwork.availability === "notMigrated") {
-    return <span className="artwork-location-badge warning">未迁移</span>;
+    return <span className="artwork-location-badge warning">{t("library.tree.status-unmigrated")}</span>;
   }
   if (artwork.availability === "offline") {
-    return <span className="artwork-location-badge offline">外置 · 离线</span>;
+    return <span className="artwork-location-badge offline">{t("library.tree.location-external-offline")}</span>;
   }
-  return <span className="artwork-location-badge">外置</span>;
+  return <span className="artwork-location-badge">{t("library.tree.location-external")}</span>;
 }
 
 export function LibraryTreeView(props: LibraryTreeViewProps) {
+  const t = useT();
   const [draggingIds, setDraggingIds] = useState<string[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const draggingRef = useRef<string[]>([]);
@@ -240,7 +243,7 @@ export function LibraryTreeView(props: LibraryTreeViewProps) {
       <div
         className={`library-tree-root${dropTarget?.id === null ? " drop-inside" : ""}`}
         role="treeitem"
-        title="右键新建分组或 Artwork；拖到这里移动到根级"
+        title={t("library.tree.root-context-hint")}
         onDragOver={(event) => {
           if (!draggingRef.current.length || props.disabled) return;
           event.preventDefault();
@@ -263,7 +266,7 @@ export function LibraryTreeView(props: LibraryTreeViewProps) {
         onContextMenu={(event) => props.onContextMenu(null, event)}
       >
         <Library aria-hidden="true" size={16} />
-        <span>全部作品</span>
+        <span>{t("library.tree.all-artworks")}</span>
       </div>
       <TreeBranch
         {...props}
@@ -276,7 +279,7 @@ export function LibraryTreeView(props: LibraryTreeViewProps) {
         setDraggingIds={setDraggingIds}
         setDropTarget={setDropTarget}
       />
-      {props.nodes.length === 0 && <div className="tree-empty">右键或使用新建菜单添加作品</div>}
+      {props.nodes.length === 0 && <div className="tree-empty">{t("library.tree.empty-hint")}</div>}
     </div>
   );
 }

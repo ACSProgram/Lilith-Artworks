@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// 文案表与 Rust 通道守门（阶段一与阶段二规则）。
+// 文案表与通道守门（阶段一至阶段三规则）。
 // 用法：
 //   node tools/ci/check-i18n.mjs
 //   node tools/ci/check-i18n.mjs --self-test
 //   node tools/ci/check-i18n.mjs --migration-audit <base-ref>
 //
 // 规则随阶段启用：当前实现阶段一的 JSON 完整性、占位符一致、keys.rs 新鲜度、
-// Rust 错误通道扫描，以及阶段二的进度回调/无头 marker/报告与持久化构造点扫描、
-// 搬运逐字审计与未使用 key 报表。前端 AST 扫描与严格中英对齐留到后续阶段。
+// Rust 错误通道扫描，阶段二的进度回调/无头 marker/报告与持久化构造点扫描，
+// 以及阶段三的前端 AST 中文扫描与前端 key 引用计数、搬运逐字审计与未使用 key 报表。
 
 import { spawnSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -39,6 +38,13 @@ const catalogFiles = [
 
 // 目前没有需要整文件或函数放宽的例外；保留机制供确需说明理由的个案使用。
 const RUST_FUNCTION_EXEMPTIONS = [];
+
+// 前端生产源码里允许保留中文的少量文件级例外，只登记非界面文案并写明理由。
+const FRONTEND_FILE_EXEMPTIONS = new Map([
+  ["src/shared/diagnostics.ts", "诊断日志正文与时间戳保持中文，不随界面语言展示"],
+  ["src/modules/history/historyDefaultTitles.ts", "后端持久化的默认历史标题数据值，用于判断节点是否被改名，不是界面文案"],
+  ["src/modules/pin-board/rendererGpu.ts", "WGSL 着色器源码字符串，中文仅出现在着色器注释中，不展示给用户"],
+]);
 
 const RUST_STRING_CLASSIFIERS = /\.(?:contains|starts_with|ends_with|trim_start_matches)\s*\(\s*"[^"]*[\u4e00-\u9fff]/;
 const RUST_CHINESE_EQUALITY = /(?:==|!=)\s*"[^"\n]*[\u4e00-\u9fff]|"[^"\n]*[\u4e00-\u9fff][^"\n]*"\s*(?:==|!=)/;
@@ -226,6 +232,16 @@ function loadCatalog(language) {
 
 function checkCatalogs({ zh, en }) {
   const errors = [...zh.errors, ...en.errors];
+  const reportedPluralBases = new Set();
+  for (const key of en.entries.keys()) {
+    if (!key.endsWith("_one") && !key.endsWith("_other")) continue;
+    const baseKey = key.slice(0, key.lastIndexOf("_"));
+    if (reportedPluralBases.has(baseKey)) continue;
+    if (!en.entries.has(`${baseKey}_one`) || !en.entries.has(`${baseKey}_other`)) {
+      reportedPluralBases.add(baseKey);
+      errors.push(`en-US 复数变体必须成对出现：${baseKey} 需要同时提供 _one 与 _other`);
+    }
+  }
   for (const [key, value] of en.entries) {
     let baseKey = key;
     if (key.endsWith("_one") || key.endsWith("_other")) {
@@ -710,6 +726,100 @@ function scanRustRepository(baseDirectory = root) {
 }
 
 // ---------------------------------------------------------------------------
+// 前端 AST 中文扫描（阶段三）
+// ---------------------------------------------------------------------------
+
+function isFrontendExcluded(relative) {
+  return /\.(test|spec)\.(ts|tsx)$/.test(relative) || relative === "src/testSetup.ts";
+}
+
+function isFrontendDeveloperContext(node, ts) {
+  let current = node.parent;
+  while (current) {
+    if (ts.isThrowStatement(current)) return true;
+    if (ts.isCallExpression(current)) {
+      const expression = current.expression;
+      if (ts.isIdentifier(expression) && ["console", "diagnosticsLog"].includes(expression.text)) {
+        return true;
+      }
+      if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)
+        && expression.expression.text === "console") {
+        return true;
+      }
+    }
+    if (ts.isFunctionLike(current) || ts.isSourceFile(current)) return false;
+    current = current.parent;
+  }
+  return false;
+}
+
+function scanFrontendSource(source, relative, ts) {
+  if (!ts || isFrontendExcluded(relative) || FRONTEND_FILE_EXEMPTIONS.has(relative)) return [];
+  const kind = relative.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(relative, source, ts.ScriptTarget.Latest, true, kind);
+  const violations = [];
+  const report = (node, message) => {
+    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    const snippet = normalizeText(node.getText(sourceFile)).slice(0, 80);
+    violations.push(`${relative}:${line + 1}: ${message}（${snippet}）`);
+  };
+  const visit = (node) => {
+    if (ts.isTemplateExpression(node)) {
+      const quasis = [node.head, ...node.templateSpans.map((span) => span.literal)];
+      if (quasis.some((quasi) => hasCjk(quasi.text)) && !isFrontendDeveloperContext(node, ts)) {
+        report(node, "模板字符串仍含硬编码中文");
+      }
+      for (const span of node.templateSpans) visit(span.expression);
+      return;
+    }
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (hasCjk(node.text) && !isFrontendDeveloperContext(node, ts)) {
+        report(node, "字符串字面量仍含硬编码中文");
+      }
+      return;
+    }
+    if (ts.isJsxText(node)) {
+      if (hasCjk(node.text) && !isFrontendDeveloperContext(node, ts)) {
+        report(node, "JSX 文本仍含硬编码中文");
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return violations;
+}
+
+async function scanFrontendRepository(baseDirectory = root) {
+  const ts = await loadTypescript();
+  if (!ts) fail("前端 AST 中文扫描需要 typescript 编译器 API，但当前环境无法加载 typescript");
+  const sourceRoot = path.join(baseDirectory, "src");
+  const violations = [];
+  const keyCounts = new Map();
+  for (const full of listFiles(sourceRoot, /\.(ts|tsx)$/)) {
+    const relative = toPosix(path.relative(baseDirectory, full));
+    if (isFrontendExcluded(relative)) continue;
+    const source = fs.readFileSync(full, "utf8").replace(/\r\n/g, "\n");
+    violations.push(...scanFrontendSource(source, relative, ts));
+    collectFrontendKeyLiterals(source, relative, ts, keyCounts);
+  }
+  return { violations, keyCounts };
+}
+
+function collectFrontendKeyLiterals(source, relative, ts, counts) {
+  if (!ts || isFrontendExcluded(relative)) return;
+  const kind = relative.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(relative, source, ts.ScriptTarget.Latest, true, kind);
+  const visit = (node) => {
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+      && /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/.test(node.text)) {
+      counts.set(node.text, (counts.get(node.text) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+}
+
+// ---------------------------------------------------------------------------
 // 搬运逐字审计
 // ---------------------------------------------------------------------------
 
@@ -926,11 +1036,13 @@ function extractCurrentSourceFragments(baseDirectory, ts) {
     }
   }
   const tsFragments = [];
+  const frontendKeyCounts = new Map();
   const frontRoot = path.join(baseDirectory, "src");
   for (const full of listFiles(frontRoot, /\.(ts|tsx)$/)) {
     const relative = toPosix(path.relative(baseDirectory, full));
     if (/\.(test|spec)\.(ts|tsx)$/.test(relative)) continue;
     const source = fs.readFileSync(full, "utf8").replace(/\r\n/g, "\n");
+    collectFrontendKeyLiterals(source, relative, ts, frontendKeyCounts);
     for (const literal of extractTypescriptFragments(source, relative, ts)) {
       tsFragments.push({ ...literal, file: relative });
     }
@@ -947,6 +1059,7 @@ function extractCurrentSourceFragments(baseDirectory, ts) {
   return {
     fragments: collectSourceFragments({ rustFragments, tsFragments }),
     pathCounts,
+    frontendKeyCounts,
   };
 }
 
@@ -1039,11 +1152,11 @@ function countSingleKeyHelperCalls(pathCounts, source) {
   }
 }
 
-function collectKeyReferenceCounts(pathCounts, zhEntries) {
+function collectKeyReferenceCounts(pathCounts, zhEntries, frontendKeyCounts = null) {
   const counts = new Map();
   for (const key of zhEntries.keys()) {
     const path = rustKeyAccessPath(key);
-    counts.set(key, pathCounts.get(path) ?? 0);
+    counts.set(key, (pathCounts.get(path) ?? 0) + (frontendKeyCounts?.get(key) ?? 0));
   }
   return counts;
 }
@@ -1185,10 +1298,10 @@ async function runMigrationAudit(baseRef, baseDirectory = root) {
       }
     }
   }
-  const { fragments: currentFragments, pathCounts } = extractCurrentSourceFragments(baseDirectory, ts);
+  const { fragments: currentFragments, pathCounts, frontendKeyCounts } = extractCurrentSourceFragments(baseDirectory, ts);
   const zh = loadCatalog("zh-CN");
   if (zh.errors.length) fail(zh.errors.join("\n"));
-  const referenceCounts = collectKeyReferenceCounts(pathCounts, zh.entries);
+  const referenceCounts = collectKeyReferenceCounts(pathCounts, zh.entries, frontendKeyCounts);
   const tableFragments = collectTableFragments(zh.entries, referenceCounts);
   const missing = auditFragments({ oldFragments, currentFragments, tableFragments });
   if (missing.length) {
@@ -1224,7 +1337,7 @@ function rustKeyAccessPath(key) {
   return `keys::${modules.join("::")}::${constIdent}`;
 }
 
-function reportUnusedKeys(zhEntries, baseDirectory = root) {
+function reportUnusedKeys(zhEntries, frontendKeys = new Set(), baseDirectory = root) {
   const sourceRoot = path.join(baseDirectory, "src-tauri", "src");
   const files = listFiles(sourceRoot, /\.rs$/).filter((full) => {
     const relative = toPosix(path.relative(sourceRoot, full));
@@ -1233,8 +1346,9 @@ function reportUnusedKeys(zhEntries, baseDirectory = root) {
   const combined = files.map((full) => fs.readFileSync(full, "utf8")).join("\n");
   const unused = [];
   for (const key of zhEntries.keys()) {
-    if (key.startsWith("app.")) continue;
-    if (!combined.includes(rustKeyAccessPath(key))) unused.push(key);
+    if (combined.includes(rustKeyAccessPath(key))) continue;
+    if (frontendKeys.has(key)) continue;
+    unused.push(key);
   }
   return unused;
 }
@@ -1261,14 +1375,19 @@ async function runChecks() {
     fail(`Rust 错误通道扫描失败：\n${violations.map((line) => `- ${line}`).join("\n")}`);
   }
 
-  const unused = reportUnusedKeys(zh.entries);
+  const { violations: frontendViolations, keyCounts: frontendKeyCounts } = await scanFrontendRepository();
+  if (frontendViolations.length) {
+    fail(`前端中文文案扫描失败：\n${frontendViolations.map((line) => `- ${line}`).join("\n")}`);
+  }
+
+  const unused = reportUnusedKeys(zh.entries, new Set(frontendKeyCounts.keys()));
   console.log(`i18n 检查通过：zh-CN ${zh.entries.size} 个 key，en-US ${en.entries.size} 个 key。`);
   if (unused.length) {
     console.warn(`未使用 key 告警（${unused.length} 个）：${unused.slice(0, 20).join(", ")}${unused.length > 20 ? " …" : ""}`);
   }
 }
 
-function selfTest() {
+async function selfTest() {
   // JSON 完整性样本
   const duplicate = findDuplicateKeys('{"errors.a.b":"x","errors.a.b":"y"}');
   if (duplicate.length !== 1) fail("self-test: 重复 key 未被检出");
@@ -1288,6 +1407,26 @@ function selfTest() {
     placeholderFailed = true;
   }
   if (!placeholderFailed) fail("self-test: 占位符不一致未被检出");
+  let unpairedPluralFailed = false;
+  try {
+    checkCatalogs({
+      zh: { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
+      en: { entries: new Map([["errors.a.count_one", "{count} item"]]), errors: [] },
+    });
+  } catch (error) {
+    unpairedPluralFailed = error instanceof I18nCheckError && error.message.includes("复数变体");
+  }
+  if (!unpairedPluralFailed) fail("self-test: 未成对的复数变体未被检出");
+  checkCatalogs({
+    zh: { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
+    en: {
+      entries: new Map([
+        ["errors.a.count_one", "{count} item"],
+        ["errors.a.count_other", "{count} items"],
+      ]),
+      errors: [],
+    },
+  });
 
   // Rust 通道扫描样本
   const cleanSource = [
@@ -1366,13 +1505,54 @@ function selfTest() {
   if (auditFragments({ oldFragments, currentFragments: emptyCurrent, tableFragments: mutated }).length === 0) {
     fail("self-test: 改字后的 zh 文案未被审计检出");
   }
+
+  // 前端 AST 中文扫描样本
+  const ts = await loadTypescript();
+  if (ts) {
+    const cleanTsx = [
+      'import { t } from "./i18n";',
+      '// 注释中文允许',
+      'const label = t("common.ok");',
+      'console.log("控制台日志中文允许");',
+      'function fail() { throw new Error("开发者错误中文允许"); }',
+      'export function View() { return <div title={label}>{t("common.title")}</div>; }',
+    ].join("\n");
+    if (scanFrontendSource(cleanTsx, "src/demo.tsx", ts).length !== 0) {
+      fail("self-test: 合法前端样本被误报");
+    }
+    const badTsx = [
+      'export function View() { return <div title="中文属性">中文文本</div>; }',
+      'const message = "中文字符串";',
+      'const template = `中文模板 ${message}`;',
+    ].join("\n");
+    if (scanFrontendSource(badTsx, "src/bad.tsx", ts).length < 4) {
+      fail("self-test: 前端硬编码中文样本未全部检出");
+    }
+    if (scanFrontendSource(badTsx, "src/bad.test.tsx", ts).length !== 0) {
+      fail("self-test: 前端测试文件未被豁免");
+    }
+    if (scanFrontendSource('const x = "中文";', "src/shared/diagnostics.ts", ts).length !== 0) {
+      fail("self-test: 前端登记例外文件未被豁免");
+    }
+    if (scanFrontendSource('diagnosticsLog("info", "诊断日志正文允许");', "src/demo.ts", ts).length !== 0) {
+      fail("self-test: 诊断日志调用被误报");
+    }
+    if (scanFrontendSource('log("未登记的日志函数不豁免");', "src/demo.ts", ts).length !== 1) {
+      fail("self-test: 未豁免的普通调用中文未被检出");
+    }
+    const keyCounts = new Map();
+    collectFrontendKeyLiterals('const k = t("common.ok"); const m = { key: "common.ok" }; const x = "not a key";', "src/demo.ts", ts, keyCounts);
+    if ((keyCounts.get("common.ok") ?? 0) !== 2 || keyCounts.size !== 1) {
+      fail("self-test: 前端 key 引用计数不准确");
+    }
+  }
   console.log("check-i18n self-test 通过。");
 }
 
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--self-test")) {
-    selfTest();
+    await selfTest();
     return;
   }
   const auditIndex = args.indexOf("--migration-audit");

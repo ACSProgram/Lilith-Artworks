@@ -1,7 +1,7 @@
 import { LoaderCircle, X } from "lucide-react";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import { formatProgressPercent } from "../shared/format";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, useT } from "../shared/i18n/index";
 
 export function SettingsOperationProgress({
   runtime,
@@ -12,20 +12,21 @@ export function SettingsOperationProgress({
   cancelPending: boolean;
   onCancel: () => void;
 }) {
+  const t = useT();
   const hasTotal = runtime.progressTotal > 0;
   return (
     <div className="settings-operation-progress" role="status" aria-live="polite">
       <div>
         <LoaderCircle className="spin" aria-hidden="true" size={15} />
-        <span>{translateUiText(runtime.progressLabel) || "正在处理"}</span>
-        <strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong>
+        <span>{translateUiText(runtime.progressLabel) || t("app.operation-progress.default-label")}</span>
+        <strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : t("app.operation-progress.preparing")}</strong>
       </div>
       <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />
       <button
         className="icon-button"
         type="button"
-        title="取消当前操作"
-        aria-label="取消当前操作"
+        title={t("app.operation.cancel-aria")}
+        aria-label={t("app.operation.cancel-aria")}
         disabled={cancelPending}
         onClick={onCancel}
       >

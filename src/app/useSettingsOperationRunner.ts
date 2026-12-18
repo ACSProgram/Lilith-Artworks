@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { IDLE_BACKUP_RUNTIME, useRuntimeProgress } from "../shared/runtimeProgressContext";
 import type { BackupRuntimeStatus, BackupRuntimeTask } from "../shared/backupRuntime";
 import { errorMessage } from "../shared/errors";
+import { type MessageKey, useT } from "../shared/i18n/index";
 import type { Notify } from "../shared/notice";
 
 export type SettingsOperation =
@@ -29,7 +30,7 @@ export type { Notify };
 const SETTINGS_OPERATION_DOMAINS = new Set(["maintenance", "cleanup"]);
 
 /** 设置页长任务互斥提示：各入口共用同一份文案，避免各写一遍。 */
-const SETTINGS_BUSY_MESSAGE = "已有备份操作正在运行，请等待完成或先取消当前操作。";
+const SETTINGS_BUSY_MESSAGE_KEY = "settings.operation.busy-message" as const;
 
 /**
  * 首帧占位文案：后端还没上报进度时，先说明这一步在做什么。
@@ -37,16 +38,16 @@ const SETTINGS_BUSY_MESSAGE = "已有备份操作正在运行，请等待完成�
  * 用一张全表而不是嵌套三元：新增一个入口时漏写文案会在编译期报错，也不会再往
  * 已有的链里塞一层。
  */
-const SETTINGS_OPERATION_LABELS: Record<SettingsOperation, string> = {
-  "repository-scrub": "正在准备完整性检查",
-  "repository-backup": "正在准备创建备份",
-  "repository-cleanup": "正在清理待清理文件",
-  "unreferenced-scan": "正在准备垃圾文件扫描",
-  "unreferenced-cleanup": "正在清理垃圾文件",
-  "storage-scan": "正在准备磁盘占用扫描",
-  "external-storage-scan": "正在准备统计外置作品占用",
-  "external-relocate": "正在准备重新定位外置作品",
-  "external-move-internal": "正在准备把作品转到库内",
+const SETTINGS_OPERATION_LABELS: Record<SettingsOperation, MessageKey> = {
+  "repository-scrub": "settings.operation.prepare-scrub",
+  "repository-backup": "settings.operation.prepare-backup",
+  "repository-cleanup": "settings.operation.prepare-cleanup",
+  "unreferenced-scan": "settings.operation.prepare-unreferenced-scan",
+  "unreferenced-cleanup": "settings.operation.cleanup-unreferenced",
+  "storage-scan": "settings.operation.prepare-storage-scan",
+  "external-storage-scan": "settings.operation.prepare-external-storage-scan",
+  "external-relocate": "settings.operation.prepare-external-relocate",
+  "external-move-internal": "settings.operation.prepare-external-move-internal",
 };
 
 /**
@@ -75,6 +76,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
     setPolling,
     cancel,
   } = useRuntimeProgress();
+  const tr = useT();
   const [settingsOperation, setSettingsOperation] = useState<SettingsOperation | null>(null);
 
   useEffect(() => {
@@ -107,7 +109,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
         ? current.tasks.some((task) => task.scope === "global" && task.taskKind === "userOperation")
         : current.busy;
       if (globalConflict) {
-        notify(SETTINGS_BUSY_MESSAGE, "warning");
+        notify(tr(SETTINGS_BUSY_MESSAGE_KEY), "warning");
         return;
       }
     }
@@ -120,16 +122,16 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
     } finally {
       setSettingsOperation(null);
     }
-  }, [notify, refreshRuntime]);
+  }, [notify, refreshRuntime, tr]);
 
   const cancelSettingsOperation = useCallback(async () => {
     try {
       const requested = await cancel(findSettingsTask(runtime)?.operationId ?? null);
-      if (!requested) notify("操作尚未进入可取消阶段，请稍后重试。", "warning");
+      if (!requested) notify(tr("settings.operation.not-cancellable"), "warning");
     } catch (error) {
       notify(errorMessage(error));
     }
-  }, [cancel, notify, runtime]);
+  }, [cancel, notify, runtime, tr]);
 
   // 任务列表为空（旧后端）时才回落到单槽字段判定。
   const settingsTask = findSettingsTask(runtime);
@@ -154,7 +156,7 @@ export function useSettingsOperationRunner(settingsOpen: boolean, notify: Notify
           ...IDLE_BACKUP_RUNTIME,
           busy: true,
           operation: settingsOperation,
-          progressLabel: SETTINGS_OPERATION_LABELS[settingsOperation],
+          progressLabel: tr(SETTINGS_OPERATION_LABELS[settingsOperation]),
         }
         : null;
 

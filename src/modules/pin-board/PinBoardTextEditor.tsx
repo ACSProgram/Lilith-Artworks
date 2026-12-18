@@ -1,3 +1,4 @@
+import { type MessageKey, useT } from "../../shared/i18n/index";
 import {
   AlignCenter,
   AlignLeft,
@@ -34,18 +35,18 @@ import {
 } from "./textEditing";
 import type { PinBoardTextAlign } from "./types";
 
-const ALIGN_OPTIONS: { align: PinBoardTextAlign; label: string; icon: typeof AlignLeft }[] = [
-  { align: "left", label: "左对齐", icon: AlignLeft },
-  { align: "center", label: "居中", icon: AlignCenter },
-  { align: "right", label: "右对齐", icon: AlignRight },
+const ALIGN_OPTIONS: { align: PinBoardTextAlign; label: MessageKey; icon: typeof AlignLeft }[] = [
+  { align: "left", label: "pin-board.text.align-left", icon: AlignLeft },
+  { align: "center", label: "pin-board.text.align-center", icon: AlignCenter },
+  { align: "right", label: "pin-board.text.align-right", icon: AlignRight },
 ];
 
 /** 三个样式开关按整条文字生效，与仓库 `pin_board_texts` 的三列一一对应。 */
-const STYLE_OPTIONS = [
-  { key: "bold", label: "粗体", icon: Bold },
-  { key: "italic", label: "斜体", icon: Italic },
-  { key: "underline", label: "下划线", icon: Underline },
-] as const;
+const STYLE_OPTIONS: ReadonlyArray<{ key: "bold" | "italic" | "underline"; label: MessageKey; icon: typeof Bold }> = [
+  { key: "bold", label: "pin-board.text.bold", icon: Bold },
+  { key: "italic", label: "pin-board.text.italic", icon: Italic },
+  { key: "underline", label: "pin-board.text.underline", icon: Underline },
+];
 
 function formatFontSize(value: number): string {
   return String(Math.round(value * 10) / 10);
@@ -93,6 +94,7 @@ export function PinBoardTextEditor({
   /** 新建会话的提交入口：成功返回 null，失败返回要显示在编辑框上的原因。 */
   onCreateText: (request: PinBoardNewTextRequest) => Promise<string | null>;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState<PinBoardTextDraft>(editing.draft);
   /** 草稿的最新值：异步创建与失焦提交都读它，避免闭包拿到上一帧的草稿。 */
   const draftRef = useRef(draft);
@@ -281,7 +283,7 @@ export function PinBoardTextEditor({
         wrap="off"
         spellCheck={false}
         readOnly={creating}
-        aria-label={editing.isNew ? "添加文字" : "编辑文字"}
+        aria-label={editing.isNew ? t("pin-board.editor.add-text") : t("pin-board.editor.edit-text")}
         onChange={(event) => applyDraft({ ...draft, text: event.target.value })}
         onCompositionStart={() => {
           composingRef.current = true;
@@ -299,7 +301,7 @@ export function PinBoardTextEditor({
         className="pin-board-text-editor-bar"
         style={barStyle}
         role="toolbar"
-        aria-label="文字样式"
+        aria-label={t("pin-board.editor.style")}
         onPointerDown={(event) => {
           // 非输入控件不抢焦点：点颜色/对齐不该先把编辑框当成失焦而提交。
           const target = event.target as HTMLElement;
@@ -308,10 +310,10 @@ export function PinBoardTextEditor({
         }}
       >
         <div className="pin-board-text-editor-size">
-          <span className="pin-board-text-editor-label">大小</span>
+          <span className="pin-board-text-editor-label">{t("pin-board.editor.size")}</span>
           <button
             type="button"
-            aria-label="减小字号"
+            aria-label={t("pin-board.editor.decrease-font")}
             disabled={composing || creating || effectiveFontSize <= PIN_BOARD_TEXT_EDIT_MIN_FONT_SIZE}
             onClick={() => applyEffectiveFontSize(effectiveFontSize - 1)}
           >
@@ -323,7 +325,7 @@ export function PinBoardTextEditor({
             max={PIN_BOARD_TEXT_EDIT_MAX_FONT_SIZE}
             step={1}
             value={effectiveText}
-            aria-label="有效字号"
+            aria-label={t("pin-board.editor.effective-font")}
             onChange={(event) => inputEffectiveFontSize(event.target.value)}
             onBlur={() => applyEffectiveFontSize(Number(effectiveText) || effectiveFontSize)}
             onKeyDown={(event) => {
@@ -335,7 +337,7 @@ export function PinBoardTextEditor({
           />
           <button
             type="button"
-            aria-label="增大字号"
+            aria-label={t("pin-board.editor.increase-font")}
             disabled={composing || creating || effectiveFontSize >= PIN_BOARD_TEXT_EDIT_MAX_FONT_SIZE}
             onClick={() => applyEffectiveFontSize(effectiveFontSize + 1)}
           >
@@ -343,15 +345,15 @@ export function PinBoardTextEditor({
           </button>
         </div>
         <span className="pin-board-divider" />
-        <div className="pin-board-text-editor-style" role="group" aria-label="字形">
+        <div className="pin-board-text-editor-style" role="group" aria-label={t("pin-board.editor.style-shapes")}>
           {STYLE_OPTIONS.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
               type="button"
               className={draft[key] ? "active" : undefined}
               aria-pressed={draft[key]}
-              aria-label={label}
-              title={label}
+              aria-label={t(label)}
+              title={t(label)}
               disabled={composing || creating}
               onClick={() => applyDraft({ ...draft, [key]: !draft[key] })}
             >
@@ -365,15 +367,15 @@ export function PinBoardTextEditor({
           onChange={(color) => applyDraft({ ...draft, color })}
         />
         <span className="pin-board-divider" />
-        <div className="pin-board-text-editor-align" role="group" aria-label="对齐">
+        <div className="pin-board-text-editor-align" role="group" aria-label={t("pin-board.editor.align")}>
           {ALIGN_OPTIONS.map(({ align, label, icon: Icon }) => (
             <button
               key={align}
               type="button"
               className={draft.align === align ? "active" : undefined}
               aria-pressed={draft.align === align}
-              aria-label={label}
-              title={label}
+              aria-label={t(label)}
+              title={t(label)}
               disabled={composing || creating}
               onClick={() => applyDraft({ ...draft, align })}
             >

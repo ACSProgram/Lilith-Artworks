@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { verifyIssueLabel } from "./historyModel";
 import type { HistoryTreeNode } from "./historyModel";
 import type { ArtworkBranch, HistoryNode } from "./types";
+import { useT, useLocale, formatDate, formatTime } from "../../shared/i18n/index";
 
 type MindmapMode = "compact" | "timeline";
 
@@ -15,6 +16,8 @@ interface HistoryTimelineProps {
 }
 
 export function HistoryTimeline({ branches, nodes, selectedNodeId, onJump }: HistoryTimelineProps) {
+  const t = useT();
+  const locale = useLocale();
   const [order, setOrder] = useState<"ascending" | "descending">("descending");
   const branchTitles = useMemo(
     () => new Map(branches.map((branch) => [branch.id, branch.title])),
@@ -26,7 +29,7 @@ export function HistoryTimeline({ branches, nodes, selectedNodeId, onJump }: His
     const sorted = [...nodes].sort((left, right) =>
       direction * (left.createdMs - right.createdMs || left.id.localeCompare(right.id)));
     for (const node of sorted) {
-      const label = new Date(node.createdMs).toLocaleDateString("zh-CN", {
+      const label = formatDate(node.createdMs, locale, {
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -36,16 +39,16 @@ export function HistoryTimeline({ branches, nodes, selectedNodeId, onJump }: His
       else result.push({ label, nodes: [node] });
     }
     return result;
-  }, [nodes, order]);
+  }, [nodes, order, locale]);
 
-  return <aside className="history-timeline" aria-label="历史时间轴导航">
+  return <aside className="history-timeline" aria-label={t("history.timeline.nav-label")}>
     <header>
       <CalendarDays aria-hidden="true" size={15} />
-      <strong>时间轴</strong>
+      <strong>{t("history.timeline.title")}</strong>
       <span>{nodes.length}</span>
-      <div className="segmented-control timeline-order" aria-label="时间轴顺序">
-        <button className={order === "ascending" ? "active" : ""} type="button" aria-pressed={order === "ascending"} onClick={() => setOrder("ascending")}>正序</button>
-        <button className={order === "descending" ? "active" : ""} type="button" aria-pressed={order === "descending"} onClick={() => setOrder("descending")}>倒序</button>
+      <div className="segmented-control timeline-order" aria-label={t("history.timeline.order-label")}>
+        <button className={order === "ascending" ? "active" : ""} type="button" aria-pressed={order === "ascending"} onClick={() => setOrder("ascending")}>{t("history.timeline.ascending")}</button>
+        <button className={order === "descending" ? "active" : ""} type="button" aria-pressed={order === "descending"} onClick={() => setOrder("descending")}>{t("history.timeline.descending")}</button>
       </div>
     </header>
     <div className="history-timeline-groups">
@@ -56,10 +59,10 @@ export function HistoryTimeline({ branches, nodes, selectedNodeId, onJump }: His
             const branchTitle = branchTitles.get(node.createdOnBranchId);
             const label = branchTitle ? `${branchTitle} - ${node.title}` : node.title;
             // 时间轴只是导航，用同一个颜色点提示「这个版本有问题」即可。
-            const issueHint = node.verifyIssue ? `（${verifyIssueLabel(node.verifyIssue)}）` : "";
+            const issueHint = node.verifyIssue ? t("history.timeline.issue-hint", { issue: String(verifyIssueLabel(node.verifyIssue)) }) : "";
             return <li key={node.id}>
               <button className={`${selectedNodeId === node.id ? "active" : ""}${node.verifyIssue ? ` verify-${node.verifyIssue}` : ""}`} type="button" onClick={() => onJump(node.id)} title={`${label}${issueHint}`}>
-                <time>{new Date(node.createdMs).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>
+                <time>{formatTime(node.createdMs, locale, { hour: "2-digit", minute: "2-digit" })}</time>
                 <i aria-hidden="true" />
                 <span>{label}</span>
               </button>

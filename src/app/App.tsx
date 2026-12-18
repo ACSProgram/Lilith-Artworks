@@ -7,7 +7,7 @@ import { ArtworkWorkspace } from "./ArtworkWorkspace";
 import { createHistoryCache } from "../modules/history/historyCache";
 import { historyApi } from "../modules/history/api";
 import { appApi } from "./api";
-import { translateUiText } from "../shared/i18n/uiText";
+import { translateUiText, useT } from "../shared/i18n/index";
 import { AppRuntimeProvider } from "./AppRuntimeProvider";
 import { useAppRuntime } from "./appRuntimeContext";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -40,6 +40,7 @@ export function App() {
 }
 
 function AppShell() {
+  const t = useT();
   const { settings } = useAppRuntime();
   const { notify } = useNotice();
   const {
@@ -127,7 +128,7 @@ function AppShell() {
 
       {busy && !snapshot ? (
         <section className="workspace full-workspace">
-          <div className="loading-state"><LoaderCircle className="spin" aria-hidden="true" />正在读取设置</div>
+          <div className="loading-state"><LoaderCircle className="spin" aria-hidden="true" />{t("app.loading-settings")}</div>
         </section>
       ) : !startup.ready ? (
         <StartupScreen controller={startup} />
@@ -135,8 +136,8 @@ function AppShell() {
         <section className="workspace full-workspace">
           <div className="loading-state">
             {repository.error
-              ? <>仓库不可用：{repository.error}<button className="text-button" type="button" onClick={() => void refreshRepository()}>重试</button></>
-              : <><LoaderCircle className="spin" aria-hidden="true" />正在打开仓库</>}
+              ? <>{t("app.repository.unavailable-prefix")}{repository.error}<button className="text-button" type="button" onClick={() => void refreshRepository()}>{t("app.action.retry")}</button></>
+              : <><LoaderCircle className="spin" aria-hidden="true" />{t("app.opening-repository")}</>}
           </div>
         </section>
       ) : (
@@ -157,7 +158,7 @@ function AppShell() {
             <ErrorBoundary
               label={`workspace:${workspace.artworkId}`}
               resetKeys={[workspace.artworkId, workspace.navigationKey]}
-              fallback={(state) => <SectionErrorFallback title="作品工作区渲染出错" {...state} />}
+              fallback={(state) => <SectionErrorFallback title={t("app.workspace.render-error")} {...state} />}
             >
               <ArtworkWorkspace
                 artworkId={workspace.artworkId}

@@ -37,6 +37,7 @@ import type { LibraryNode, LibrarySearchResult, MoveLibraryNodesRequest } from "
 import { useLibraryController } from "./useLibraryController";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
 import type { HistoryCache } from "../history/historyCache";
+import { useT } from "../../shared/i18n/index";
 
 interface LibraryModuleProps {
   repositoryReady: boolean;
@@ -98,7 +99,8 @@ interface PendingConfirm extends ConfirmView {
 }
 
 export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices, onOpenBackupDisableNotice, onForegroundArtworkChange, onPrepareArtworkHistory, historyCache, renderArtworkWorkspace }: LibraryModuleProps) {
-  const repositoryWriteGuard = useWriteGuard({ action: "作品树写入" });
+  const t = useT();
+  const repositoryWriteGuard = useWriteGuard({ action: t("library.action.write-tree") });
   const controller = useLibraryController({ repositoryReady, onError, onRetryFileCleanup, onAcknowledgeBackupDisableNotices });
   const {
     tree, loading, operationBusy: libraryOperationBusy, expandedIds, setExpandedIds, selectedIds, setSelectedIds,
@@ -179,7 +181,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
   const chooseImportFolder = async (parentId: string | null) => {
     setContext(null);
     setNewMenu(null);
-    const selected = await open({ directory: true, multiple: false, title: "导入作品文件夹" });
+    const selected = await open({ directory: true, multiple: false, title: t("library.action.import-artwork-folder") });
     if (typeof selected !== "string") return;
     try {
       await importArtwork(parentId, selected);
@@ -191,16 +193,16 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
 
   const beginTrashMove = (node: LibraryNode) => {
     const ids = selectedForNode(node);
-    const label = ids.length === 1 ? `“${node.title}”` : `选中的 ${ids.length} 个节点`;
+    const label = ids.length === 1 ? `“${node.title}”` : t("library.confirm.selected-nodes", { count: String(ids.length) });
     setContext(null);
     setPendingConfirm({
       icon: <Trash2 size={20} />,
-      eyebrow: "可恢复",
-      title: "移到回收站",
+      eyebrow: t("library.confirm.trash.eyebrow"),
+      title: t("library.action.move-to-trash"),
       subject: label,
-      description: "项目连同其中的内容会一起进入回收站，可以恢复到原位置。",
-      detail: "在永久删除之前，相关的历史数据都会保留。",
-      action: "移到回收站",
+      description: t("library.confirm.trash.description"),
+      detail: t("library.confirm.trash.detail"),
+      action: t("library.action.move-to-trash"),
       run: async () => {
         await trashNodes(ids);
         setSelectedIds(new Set());
@@ -261,14 +263,14 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
     try {
       const target = await onOpenBackupDisableNotice();
       if (!target) {
-        onError("待处理的自动备份关闭通知已经清除。", "success");
+        onError(t("library.notice.backup-disable-notice-cleared"), "success");
         return;
       }
       navigateToArtwork({
         ...target,
         recordId: null,
         initialView: "history",
-      }, "自动备份通知所属 Artwork 当前不在作品树中。");
+      }, t("library.notice.backup-notice-artwork-missing"));
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
     }
@@ -281,19 +283,19 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       items.push(
         {
           key: "new-group",
-          label: "新建分组",
+          label: t("library.action.new-group"),
           icon: <FolderPlus aria-hidden="true" size={16} />,
           onClick: () => setEditor({ mode: "group", parentId: creationParent(node), node: null }),
         },
         {
           key: "new-artwork",
-          label: "新建 Artwork",
+          label: t("library.action.new-artwork"),
           icon: <FileImage aria-hidden="true" size={16} />,
           onClick: () => setEditor({ mode: "artwork", parentId: creationParent(node), node: null }),
         },
         {
           key: "import-artwork",
-          label: "导入作品文件夹…",
+          label: t("library.action.import-artwork-folder-menu"),
           icon: <FolderInput aria-hidden="true" size={16} />,
           onClick: () => void chooseImportFolder(creationParent(node)),
         },
@@ -304,13 +306,13 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
         { key: "separator", divider: true },
         {
           key: "rename",
-          label: "重命名",
+          label: t("common.action.rename"),
           icon: <Pencil aria-hidden="true" size={16} />,
           onClick: () => setEditor({ mode: "rename", parentId: node.parentId, node }),
         },
         {
           key: "trash",
-          label: `移到回收站${selectedIds.size > 1 ? ` ${selectedIds.size} 项` : ""}`,
+          label: selectedIds.size > 1 ? t("library.action.move-to-trash-count", { count: selectedIds.size }) : t("library.action.move-to-trash"),
           icon: <Trash2 aria-hidden="true" size={16} />,
           danger: true,
           onClick: () => beginTrashMove(node),
@@ -325,7 +327,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
       <aside className="library-sidebar">
         <div className="sidebar-heading">
           <div>
-            <span>作品库</span>
+            <span>{t("library.sidebar.title")}</span>
             <small>{tree.artworkCount}</small>
           </div>
           <div className="sidebar-actions">
@@ -333,7 +335,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
               <button
                 className="icon-button"
                 type="button"
-                title="新建"
+                title={t("library.action.new-menu")}
                 disabled={!repositoryReady || operationBusy}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
@@ -350,11 +352,11 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
                 <ContextMenu
                   x={newMenu.x}
                   y={newMenu.y}
-                  ariaLabel="新建"
+                  ariaLabel={t("library.action.new-menu")}
                   items={[
                     {
                       key: "group",
-                      label: "新建分组",
+                      label: t("library.action.new-group"),
                       icon: <FolderPlus aria-hidden="true" size={16} />,
                       onClick: () => setEditor({
                         mode: "group",
@@ -364,7 +366,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
                     },
                     {
                       key: "artwork",
-                      label: "新建 Artwork",
+                      label: t("library.action.new-artwork"),
                       icon: <FileImage aria-hidden="true" size={16} />,
                       onClick: () => setEditor({
                         mode: "artwork",
@@ -377,7 +379,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
                 />
               )}
             </div>
-            <button className="icon-button" type="button" title="折叠所有分组" disabled={!repositoryReady} onClick={() => setExpandedIds(new Set())}>
+            <button className="icon-button" type="button" title={t("library.sidebar.collapse-all")} disabled={!repositoryReady} onClick={() => setExpandedIds(new Set())}>
               <ChevronsUp aria-hidden="true" size={18} />
             </button>
           </div>
@@ -388,20 +390,20 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
             {searching ? <LoaderCircle className="spin" aria-hidden="true" size={16} /> : <Search aria-hidden="true" size={16} />}
             <input
               type="search"
-              placeholder="搜索标题或工作文件"
+              placeholder={t("library.search.placeholder")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               disabled={!repositoryReady}
             />
             {query && (
-              <button type="button" title="清除搜索" onClick={() => setQuery("")}>
+              <button type="button" title={t("library.search.clear")} onClick={() => setQuery("")}>
                 <X aria-hidden="true" size={14} />
               </button>
             )}
           </label>
           {query.trim() && (
             <div className="search-results">
-              {!searching && searchResults.length === 0 && <div>没有匹配项</div>}
+              {!searching && searchResults.length === 0 && <div>{t("library.search.no-results")}</div>}
               {searchResults.map((result) => (
                 <button key={result.id} type="button" onClick={() => selectSearchResult(result)}>
                   {result.kind === "group" ? <FolderPlus aria-hidden="true" size={16} /> : <FileImage aria-hidden="true" size={16} />}
@@ -417,16 +419,16 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
 
         {backupNoticeCount > 0 && <div className="backup-disable-alert" role="alert">
           <TriangleAlert aria-hidden="true" size={16} />
-          <span><strong>{backupNoticeCount} 个分支的自动备份已关闭</strong><small>连续 5 次读取或备份失败，请检查工作文件路径后手动重新启用。</small></span>
+          <span><strong>{t("library.alert.backup-disabled-count", { count: backupNoticeCount })}</strong><small>{t("library.alert.backup-disabled-hint")}</small></span>
           <div className="backup-disable-alert-actions">
-            <button type="button" disabled={operationBusy} onClick={() => void openBackupDisableNotice()}>查看分支设置</button>
-            <button type="button" disabled={operationBusy} onClick={() => void acknowledgeBackupDisableNotices(backupNoticeArtworkIds)}>知道了</button>
+            <button type="button" disabled={operationBusy} onClick={() => void openBackupDisableNotice()}>{t("library.alert.open-branch-settings")}</button>
+            <button type="button" disabled={operationBusy} onClick={() => void acknowledgeBackupDisableNotices(backupNoticeArtworkIds)}>{t("common.action.got-it")}</button>
           </div>
         </div>}
 
         <div className="tree-scroll">
           {loading ? (
-            <div className="tree-loading"><LoaderCircle className="spin" aria-hidden="true" size={16} />读取作品树</div>
+            <div className="tree-loading"><LoaderCircle className="spin" aria-hidden="true" size={16} />{t("library.tree.loading")}</div>
           ) : (
             <LibraryTreeView
               nodes={tree.nodes}
@@ -462,9 +464,9 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
         </div>
 
         <footer className="sidebar-footer">
-          <span>{tree.groupCount} 个分组 · {tree.artworkCount} 个作品</span>
-          {selectedIds.size > 1 && <strong>已选择 {selectedIds.size} 项</strong>}
-          <button type="button" title={`回收站${trashEntries.length ? ` · ${trashEntries.length} 个项目` : ""}`} aria-label={`打开回收站${trashEntries.length ? `，${trashEntries.length} 个项目` : ""}`} disabled={!repositoryReady || operationBusy} onClick={() => void openTrash()}>
+          <span>{t("library.footer.counts", { groups: tree.groupCount, artworks: tree.artworkCount })}</span>
+          {selectedIds.size > 1 && <strong>{t("library.footer.selected-count", { count: selectedIds.size })}</strong>}
+          <button type="button" title={trashEntries.length ? `${t("library.trash.title")} · ${t("library.trash.item-count", { count: trashEntries.length })}` : t("library.trash.title")} aria-label={trashEntries.length ? `${t("library.trash.open-aria-label")}${t("library.trash.item-count-comma", { count: trashEntries.length })}` : t("library.trash.open-aria-label")} disabled={!repositoryReady || operationBusy} onClick={() => void openTrash()}>
             <Trash2 aria-hidden="true" size={16} />
           </button>
         </footer>
@@ -474,9 +476,9 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
         {!repositoryReady ? (
           <WorkspaceEmpty
             icon={<Settings aria-hidden="true" size={28} />}
-            title="配置作品仓库"
-            description="选择一个空目录保存作品树、分支历史与认证记录。"
-            action={<button className="primary-button" type="button" onClick={onConfigure}><Settings aria-hidden="true" size={18} />设置仓库</button>}
+            title={t("library.empty.configure-title")}
+            description={t("library.empty.configure-description")}
+            action={<button className="primary-button" type="button" onClick={onConfigure}><Settings aria-hidden="true" size={18} />{t("library.empty.configure-action")}</button>}
           />
         ) : activeNode?.kind === "artwork" && selectedIds.size === 1 ? (
           renderArtworkWorkspace({
@@ -490,7 +492,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
               navigateToArtwork({
                 ...target,
                 initialView: "publish",
-              }, "匹配记录所属 Artwork 当前不在作品树中。");
+              }, t("library.notice.matching-record-artwork-missing"));
             },
           })
         ) : activeNode ? (
@@ -498,12 +500,12 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
         ) : (
           <WorkspaceEmpty
             icon={<FileImage aria-hidden="true" size={28} />}
-            title={tree.artworkCount ? "选择一个 Artwork" : "创建第一个 Artwork"}
-            description={tree.artworkCount ? "从左侧作品树中选择项目。" : "Artwork 是作品树的叶节点，并从一个独立工作文件开始。"}
-            action={!tree.artworkCount ? <button className="primary-button" type="button" onClick={() => setEditor({ mode: "artwork", parentId: null, node: null })}><Plus aria-hidden="true" size={18} />新建 Artwork</button> : undefined}
+            title={tree.artworkCount ? t("library.empty.select-artwork-title") : t("library.empty.create-first-title")}
+            description={tree.artworkCount ? t("library.empty.select-artwork-description") : t("library.empty.create-first-description")}
+            action={!tree.artworkCount ? <button className="primary-button" type="button" onClick={() => setEditor({ mode: "artwork", parentId: null, node: null })}><Plus aria-hidden="true" size={18} />{t("library.action.new-artwork")}</button> : undefined}
           />
         )}
-        {operationBusy && <div className="operation-indicator"><LoaderCircle className="spin" aria-hidden="true" size={16} />正在更新作品树</div>}
+        {operationBusy && <div className="operation-indicator"><LoaderCircle className="spin" aria-hidden="true" size={16} />{t("library.tree.updating")}</div>}
       </section>
 
       {context && (

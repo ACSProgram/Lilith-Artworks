@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
+import { useT } from "../i18n/index";
 
 interface PromptDialogProps {
   title: string;
@@ -27,12 +28,15 @@ export function PromptDialog({
   eyebrow,
   label,
   initialValue = "",
-  confirmLabel = "确认",
-  cancelLabel = "取消",
+  confirmLabel,
+  cancelLabel,
   busy = false,
   onConfirm,
   onCancel,
 }: PromptDialogProps) {
+  const t = useT();
+  const confirmText = confirmLabel ?? t("common.action.confirm");
+  const cancelText = cancelLabel ?? t("common.action.cancel");
   const [value, setValue] = useState(initialValue);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -54,10 +58,10 @@ export function PromptDialog({
       footer={(
         <>
           <button className="secondary-button" type="button" onClick={onCancel}>
-            {cancelLabel}
+            {cancelText}
           </button>
           <button className="primary-button" type="button" disabled={busy || !value.trim()} onClick={confirm}>
-            {confirmLabel}
+            {confirmText}
           </button>
         </>
       )}
