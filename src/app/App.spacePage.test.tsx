@@ -137,7 +137,7 @@ describe("App space page", () => {
     const diskMode = await screen.findByRole("radio", { name: "磁盘实际" });
     await waitFor(() => expect(diskMode.getAttribute("aria-checked")).toBe("true"));
     expect(await screen.findByText("画板图片（DDS）")).toBeTruthy();
-    expect(await screen.findByText(/数据库与 WAL：1\.00 KiB/)).toBeTruthy();
+    expect(await screen.findByText(/数据库与附属文件：1\.00 KiB/)).toBeTruthy();
     expect(screen.getAllByText("2.50 KiB").length).toBeGreaterThan(0);
   });
 
@@ -183,14 +183,14 @@ describe("App space page", () => {
     expect(screen.getByText(/历史快照：1\.00 KiB/)).toBeTruthy();
     // 外置作品只在库外一栏出现，不重复进库内明细；库内合计也不含它。
     expect(screen.getAllByText(/External artwork/)).toHaveLength(1);
-    expect(screen.getByText("库内记录")).toBeTruthy();
+    expect(screen.getByText("仓库内记录")).toBeTruthy();
     expect(screen.getByText("不可达")).toBeTruthy();
     expect(appApi.scanExternalArtworkStorage).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /统计外置占用/ }));
 
     await waitFor(() => expect(appApi.scanExternalArtworkStorage).toHaveBeenCalledOnce());
-    expect(await screen.findByText(/作品数据 4\.00 KiB · 另有 1 个其它文件/)).toBeTruthy();
+    expect(await screen.findByText(/作品数据 4\.00 KiB · 另有 1 个其他文件/)).toBeTruthy();
   });
 
   it("disables the disk scan and names the running task while another long task runs", async () => {
@@ -201,13 +201,13 @@ describe("App space page", () => {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "开始检查" }));
     fireEvent.click(await screen.findByRole("button", { name: "空间" }));
 
     const scanButton = await screen.findByRole("button", { name: /扫描磁盘占用/ });
     await waitFor(() => expect((scanButton as HTMLButtonElement).disabled).toBe(true));
-    expect(screen.getByText(/当前任务：/)).toBeTruthy();
+    expect(screen.getByText(/任务：/)).toBeTruthy();
 
     await act(async () => {
       scrub.resolve({
@@ -243,7 +243,7 @@ describe("App space page", () => {
     await openSpacePage();
 
     expect(await screen.findByText("artworks/artwork-1/snapshots/orphan.lbc")).toBeTruthy();
-    expect(screen.getByText(/提交释放旧快照/)).toBeTruthy();
+    expect(screen.getByText(/提交时释放的旧快照/)).toBeTruthy();
     expect(screen.getByText(/上次失败：文件仍被 历史节点 引用，已保留/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
@@ -348,7 +348,7 @@ describe("App space page", () => {
     expect(confirm.textContent).toContain("所属作品：Repository artwork");
     expect(appApi.retryFileCleanup).not.toHaveBeenCalledWith(["cleanup-external"]);
 
-    dragSlideToEnd("删除这个文件");
+    dragSlideToEnd("删除该文件");
     await waitFor(() => expect(appApi.retryFileCleanup).toHaveBeenCalledWith(["cleanup-external"]));
   });
 

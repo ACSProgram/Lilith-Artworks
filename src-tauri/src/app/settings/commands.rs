@@ -218,13 +218,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
         let error = prepare_repository(None, &missing.to_string_lossy(), false).unwrap_err();
-        assert!(error.to_string().contains("确认新建仓库"), "{error}");
+        assert!(error.to_string().contains("请先新建仓库"), "{error}");
         assert!(!missing.exists());
 
         let empty = directory.path().join("empty");
         fs::create_dir(&empty).unwrap();
         let error = prepare_repository(None, &empty.to_string_lossy(), false).unwrap_err();
-        assert!(error.to_string().contains("确认新建仓库"), "{error}");
+        assert!(error.to_string().contains("请先新建仓库"), "{error}");
         assert!(!crate::storage::database_path(&empty).exists());
 
         prepare_repository(None, &empty.to_string_lossy(), true).unwrap();

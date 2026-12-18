@@ -1482,7 +1482,10 @@ mod tests {
         let target = seeded.directory.path().join("target");
         let error =
             split_v6_repository(&storage::database_path(&seeded.root), &target).unwrap_err();
-        assert!(error.to_string().contains("外键"), "{error}");
+        assert!(
+            error.to_string().contains("记录关联完整性检查失败"),
+            "{error}"
+        );
     }
 
     fn promote_to_final_layout(target: &std::path::Path) {

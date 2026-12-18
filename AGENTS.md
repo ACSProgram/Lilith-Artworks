@@ -21,7 +21,7 @@
 - 仓储空间状态（数据库记录口径或磁盘扫描）：先读 `docs/modules/history-and-backup.md` 的“仓储空间状态”，再进入 `src-tauri/src/storage_overview/` 或 `src/app/RepositoryStoragePanel.tsx`。
 - 样式问题：业务模块样式优先读对应 `src/styles/<module>.css`；`src/styles/index.css` 只保留基础控件和仍未拆出的共享规则。
 - 日志与诊断（分档、新增日志的取舍、格式约定）：读 `docs/guides/logging.md`，再进入 `src/shared/diagnostics.ts` 或 `src-tauri/src/app/diagnostics.rs`。
-- 界面文案、语言设置、托盘多语言、英文长度或新增文案 key：读 `docs/guides/i18n.md`，再进入 `locales/`、`src-tauri/src/i18n/`、`src/shared/i18n/` 与 `tools/ci/`（`gen-i18n-keys.mjs`、`check-i18n.mjs`）。
+- 界面文案、语言设置、托盘多语言、新增文案 key、加一门语言或改目标语言（英文、日文）译文：读 `docs/guides/i18n.md`（含「加一门语言」清单与语言登记表口径），中文措辞与三语术语主表读 `docs/guides/i18n-zh.md`，日文用词与措辞另读 `docs/guides/i18n-ja.md`，再进入 `locales/`、`src-tauri/src/i18n/`、`src/shared/i18n/` 与 `tools/ci/`（`gen-i18n-keys.mjs`、`check-i18n.mjs`）。
 - 平台分支（路径表示、文件管理器、剪贴板、进程信息）：读 `docs/guides/platform.md`，再进入 `src-tauri/src/platform/`；业务代码里不写 `cfg` 分支，能力缺失按规范显式返回。
 - 构建与验证：只读 `docs/guides/validation.md`，按用户要求选择轻量检查或完整验证；压力测试与本地 CI 预检（`npm run ci:local`）只随发布运行，不在日常开发或收尾阶段执行。
 - 版本、CHANGELOG 与发布口径：只读 `docs/guides/release-policy.md`。

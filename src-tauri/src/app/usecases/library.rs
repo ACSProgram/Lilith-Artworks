@@ -109,11 +109,13 @@ pub(crate) fn import_artwork(
 ) -> Result<LibraryTree, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     context.run_write(|session| {
-        library::import_artwork_and_list(
+        library::import_artwork_and_list_with_locale(
             session.root(),
             parent_id.as_deref(),
             Path::new(&directory),
             quick_default,
+            // 就地新建作品时写出的首条分支标题，跟随此刻的界面语言。
+            context.app_state().resolved_locale(),
         )
     })
 }

@@ -27,7 +27,7 @@ describe("IdentificationView", () => {
   it("states the whole-image TrustMark limitation", () => {
     render(<IdentificationView onError={vi.fn()} onNavigateRecord={vi.fn()} />);
 
-    expect(screen.getByText(/C2PA 会始终读取；TrustMark 对框选区域更可靠，整图可能检不出小区域水印。/))
+    expect(screen.getByText(/C2PA 会始终读取。TrustMark 在框选区域上更可靠，整图上的小区域水印可能检不出。/))
       .toBeTruthy();
   });
 

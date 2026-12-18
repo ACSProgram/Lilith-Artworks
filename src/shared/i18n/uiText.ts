@@ -1,6 +1,6 @@
-import { lookupTemplate, renderMessage } from "./translate";
+import { lookupTemplate, productionCatalog, renderMessage } from "./translate";
 import { getLocale } from "./store";
-import { enMessages, zhMessages, type UiLocale } from "./messages";
+import type { UiLocale } from "./messages";
 
 /** 后端结构化文本的线上形态：keyed 对象或旧持久值/旧文案字符串。 */
 export type UiText = string | { key: string; params?: Record<string, string> };
@@ -13,7 +13,7 @@ export function isKeyedUiText(
 
 /**
  * 渲染后端 `UiText`：字符串（旧持久值/旧文案）原样返回，keyed 对象按当前界面语言查表渲染；
- * 当前语言缺失时按 `zh-CN` 兜底，两张表都没有时回退 `fallback`，未提供则回退 key 本身。
+ * 当前语言缺失时按源语言兜底，两张表都没有时回退 `fallback`，未提供则回退 key 本身。
  * 查表走与 `translate` 相同的 `lookupTemplate`，复数变体与单数/复数选择不会另成一套规则。
  */
 export function translateUiText(
@@ -23,10 +23,11 @@ export function translateUiText(
 ): string {
   if (text == null) return "";
   if (typeof text === "string") return text;
-  if (lookupTemplate(zhMessages, enMessages, locale, text.key, text.params) === undefined) {
+  const catalog = productionCatalog(locale);
+  if (lookupTemplate(catalog, text.key, text.params) === undefined) {
     return fallback ?? text.key;
   }
-  return renderMessage(zhMessages, enMessages, locale, text.key, text.params);
+  return renderMessage(catalog, text.key, text.params);
 }
 
 /** 按值比较两份 `UiText`；参数顺序不影响结果，缺失 `params` 与空对象等价。 */

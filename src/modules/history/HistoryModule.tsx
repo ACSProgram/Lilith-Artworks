@@ -307,12 +307,12 @@ export function HistoryModule({
       <span className="history-node-copy">
         <strong>{node.title}</strong>
         {node.note && node.note !== node.title && <small>{node.note}</small>}
-        <small>{formatDateTime(node.createdMs, locale)} · {formatBytes(node.logicalSize)} · Chunk {formatBytes(node.chunkFileSize)}</small>
+        <small>{formatDateTime(node.createdMs, locale)} · {formatBytes(node.logicalSize)} · {t("history.node.chunk-size", { size: formatBytes(node.chunkFileSize) })}</small>
         <code>{node.sha256}</code>
       </span>
       <span className="history-labels">
         {node.verifyIssue && <i className={`verify-issue-label ${node.verifyIssue}`}>{verifyIssueLabel(node.verifyIssue)}</i>}
-        {heads.map((branch) => <i className={branch.id === selectedBranchId ? "current-branch-label" : undefined} key={branch.id}>{branch.title} HEAD</i>)}
+        {heads.map((branch) => <i className={branch.id === selectedBranchId ? "current-branch-label" : undefined} key={branch.id}>{t("history.node.branch-head", { title: branch.title })}</i>)}
         {forks.map((branch) => <i className="fork-label" key={branch.id}>{t("history.node.fork-origin", { title: branch.title })}</i>)}
         {node.isCheckpoint && <i>{t("history.node.checkpoint")}</i>}
         {publishedCount > 0 && <i className="published-label">{t("history.node.published-count", { count: publishedCount })}</i>}

@@ -899,7 +899,7 @@ mod tests {
         let fixture = Fixture::new();
         let error = create_group_id(&fixture.root, Some(&fixture.artwork.artwork_id), "Invalid")
             .unwrap_err();
-        assert!(error.to_string().contains("叶节点"), "{error}");
+        assert!(error.to_string().contains("最底层节点"), "{error}");
     }
 
     #[test]
@@ -989,7 +989,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("自身或自身后代"), "{error}");
+        assert!(error.to_string().contains("自身或自身的后代"), "{error}");
     }
 
     #[test]

@@ -912,7 +912,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(rejected.to_string(), "非根历史节点缺少反向 delta");
+        assert_eq!(rejected.to_string(), "非根历史节点缺少反向增量");
     }
 
     /// 提交事务只在调用方给出基线时覆盖工作文件两列：没给就保持原值，给出但读不到

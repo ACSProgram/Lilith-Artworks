@@ -19,6 +19,15 @@
   letter-spacing: 0;
 }
 
+/* 日文必须按日文字形渲染：Inter 与 Segoe UI 不含假名，共享汉字会直接落到
+   "Microsoft YaHei" 的中文字形。字体回退逐字符取第一个含该字形的族，所以日文字体
+   要排在中文之前；拉丁仍由 Inter 承担。语言标签由 shared/i18n/store.ts 写入
+   documentElement.lang，属性选择器按前缀匹配 "ja-JP"。 */
+html[lang|="ja"] {
+  font-family: Inter, "Segoe UI", "Yu Gothic UI", "Noto Sans JP", Meiryo,
+    "Microsoft YaHei", sans-serif;
+}
+
 :root[data-theme="dark"] {
   color: #edf0eb;
   background: #171a18;

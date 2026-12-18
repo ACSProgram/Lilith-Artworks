@@ -1371,7 +1371,7 @@ mod tests {
 
         let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
             .expect_err("删不掉的条目应中止操作");
-        assert!(error.to_string().contains("删不掉"), "{error}");
+        assert!(error.to_string().contains("无法删除"), "{error}");
         assert_eq!(stored_root(&fixture.root, &artwork_id), before);
         assert!(
             !fixture.root.join("artworks").join(&artwork_id).exists(),
@@ -1474,10 +1474,7 @@ mod tests {
         .expect_err("取消后不应继续改记录");
 
         assert!(error.to_string().contains("已取消"), "{error}");
-        assert!(
-            error.to_string().contains("库内目标目录未能移除"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("目标文件夹未能移除"), "{error}");
         assert!(error.to_string().contains("残留"), "{error}");
         assert!(
             !error.to_string().contains("库内目标目录已移除"),
@@ -1583,7 +1580,7 @@ mod tests {
             entry
                 .detail
                 .as_ref()
-                .is_some_and(|detail| detail.to_string().contains("作品库不在")),
+                .is_some_and(|detail| detail.to_string().contains("作品数据库不在")),
             "离线原因要指向作品库而不是泛泛的损坏：{:?}",
             entry.detail
         );
@@ -1806,7 +1803,7 @@ mod tests {
         let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
             .expect_err("版本不符必须中止在动源文件之前");
         assert!(
-            error.to_string().contains("必须能按这个作品打开作品库"),
+            error.to_string().contains("必须能按该作品打开作品数据库"),
             "{error}"
         );
         assert!(error.to_string().contains("尚未升级"), "{error}");

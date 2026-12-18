@@ -69,7 +69,7 @@ export function HistoryInspector({
           <dd>
             {nodeFormat?.nodeId === selectedNode.id && !nodeFormat.loading
               ? nodeFormat.value
-                ? <span className="history-format-tag">ChunkFile {nodeFormat.value}</span>
+                ? <span className="history-format-tag">{t("history.inspector.chunk-file-format", { version: nodeFormat.value })}</span>
                 : <span className="history-format-muted">{t("history.inspector.unknown")}</span>
               : <span className="history-format-muted">{t("history.inspector.loading")}</span>}
           </dd>

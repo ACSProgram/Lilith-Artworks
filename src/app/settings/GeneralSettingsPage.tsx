@@ -4,7 +4,17 @@ import {
 import packageInfo from "../../../package.json";
 import type { AppSettings, SettingsSnapshot } from "../types";
 import type { OpenSettingsFolder, SettingsUpdate } from "./shared";
-import { useT } from "../../shared/i18n/index";
+import { UI_LOCALES, useT, type MessageKey, type UiLocale } from "../../shared/i18n/index";
+
+/**
+ * 语言下拉的自称文案：每个受支持语言一条 key。`Record<UiLocale, MessageKey>` 是有意为之的
+ * 编译期约束——往 `UI_LOCALES` 加一门语言而忘了登记自称，这里立刻编译失败，不会静默少一个选项。
+ */
+const LANGUAGE_LABEL_KEYS: Record<UiLocale, MessageKey> = {
+  "zh-CN": "settings.general.language-zh-cn",
+  "en-US": "settings.general.language-en-us",
+  "ja-JP": "settings.general.language-ja-jp",
+};
 
 interface GeneralSettingsPageProps {
   draft: AppSettings;
@@ -43,8 +53,9 @@ export function GeneralSettingsPage({
           <span>{t("settings.general.language")}</span>
           <select value={draft.language} onChange={(event) => update({ language: event.target.value as AppSettings["language"] })}>
             <option value="system">{t("settings.general.language-system")}</option>
-            <option value="zh-CN">{t("settings.general.language-zh-cn")}</option>
-            <option value="en-US">{t("settings.general.language-en-us")}</option>
+            {UI_LOCALES.map((locale) => (
+              <option key={locale} value={locale}>{t(LANGUAGE_LABEL_KEYS[locale])}</option>
+            ))}
           </select>
         </label>
       </div>

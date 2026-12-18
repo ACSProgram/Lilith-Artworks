@@ -245,7 +245,11 @@ pub(crate) fn reset_artwork_history(
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
         context.report_progress(keys::progress::history::RESET_ARTWORK, 0, 2);
-        let cleanup_ids = history::reset_artwork_history(&handle, quick_default)?;
+        let cleanup_ids = history::reset_artwork_history(
+            &handle,
+            quick_default,
+            context.app_state().resolved_locale(),
+        )?;
         // 与分支删除一致：文件清理失败只留队列可重试，不改变重置本身的成功语义。
         context.report_progress(keys::progress::history::CLEANING_FILES, 1, 2);
         cleanup::replay(root, &cleanup_ids);

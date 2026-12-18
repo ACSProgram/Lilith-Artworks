@@ -146,7 +146,7 @@ mod tests {
             Err(error) => error.to_string(),
             Ok(_) => panic!("missing repository must require confirmation"),
         };
-        assert!(error.contains("确认新建仓库"), "{error}");
+        assert!(error.contains("请先新建仓库"), "{error}");
         assert!(!repository.exists());
         assert!(state.repository_path().unwrap().is_none());
 

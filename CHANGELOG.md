@@ -57,6 +57,69 @@ entries for the reader; they are not a template every entry has to fill.
   (file roles such as `final artifact` or `checkpoint`) became catalog keys, and
   a parameter that holds another `UiText` is rendered in the active language, so
   English screens no longer show Chinese fragments.
+- The language set is now a registered list instead of a hardcoded pair. The
+  supported locales live in one place per side (`Locale::ALL` in Rust,
+  `UI_LOCALES` in the frontend, `LANGUAGES` in the guard script) and
+  `check-i18n.mjs` rejects any drift between them, so adding a language no longer
+  means hunting for the two-language assumptions. Plural handling is declared
+  rather than implied (`Locale::has_plural_variants`, `PLURAL_LOCALES`,
+  `PLURAL_LANGUAGES`), catalog lookup takes one catalog value instead of threading
+  both tables plus a locale through every call, the settings validator asks the
+  locale registry whether a stored preference is supported, and "follow the
+  system" now matches the BCP-47 primary subtag, falling back to English for
+  unrecorded system languages. Unknown locale tags reaching the frontend warn in
+  dev mode instead of silently rendering Chinese, and two guard tests assert that
+  every target language actually renders its own text.
+- Japanese (`ja-JP`) is now a selectable interface language, with the full
+  nine-namespace translation and an `html[lang|="ja"]` font rule so Japanese
+  glyphs are not rendered with the Simplified Chinese fallback. Wording follows
+  the new `docs/guides/i18n-ja.md`: terminology prefers Clip Studio Paint and
+  Photoshop Japanese conventions (`レイヤー`, `書き出し`, `筆跡`), internal concepts
+  that would collide are split deliberately (repository → `リポジトリ` versus the
+  sidebar's `ライブラリ`, user-visible publishing → `公開` versus the atomic commit
+  → `発行`), progress labels use noun-style `～中`, and technical identifiers plus
+  on-disk folder names stay untranslated. Manual layout review of the Japanese
+  interface is still open and tracked in `docs/planning/todo.md`.
+- All three catalogs were rewritten against a new Chinese-first copy spec,
+  `docs/guides/i18n-zh.md`, which now holds the single terminology table the other two
+  languages translate from (710 `zh-CN` and 508 `en-US` values reworded, the 2349-value
+  `ja-JP` catalog written, plus ten new keys in each). Implementation vocabulary no longer
+  reaches the screen: chunk, WAL and sidecar, lease, payload, orphan, projection, staging,
+  fork point and head node became 存储块 / 数据库附属文件 / 维护占用 / 内容 / 未被引用 /
+  索引记录 / 升级临时副本 (and, in English and Japanese, `storage block` / `sidecar files` /
+  `occupancy marker` and ストレージブロック / データベース付随ファイル / 占有マーカー), one
+  concept keeps one name
+  (`作品库` is now only the sidebar panel while the database itself is 作品数据库, `Artwork`
+  is 作品, `目录` is 文件夹), every cleanup-reason row names the file it removes (cancelling
+  a checkpoint now shows two distinct rows, the released snapshot and the old delta it
+  replaced, instead of two readings of one phrase), and the storage panel's per-node size
+  row reads 内容 / Content instead of 逻辑 / Logical. Sentences keep a neutral written
+  register rather than translationese or chat: no second person, no sentence-final particles,
+  `已经` → `已`,
+  `将` → `会`, demonstratives stay 该 / 此 instead of 这个, uncompleted state stays
+  尚未 / 未 instead of 还没, `px` and `ms` become 像素 and 毫秒, error text drops the
+  `参数无效：` prefix and takes no closing period. `check-i18n.mjs` now enforces those rules
+  on the source catalog itself — banned terms, `库内`/`库外`, spoken register (这个, 还没,
+  关掉, 语气词, 你/您), Latin outside a format-name allow-list, bracket and quote pairing —
+  and the self-test covers both directions, so wording cannot drift back; `docs/guides/i18n.md`,
+  `i18n-ja.md`, `AGENTS.md` and the reading guide route through the new table, and `README.md`
+  plus `docs/user/` follow the renamed controls.
+  Strings that had been hard-coded inside components are now in the catalogs too — the
+  storage-block size and format badges, the branch-head badge, the encoder and decoder hash
+  labels, the storage-format chip — because reviewing `locales/` alone cannot see them.
+  The guard therefore also scans non-test `.tsx` text nodes and `aria-label` / `title` /
+  `placeholder` / `alt` for unregistered Latin, and releases a literal through only two
+  valves: an identifier allow-list (format names, algorithm ids such as `SHA-256` and
+  `Ed25519`, units, brand) and a per-file legal-text exemption, under which the copyright
+  and SPDX line stays untranslated on purpose. `HEAD` no longer appears in the interface;
+  the badge reads 「{title}最新节点」/ `Head of {title}` / 「{title}の最新ノード」.
+- Machine-generated history titles are now rendered in the interface language at write time.
+  A backup node committed with an empty note, the branch title written by a history reset,
+  and the default branch of an artwork imported in place take 自动备份 / 主动提交 / 主分支 or
+  their English and Japanese equivalents from `common.label.*`, using the language resolved
+  when the row is created. Nothing is rewritten afterwards for localization: no migration
+  touches stored titles and the inspector shows the saved title as-is, so a library created
+  in one interface language keeps its original titles after the language changes.
 
 ## 0.4.0-beta.1 - 2026-12-18
 

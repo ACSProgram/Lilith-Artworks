@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use rusqlite::{params, OptionalExtension};
 
 use crate::error::{keys, AppError};
+use crate::i18n::{catalog, Locale};
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -491,7 +492,12 @@ pub(crate) fn delete_branch(
 }
 
 /// 重置后新建的那条空分支的标题，与新建 Artwork 对话框的默认值一致。
-const RESET_BRANCH_TITLE: &str = "主分支";
+///
+/// 分支标题是数据不是界面文案：语言在**写入时**按当时解析出的界面语言确定，落库之后
+/// 视为用户数据，切换语言不回写、存量分支不迁移（口径见 `docs/guides/i18n.md`）。
+pub(crate) fn default_branch_title(locale: Locale) -> String {
+    catalog::text_of(locale, keys::common::label::DEFAULT_BRANCH_TITLE)
+}
 
 /// 把整个作品重置回刚创建时的样子：所有分支、所有历史节点与其仓库文件全部清除，
 /// 只留下一条空分支，且该分支不设置工作文件。
@@ -507,6 +513,7 @@ const RESET_BRANCH_TITLE: &str = "主分支";
 pub(crate) fn reset_artwork_history(
     handle: &ArtworkHandle,
     backup_quick_enabled: bool,
+    locale: Locale,
 ) -> Result<Vec<String>, AppError> {
     let artwork_id = handle.artwork_id();
     let root = handle.repository_root();
@@ -607,7 +614,7 @@ pub(crate) fn reset_artwork_history(
             params![
                 branch_id,
                 artwork_id,
-                RESET_BRANCH_TITLE,
+                default_branch_title(locale),
                 i64::from(backup_quick_enabled),
                 now
             ],
@@ -719,6 +726,26 @@ mod tests {
         assert_eq!(report.pending_count, 0);
     }
 
+    /// 重置写出的那条空分支标题按**写入时**的界面语言落库：英文界面下重置得到
+    /// `Main branch`。已存在的标题属于用户数据，不随界面语言回写，也没有迁移。
+    #[test]
+    fn artwork_reset_writes_the_branch_title_in_the_requested_locale() {
+        let fixture = HistoryFixture::new();
+        fixture.commit_node(&fixture.main_branch_id, "root", None, 1);
+
+        reset_artwork_history(&fixture.handle(), false, Locale::EnUs).unwrap();
+
+        let connection = storage::open_repository(&fixture.root).unwrap();
+        let title: String = connection
+            .query_row(
+                "SELECT title FROM branches WHERE artwork_id = ?1",
+                [&fixture.artwork_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Main branch");
+    }
+
     #[test]
     fn artwork_reset_clears_every_branch_and_keeps_one_empty_branch() {
         let fixture = HistoryFixture::new();
@@ -736,7 +763,7 @@ mod tests {
         fixture.commit_node(&fixture.main_branch_id, "head", Some("root"), 2);
         fixture.commit_node(&fork_branch, "fork-head", Some("root"), 3);
 
-        let cleanup_ids = reset_artwork_history(&fixture.handle(), false).unwrap();
+        let cleanup_ids = reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).unwrap();
 
         let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection
@@ -795,7 +822,7 @@ mod tests {
             )
             .unwrap();
 
-        let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
+        let error = reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).unwrap_err();
 
         assert!(error.to_string().contains("最终成品"), "{error}");
         let nodes: i64 = storage::open_repository(&fixture.root)
@@ -820,7 +847,7 @@ mod tests {
             )
             .unwrap();
 
-        let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
+        let error = reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).unwrap_err();
         assert!(error.to_string().contains("数据库操作失败"), "{error}");
 
         let connection = storage::open_repository(&fixture.root).unwrap();
@@ -867,7 +894,7 @@ mod tests {
             )
             .unwrap();
 
-        assert!(reset_artwork_history(&fixture.handle(), false).is_err());
+        assert!(reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).is_err());
 
         let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection

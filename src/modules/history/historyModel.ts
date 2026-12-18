@@ -1,5 +1,5 @@
 import type { ArtworkBranch, ArtworkHistory, CheckMode, HistoryNode, NodeVerifyIssue } from "./types";
-import { AUTOMATIC_TITLE, MANUAL_TITLE } from "./historyDefaultTitles";
+import { isMachineNodeTitle } from "./historyDefaultTitles";
 import { sameUiText, t } from "../../shared/i18n/index";
 
 /** 历史页的两个视图。页面切换状态与预览 hook 共用同一个联合类型。 */
@@ -63,19 +63,18 @@ const MAX_TITLE_CHARS = 160;
  * 判断节点标题是否已被人工改名。
  *
  * 节点标题只有两个写入点：提交时按 `note`/`commitKind` 生成默认标题
- * （`backup::worker::run_backup`），以及 `rename_history_node` 直接改写
+ * （`backup::worker::run_backup_with_locale`），以及 `rename_history_node` 直接改写
  * `title`。把 `title` 与推导出的默认标题比对即可得出结论，不需要为此
  * 在 schema 或 DTO 里增加标记字段。
  *
- * 调度器写入自动备份时固定使用空备注，因此自动备份节点的默认标题恒为
- * 「自动备份」，改过名才可能不同。
+ * 默认标题的语言在写入时确定：中文界面下建的自动备份叫「自动备份」，英文界面下叫
+ * "Automatic backup"。因此这里比对的是三语默认值的集合，而不是单一中文常量；存量行
+ * 读出什么就按什么判断，不做迁移也不做显示端改写。
  */
 export function isRenamedNode(node: HistoryNode): boolean {
   const note = node.note.trim();
-  const defaultTitle = note
-    ? Array.from(note).slice(0, MAX_TITLE_CHARS).join("")
-    : node.commitKind === "automatic" ? AUTOMATIC_TITLE : MANUAL_TITLE;
-  return node.title !== defaultTitle;
+  if (note) return node.title !== Array.from(note).slice(0, MAX_TITLE_CHARS).join("");
+  return !isMachineNodeTitle(node.title, node.commitKind === "automatic" ? "automatic" : "manual");
 }
 
 /**

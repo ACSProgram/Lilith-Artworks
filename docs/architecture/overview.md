@@ -245,25 +245,29 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   `lastError`、`verifyError`、`cleanupError`、`unavailableReason`、`migrationFailedReason`、
   `notes`）统一使用 `UiText`，升级报告的自检结果 `selfCheck` 是结构化对象
   `{ passed, error }`（`error` 为 `UiText`）。前端界面文案、结构化 `UiText` 与日期/数字格式
-  共用 `src/shared/i18n/` 的轻量运行时：`messages.ts` 从 `locales/zh-CN/*.json` 汇总
-  `zhMessages` 并导出 `MessageKey`，`en-US` 允许缺项并在渲染时回退 `zh-CN`；`store.ts` 持有
-  当前语言偏好与已解析 locale（初始 `zh-CN`，由 Rust 快照下发，不读 `navigator.language`），
+  共用 `src/shared/i18n/` 的轻量运行时：`messages.ts` 从 `locales/<locale>/*.json` 汇总各语言表，
+  按 `UI_LOCALES`（源语言在首位）登记进 `messagesByLocale`，并导出 `MessageKey`；每张目标语言表
+  都是 `LocaleMessages`，漏一条源语言 key 就编译失败，渲染时仍按「当前语言 → 源语言 → key」兜底；
+  `store.ts` 持有当前语言偏好与已解析 locale（初始源语言，由 Rust 快照下发，不读
+  `navigator.language`），收到未登记标签时回落源语言并在开发模式告警，
   `translate.tsx` 提供组件内随语言重渲染的 `useT()` / `<T>`、非组件与事件处理器使用的 `t()`，
   `uiText.ts` 复用同一查表规则渲染结构化 `UiText`，`format.ts` 提供接收显式 locale 的
   `formatDateTime`（默认 `short` 日期 + `medium` 时间，保留时分秒）、`formatDate`、
   `formatTime` / `formatNumber`（DateTimeFormat / NumberFormat 按语言与选项缓存复用）。
   界面代码从 `shared/i18n/index` 统一导入 `t` / `useT` / `useLocale` / 格式化函数；文案 key
-  写在对应模块的 `locales/zh-CN/<module>.json`（`common` / `app` / `settings` / `library` /
-  `history` / `authenticity` / `pin-board` 与后端 `errors` / `progress`）。当前界面语言固定
-  `zh-CN`，语言切换设置与完整英文译文在阶段四接入；前端测试 setup（`src/testSetup.ts`）通过
-  `setPreference("zh-CN")` 固定语言并在用例后复位。`check-i18n.mjs` 对前端生产源码（排除测试
-  与 `src/testSetup.ts`）做 AST 中文扫描，跳过 `console.*`、`diagnosticsLog` 诊断日志与
-  `throw new Error(...)` 参数，文件级例外仅登记 `shared/diagnostics.ts`（日志保持中文）、
-  `history/historyDefaultTitles.ts`（后端持久化默认标题比对常量）与 `pin-board/rendererGpu.ts`
-  （WGSL 着色器注释字符串），理由写在脚本中；前端 key 字面量引用计数同时参与搬运审计与未使用
-  key 报表；`en-US` 中任何 `_one` / `_other` 复数变体必须成对出现，否则守门失败。链式错误通过
-  `with_param` 传入的嵌套 `UiText` / `AppError` 目前按 `Display`（`zh-CN`）字符串化，英文界面下
-  内嵌错误详情仍会显示中文；这是阶段四接入英文时需要收口或登记的已知债务。无头入口的交互检查点
+  写在对应模块的 `locales/<locale>/<module>.json`（`common` / `app` / `settings` / `library` /
+  `history` / `authenticity` / `pin-board` 与后端 `errors` / `progress`）。界面语言是登记制清单
+  （Rust `Locale::ALL`、前端 `UI_LOCALES`、守门脚本 `LANGUAGES`、`locales/` 目录四处的口径与
+  比对规则见 `docs/guides/i18n.md`），简体中文、English 与 日本語 已全部落地；前端测试 setup
+  （`src/testSetup.ts`）通过 `setPreference(SOURCE_LOCALE)` 固定语言并在用例后复位。
+  `check-i18n.mjs` 对前端生产源码（排除测试与 `src/testSetup.ts`）做 AST 中文扫描，跳过
+  `console.*`、`diagnosticsLog` 诊断日志与 `throw new Error(...)` 参数，并扫描 JSX 文本与
+  `aria-label` / `title` / `placeholder` / `alt` 里未登记的英文单词；文件级例外仅登记
+  `shared/diagnostics.ts`（日志保持中文）与 `pin-board/rendererGpu.ts`（WGSL 着色器注释字符串），
+  理由写在脚本中；前端 key 字面量引用计数同时参与搬运审计与未使用 key 报表；登记为复数的语言
+  （目前只有 `en-US`）中任何 `_one` / `_other` 变体必须成对出现，否则守门失败。链式错误通过
+  `with_param` 传入的嵌套 `UiText` / `AppError` 目前按 `Display`（源语言）字符串化，目标语言界面
+  下内嵌错误详情仍会显示中文；这是已知债务，收口范围见 `docs/planning/todo.md`。无头入口的交互检查点
   与进度阶段 id 使用稳定 ASCII 键（见 `docs/guides/validation.md`），日志与旧客户端兼容字段
   保持中文渲染。
 - 命令注册表集中在 `app/command_registry.rs` 的 `handler()` 中按领域分组列出全部命令，`lib.rs`

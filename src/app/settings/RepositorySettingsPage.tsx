@@ -99,13 +99,13 @@ export function RepositorySettingsPage({
         <label className="settings-preference-row">
           <span className="settings-row-icon"><Layers aria-hidden="true" size={17} /></span>
           <span className="settings-row-copy is-descriptive">
-            <strong>ChunkFile v2</strong>
+            <strong>{t("settings.repository.storage-format-v2")}</strong>
             <small>{t("settings.repository.storage-format-description")}</small>
           </span>
           <input
             className="switch-input"
             type="checkbox"
-            aria-label="ChunkFile v2"
+            aria-label={t("settings.repository.storage-format-v2")}
             checked={draft.chunkFileFormatV2}
             onChange={(event) => update({ chunkFileFormatV2: event.target.checked })}
           />

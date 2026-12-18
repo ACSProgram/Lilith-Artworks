@@ -35,7 +35,9 @@ pub(crate) use external_admin::{
     relocate_external_artworks_by_directory, ExternalArtworkDetail, ExternalMoveReport,
     ExternalRelocationReport, RelocatedArtwork,
 };
+#[cfg(test)]
 pub(crate) use import::import_artwork_and_list;
+pub(crate) use import::import_artwork_and_list_with_locale;
 pub(crate) use trash::{
     empty_trash, list_trash, permanently_delete_trash, restore_trash, trash_nodes,
 };

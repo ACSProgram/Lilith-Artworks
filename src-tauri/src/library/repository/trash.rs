@@ -929,7 +929,7 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            error.to_string().contains("没有可清理的受管数据"),
+            error.to_string().contains("可清理的应用管理的数据"),
             "{error}"
         );
         assert!(

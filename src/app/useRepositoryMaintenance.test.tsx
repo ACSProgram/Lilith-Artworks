@@ -68,7 +68,7 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
     expect(appApi.scanRepositoryUnreferenced).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
-      "已有备份操作正在运行，请等待完成或先取消当前操作。",
+      "已有备份操作正在运行，请等待其完成，或先取消操作。",
       "warning",
     );
     expect(result.current.settingsOperation).toBeNull();

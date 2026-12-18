@@ -12,7 +12,7 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 use crate::error::{keys, AppError};
-use crate::i18n::UiText;
+use crate::i18n::{Locale, UiText};
 use crate::{
     app::{
         command_runtime::{
@@ -299,6 +299,8 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                             app_state.last_user_activity_ms(),
                             app_state.chunk_write_options(),
                             &cancel,
+                            // 后台自动备份的默认标题跟随当前界面语言。
+                            app_state.resolved_locale(),
                         )
                     };
                     match artwork_id.as_deref() {
@@ -535,6 +537,7 @@ fn run_scheduled_backup(
     last_user_activity_ms: Option<i64>,
     options: ChunkWriteOptions,
     task_cancel: &CancelToken,
+    locale: Locale,
 ) -> Result<BackupCommitResult, AutomaticBackupError> {
     let now = storage::now_ms()?;
     let branch =
@@ -615,7 +618,7 @@ fn run_scheduled_backup(
     // 自动备份只观察自己的任务令牌：前台命令到达时由 `cancel_background` 翻它，
     // 任务自己的 `request_cancel` 也直接落在它上面；不再读「全仓是否有任务被取消」
     // （那会把另一个作品的取消当成自己的）。
-    match worker::run_backup(
+    match worker::run_backup_with_locale(
         root,
         &branch.artwork_id,
         branch_id,
@@ -623,6 +626,7 @@ fn run_scheduled_backup(
         "automatic",
         task_cancel,
         options,
+        locale,
     ) {
         Ok(result) => {
             record_check_result(&handle, state, branch_id, checked_started, check_mode);
@@ -849,7 +853,7 @@ mod tests {
         repository_lock::{acquire_write_gate, WaitPolicy, WritePriority},
     };
 
-    /// 测试入口：不关心任务令牌的单次自动备份。
+    /// 测试入口：不关心任务令牌的单次自动备份，默认标题按源语言落库。
     fn run_scheduled_backup(
         root: &Path,
         state: &BackupState,
@@ -866,6 +870,7 @@ mod tests {
             last_user_activity_ms,
             options,
             &CancelToken::standalone(),
+            Locale::SOURCE,
         )
     }
 
@@ -1893,6 +1898,7 @@ mod tests {
                     None,
                     ChunkWriteOptions::V1,
                     &cancel,
+                    Locale::SOURCE,
                 )
                 .map_err(AppError::from)
             },

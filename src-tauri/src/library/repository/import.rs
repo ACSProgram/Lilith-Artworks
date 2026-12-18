@@ -14,6 +14,7 @@ use std::{
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::error::{keys, AppError};
+use crate::i18n::Locale;
 use crate::{cleanup, platform::path::storage_root_key, projection, repository_lock, storage};
 
 use super::super::model::LibraryTree;
@@ -22,22 +23,26 @@ use super::tree::{ensure_group_parent, list_tree, next_position};
 /// 旧版本作品目录的载荷特征：没有 `artwork.sqlite3`，但有这些受管条目的残留。
 const LEGACY_PAYLOAD_ENTRIES: [&str; 5] = ["snapshots", "deltas", "artifacts", "boards", "temp"];
 
-pub(crate) fn import_artwork_and_list(
+/// 导入作品文件夹并返回新的作品树。`locale` 只影响就地新建时那条默认分支的标题语言：
+/// 标题落库后就是用户数据，切换语言不回写、存量作品不迁移。
+pub(crate) fn import_artwork_and_list_with_locale(
     root: &Path,
     parent_id: Option<&str>,
     directory: &Path,
     backup_quick_enabled: bool,
+    locale: Locale,
 ) -> Result<LibraryTree, AppError> {
-    import_artwork(root, parent_id, directory, backup_quick_enabled)?;
+    import_artwork_with_locale(root, parent_id, directory, backup_quick_enabled, locale)?;
     list_tree(root)
 }
 
 /// 导入一个作品文件夹，返回新作品 ID。
-pub(crate) fn import_artwork(
+pub(crate) fn import_artwork_with_locale(
     root: &Path,
     parent_id: Option<&str>,
     directory: &Path,
     backup_quick_enabled: bool,
+    locale: Locale,
 ) -> Result<String, AppError> {
     if storage::repository_schema_version(root)? != storage::SPLIT_SCHEMA_VERSION {
         return Err(AppError::repository_invalid(
@@ -75,6 +80,7 @@ pub(crate) fn import_artwork(
             &directory,
             &directory_value,
             backup_quick_enabled,
+            locale,
         );
     }
     if looks_like_legacy_artwork(&entries) {
@@ -153,12 +159,16 @@ fn artwork_title(directory: &Path) -> Result<String, AppError> {
 }
 
 /// 空目录：直接在该目录新建作品库与首条分支，根库记 `storage_root`。
+///
+/// `locale` 决定首条分支的标题语言，与 `history::reset_artwork_history` 写出的那条同名
+/// 分支取同一个 key；落库之后标题就是用户数据，不再随界面语言变化。
 fn create_artwork_in_place(
     root: &Path,
     parent_id: Option<&str>,
     directory: &Path,
     directory_value: &str,
     backup_quick_enabled: bool,
+    locale: Locale,
 ) -> Result<String, AppError> {
     // 导入也是“打开外置作品”：另一个仓库可能正在同一个目录里认领或新建，
     // 仓库 owner lock 覆盖不到别人的仓库，必须先按目标目录取作品根锁。
@@ -185,8 +195,19 @@ fn create_artwork_in_place(
                 "INSERT INTO branches
                  (id, artwork_id, title, source_path, source_path_key, backup_quick_enabled,
                   created_ms, updated_ms)
-                 VALUES (?1, ?2, '主分支', '', '', ?3, ?4, ?4)",
-                params![branch_id, artwork_id, i64::from(backup_quick_enabled), now],
+                 VALUES (?1, ?2, ?3, '', '', ?4, ?5, ?5)",
+                params![
+                    branch_id,
+                    artwork_id,
+                    // 与 `history::default_branch_title` 同一条 key：就地新建的首条分支与重置
+                    // 写出的分支同名，改文案必须同批改。
+                    crate::i18n::catalog::text_of(
+                        locale,
+                        keys::common::label::DEFAULT_BRANCH_TITLE,
+                    ),
+                    i64::from(backup_quick_enabled),
+                    now
+                ],
             )
             .map_err(storage::database_error)?;
         Ok(())
@@ -628,6 +649,40 @@ fn write_root_rows(
     Ok(())
 }
 
+/// 测试便捷入口：默认分支标题按源语言落库，等价于传 `Locale::SOURCE`。生产路径一律调用
+/// `import_artwork_with_locale` / `import_artwork_and_list_with_locale` 显式给出界面语言。
+#[cfg(test)]
+pub(crate) fn import_artwork(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    backup_quick_enabled: bool,
+) -> Result<String, AppError> {
+    import_artwork_with_locale(
+        root,
+        parent_id,
+        directory,
+        backup_quick_enabled,
+        Locale::SOURCE,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn import_artwork_and_list(
+    root: &Path,
+    parent_id: Option<&str>,
+    directory: &Path,
+    backup_quick_enabled: bool,
+) -> Result<LibraryTree, AppError> {
+    import_artwork_and_list_with_locale(
+        root,
+        parent_id,
+        directory,
+        backup_quick_enabled,
+        Locale::SOURCE,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -832,9 +887,9 @@ mod tests {
             &database,
         );
 
-        assert!(error.to_string().contains("新建作品库失败"), "{error}");
+        assert!(error.to_string().contains("新建作品数据库失败"), "{error}");
         assert!(
-            error.to_string().contains("无法清理新建的作品库"),
+            error.to_string().contains("无法清理新建的作品数据库"),
             "{error}"
         );
         assert!(error.to_string().contains("请手动删除"), "{error}");
@@ -890,7 +945,7 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("artwork_meta"), "{error}");
+        assert!(error.to_string().contains("缺少身份记录"), "{error}");
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
@@ -916,7 +971,7 @@ mod tests {
         let error = import_artwork(&fixture.root, Some(&fixture.artwork_id), &directory, false)
             .unwrap_err();
 
-        assert!(error.to_string().contains("叶节点"), "{error}");
+        assert!(error.to_string().contains("最底层节点"), "{error}");
         assert_eq!(artwork_count(&fixture.root), 1);
         assert!(!directory.join(storage::ARTWORK_DATABASE_NAME).exists());
     }
@@ -955,7 +1010,7 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("其它作品的分支"), "{error}");
+        assert!(error.to_string().contains("其他作品的分支"), "{error}");
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 

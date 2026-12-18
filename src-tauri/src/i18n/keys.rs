@@ -1840,6 +1840,7 @@ pub(crate) mod common {
         pub(crate) const ARTWORK_FOLDER: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.artwork-folder");
         pub(crate) const ARTWORK_ID: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.artwork-id");
         pub(crate) const ARTWORK_TITLE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.artwork-title");
+        pub(crate) const AUTO_BACKUP_TITLE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.auto-backup-title");
         pub(crate) const BACKUP_CHAIN_DELTA: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.backup-chain-delta");
         pub(crate) const BACKUP_CHAIN_START: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.backup-chain-start");
         pub(crate) const BACKUP_DIRECTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.backup-directory");
@@ -1858,6 +1859,7 @@ pub(crate) mod common {
         pub(crate) const CHECKPOINT: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.checkpoint");
         pub(crate) const CLIPBOARD_DDS_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.clipboard-dds-image");
         pub(crate) const DDS_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.dds-image");
+        pub(crate) const DEFAULT_BRANCH_TITLE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.default-branch-title");
         pub(crate) const EXPORT_DIRECTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.export-directory");
         pub(crate) const EXTERNAL_ARTWORK_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.external-artwork-files");
         pub(crate) const FILE_PATH: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.file-path");
@@ -1874,6 +1876,7 @@ pub(crate) mod common {
         pub(crate) const INPUT_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.input-image");
         pub(crate) const LEGAL_MATERIALS: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.legal-materials");
         pub(crate) const LOG: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.log");
+        pub(crate) const MANUAL_COMMIT_TITLE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.manual-commit-title");
         pub(crate) const NEW_ARTWORK_DATABASE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.new-artwork-database");
         pub(crate) const PASTED_DDS_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.pasted-dds-image");
         pub(crate) const PIN_BOARD: crate::i18n::UiKey = crate::i18n::UiKey::new("common.label.pin-board");

@@ -577,7 +577,7 @@ mod tests {
         drop(connection);
         let device_error = open_existing(&fixture.root).unwrap_err();
         assert!(
-            device_error.to_string().contains("设备命名空间"),
+            device_error.to_string().contains("系统设备路径"),
             "{device_error}"
         );
 

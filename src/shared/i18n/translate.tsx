@@ -1,9 +1,10 @@
 import { Fragment, useCallback, type ReactNode } from "react";
 import {
-  enMessages,
   interpolateMessage,
+  messagesByLocale,
+  SOURCE_LOCALE,
+  PLURAL_LOCALES,
   warnMissingMessage,
-  zhMessages,
   type MessageKey,
   type MessageTable,
   type UiLocale,
@@ -13,6 +14,34 @@ import { getLocale, useLocale } from "./store";
 /** 参数值一律字符串化；数字参数可直接传入，渲染前统一转成字符串。 */
 export type TranslateParams = Record<string, string | number>;
 
+/**
+ * 渲染一条消息所需的两张表：当前语言表与源语言兜底表。与 Rust `catalog::Catalog` 同形，
+ * 复数判定同样只由 `plural` 一处决定。
+ */
+export interface MessageCatalog {
+  readonly locale: UiLocale;
+  readonly current: MessageTable;
+  readonly source: MessageTable;
+  readonly plural: boolean;
+}
+
+/**
+ * 唯一的复数判定入口：某语言是否用 `<key>_one` / `<key>_other`。测试向量构造表时也必须
+ * 经过这里，避免复数规则在测试里各写一份。
+ */
+export function messageCatalog(
+  locale: UiLocale,
+  current: MessageTable,
+  source: MessageTable = messagesByLocale[SOURCE_LOCALE],
+): MessageCatalog {
+  return { locale, current, source, plural: PLURAL_LOCALES.includes(locale) };
+}
+
+/** 生产文案表下的目录视图。 */
+export function productionCatalog(locale: UiLocale): MessageCatalog {
+  return messageCatalog(locale, messagesByLocale[locale], messagesByLocale[SOURCE_LOCALE]);
+}
+
 function stringifyParams(params?: TranslateParams): Record<string, string> | undefined {
   if (!params) return undefined;
   const result: Record<string, string> = {};
@@ -20,26 +49,21 @@ function stringifyParams(params?: TranslateParams): Record<string, string> | und
   return result;
 }
 
-/** 按兜底链选择模板：当前语言 → zh-CN；复数只在 en-US 且存在 `_one`/`_other` 时按 count 选择。 */
+/** 按兜底链选择模板：当前语言 → 源语言；复数只在 `catalog.plural` 且存在变体时按 count 选择。 */
 export function lookupTemplate(
-  zhTable: MessageTable,
-  enTable: MessageTable,
-  locale: UiLocale,
+  catalog: MessageCatalog,
   key: string,
   params?: Record<string, string>,
 ): string | undefined {
-  if (locale === "en-US") {
-    const one = enTable[`${key}_one`];
-    const other = enTable[`${key}_other`];
+  if (catalog.plural) {
+    const one = catalog.current[`${key}_one`];
+    const other = catalog.current[`${key}_other`];
     if (one !== undefined || other !== undefined) {
       const chosen = params?.count === "1" ? one : other;
-      if (chosen !== undefined) return chosen;
-      return zhTable[key];
+      return chosen ?? catalog.source[key];
     }
-    const translated = enTable[key];
-    if (translated !== undefined) return translated;
   }
-  return zhTable[key];
+  return catalog.current[key] ?? catalog.source[key];
 }
 
 /** 嵌套参数最多展开的层数，与 Rust `catalog::MAX_NESTED_PARAM_DEPTH` 一致。 */
@@ -68,38 +92,34 @@ function decodeStoredParam(
 }
 
 /**
- * 纯渲染函数：用给定表按语言渲染一条消息；任何一层都找不到时返回 key 本身。
+ * 纯渲染函数：用给定目录按语言渲染一条消息；任何一层都找不到时返回 key 本身。
  * 与 Rust `i18n::catalog::render` 共用 `locales/render-vectors.json` 测试向量。
  */
 export function renderMessage(
-  zhTable: MessageTable,
-  enTable: MessageTable,
-  locale: UiLocale,
+  catalog: MessageCatalog,
   key: string,
   params?: TranslateParams,
 ): string {
-  return renderMessageDepth(zhTable, enTable, locale, key, params, MAX_NESTED_PARAM_DEPTH);
+  return renderMessageDepth(catalog, key, params, MAX_NESTED_PARAM_DEPTH);
 }
 
 function renderMessageDepth(
-  zhTable: MessageTable,
-  enTable: MessageTable,
-  locale: UiLocale,
+  catalog: MessageCatalog,
   key: string,
   params: TranslateParams | undefined,
   depth: number,
 ): string {
   const stringParams = stringifyParams(params);
-  const template = lookupTemplate(zhTable, enTable, locale, key, stringParams);
+  const template = lookupTemplate(catalog, key, stringParams);
   if (template === undefined) {
-    warnMissingMessage(key, locale);
+    warnMissingMessage(key, catalog.locale);
     return key;
   }
   return interpolateMessage(template, stringParams, (value) => {
     if (depth === 0) return value;
     const nested = decodeStoredParam(value);
     if (!nested) return value;
-    return renderMessageDepth(zhTable, enTable, locale, nested.key, nested.params, depth - 1);
+    return renderMessageDepth(catalog, nested.key, nested.params, depth - 1);
   });
 }
 
@@ -109,7 +129,7 @@ export function translate(
   key: MessageKey,
   params?: TranslateParams,
 ): string {
-  return renderMessage(zhMessages, enMessages, locale, key, params);
+  return renderMessage(productionCatalog(locale), key, params);
 }
 
 /**
@@ -143,34 +163,21 @@ export function T({
   slots?: Record<string, ReactNode>;
 }): ReactNode {
   const locale = useLocale();
+  const catalog = productionCatalog(locale);
   const stringParams = stringifyParams(params);
-  const template = lookupTemplate(zhMessages, enMessages, locale, id, stringParams);
+  const template = lookupTemplate(catalog, id, stringParams);
   if (template === undefined) {
     warnMissingMessage(id, locale);
     return id;
   }
   if (!slots || Object.keys(slots).length === 0) {
-    return renderMessageDepth(
-      zhMessages,
-      enMessages,
-      locale,
-      id,
-      params,
-      MAX_NESTED_PARAM_DEPTH,
-    );
+    return renderMessageDepth(catalog, id, params, MAX_NESTED_PARAM_DEPTH);
   }
   const nodes: ReactNode[] = [];
   const resolveParam = (value: string) => {
     const nested = decodeStoredParam(value);
     if (!nested) return value;
-    return renderMessageDepth(
-      zhMessages,
-      enMessages,
-      locale,
-      nested.key,
-      nested.params,
-      MAX_NESTED_PARAM_DEPTH - 1,
-    );
+    return renderMessageDepth(catalog, nested.key, nested.params, MAX_NESTED_PARAM_DEPTH - 1);
   };
   let rest = template;
   let index = 0;

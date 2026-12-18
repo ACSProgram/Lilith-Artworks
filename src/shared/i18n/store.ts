@@ -1,21 +1,43 @@
 import { useSyncExternalStore } from "react";
-import type { UiLocale } from "./messages";
+import { SOURCE_LOCALE, UI_LOCALES, type UiLocale } from "./messages";
 
 /**
  * 界面语言偏好。`system` 的解析结果是 Rust 下发的 `resolvedLocale`，
  * 前端不读取 `navigator.language`，也不自行解析 `system`。
  */
-export type LocalePreference = "system" | "zh-CN" | "en-US";
+export type LocalePreference = "system" | UiLocale;
 
 export interface I18nSnapshot {
   preference: LocalePreference;
   locale: UiLocale;
 }
 
-const INITIAL_STATE: I18nSnapshot = { preference: "system", locale: "zh-CN" };
+const INITIAL_STATE: I18nSnapshot = { preference: "system", locale: SOURCE_LOCALE };
 
 let state: I18nSnapshot = INITIAL_STATE;
 const listeners = new Set<() => void>();
+const unknownLocaleWarnings = new Set<string>();
+
+function isUiLocale(value: string): value is UiLocale {
+  return (UI_LOCALES as readonly string[]).includes(value);
+}
+
+/**
+ * Rust 下发了前端不认识的语言标签时留一条告警：静默回落源语言会让新增语言在界面上
+ * 表现为「翻译没生效」，没有任何失败信号。
+ */
+function warnUnknownLocale(value: string): void {
+  if (unknownLocaleWarnings.has(value)) return;
+  unknownLocaleWarnings.add(value);
+  if (import.meta.env?.DEV) {
+    console.warn(`[i18n] unknown locale from settings: ${value} (falling back to ${SOURCE_LOCALE})`);
+  }
+}
+
+/** 仅供测试复位告警去重集合。 */
+export function resetUnknownLocaleWarningsForTests(): void {
+  unknownLocaleWarnings.clear();
+}
 
 function applyDocumentLocale(locale: UiLocale): void {
   if (typeof document !== "undefined" && document.documentElement) {
@@ -24,11 +46,13 @@ function applyDocumentLocale(locale: UiLocale): void {
 }
 
 function normalizePreference(language: string): LocalePreference {
-  return language === "zh-CN" || language === "en-US" ? language : "system";
+  return language === "system" || isUiLocale(language) ? language : "system";
 }
 
 function normalizeLocale(locale: string): UiLocale {
-  return locale === "en-US" ? "en-US" : "zh-CN";
+  if (isUiLocale(locale)) return locale;
+  warnUnknownLocale(locale);
+  return SOURCE_LOCALE;
 }
 
 function setState(next: I18nSnapshot): void {
@@ -47,7 +71,7 @@ export function applySettings(language: string, resolvedLocale: string): void {
 }
 
 /** 测试与需要固定语言的场景直接固定界面语言；不接受 `system`。 */
-export function setPreference(preference: "zh-CN" | "en-US"): void {
+export function setPreference(preference: UiLocale): void {
   setState({ preference, locale: preference });
 }
 

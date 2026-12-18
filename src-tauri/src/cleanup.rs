@@ -3521,7 +3521,7 @@ mod tests {
             let error = enqueue_artwork_directory(&transaction, &fixture.artwork_id, &path, "test")
                 .unwrap_err();
             assert!(
-                error.to_string().contains("作品清理目录"),
+                error.to_string().contains("作品清理文件夹"),
                 "{path}: {error}"
             );
         }
@@ -3549,7 +3549,10 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.to_string().contains("受管条目"),
+            report.failures[0]
+                .error
+                .to_string()
+                .contains("应用管理的条目"),
             "{report:?}"
         );
         assert!(path.is_dir(), "越界目录不能被删除");
@@ -4023,7 +4026,10 @@ mod tests {
         let report = run(&fixture.root, &[]).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.to_string().contains("受管条目"),
+            report.failures[0]
+                .error
+                .to_string()
+                .contains("应用管理的条目"),
             "{report:?}"
         );
         assert!(user_file.is_file());

@@ -1725,7 +1725,7 @@ mod tests {
         let network = unattended_source_path_rejection(r"\\nas\share\artwork.psd").unwrap();
         assert!(network.to_string().contains("网络位置"), "{network}");
         let device = unattended_source_path_rejection(r"\\.\PhysicalDrive0").unwrap();
-        assert!(device.to_string().contains("设备命名空间"), "{device}");
+        assert!(device.to_string().contains("系统设备路径"), "{device}");
     }
 
     #[test]
@@ -1748,7 +1748,7 @@ mod tests {
         assert!(relative.to_string().contains("绝对路径"), "{relative}");
         let device =
             validate_branch_source_path(&root, r"\\.\PhysicalDrive0", "分支工作文件").unwrap_err();
-        assert!(device.to_string().contains("设备命名空间"), "{device}");
+        assert!(device.to_string().contains("系统设备路径"), "{device}");
         let inside = root.join("artworks").join("artwork.psd");
         let inside_error =
             validate_branch_source_path(&root, &display_path(&inside), "分支工作文件").unwrap_err();
@@ -1835,7 +1835,7 @@ mod tests {
             &format!("artworks/{TEST_ARTWORK_ID}/notes/user.psd"),
         )
         .unwrap_err();
-        assert!(outside.to_string().contains("受管条目"), "{outside}");
+        assert!(outside.to_string().contains("应用管理的条目"), "{outside}");
         assert!(resolve_managed_artwork_path(
             &artwork_root,
             TEST_ARTWORK_ID,
@@ -1920,7 +1920,7 @@ mod tests {
             )
             .unwrap();
         let inside = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(inside.to_string().contains("仓库目录内"), "{inside}");
+        assert!(inside.to_string().contains("仓库文件夹内"), "{inside}");
     }
 
     /// junction 与符号链接同口径：`symlink_metadata` 不跟随它，`is_symlink()` 对它
@@ -1986,7 +1986,7 @@ mod tests {
         let connection = Connection::open(database_path(&root)).unwrap();
 
         let error = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(error.to_string().contains("仓库目录内"), "{error}");
+        assert!(error.to_string().contains("仓库文件夹内"), "{error}");
     }
 
     /// 作品库 sidecar 的名单必须包含 `-journal`：强杀或断电会留下它，清理按

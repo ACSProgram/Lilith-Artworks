@@ -1747,8 +1747,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(attempts, 5);
         assert!(staging.is_dir());
-        assert!(error.to_string().contains("staging="));
-        assert!(error.to_string().contains("final="));
+        assert!(error.to_string().contains("临时副本"));
+        assert!(error.to_string().contains("最终文件"));
     }
 
     use super::*;

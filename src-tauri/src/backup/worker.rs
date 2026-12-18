@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::error::{keys, AppError};
-use crate::i18n::UiText;
+use crate::i18n::{catalog, Locale, UiText};
 use crate::{
     cancel::CancelToken,
     cleanup,
@@ -299,7 +299,21 @@ where
     })
 }
 
-pub(crate) fn run_backup(
+/// `note` 为空时落库的机器生成标题：取 `common.label.*` 在**写入时**界面语言下的取值，
+/// 因此英文界面下新建的自动备份节点带英文标题，中文界面下仍是中文标题。标题一旦落库
+/// 就是用户数据，切换语言不回写、存量节点不迁移（口径见 `docs/guides/i18n.md`）。
+pub(crate) fn machine_title(locale: Locale, commit_kind: &str) -> String {
+    let key = if commit_kind == "automatic" {
+        keys::common::label::AUTO_BACKUP_TITLE
+    } else {
+        keys::common::label::MANUAL_COMMIT_TITLE
+    };
+    catalog::text_of(locale, key)
+}
+
+/// 一次备份提交。`locale` 只决定 `note` 为空时写入的机器生成标题语言，其余行为与语言无关。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_backup_with_locale(
     root: &Path,
     artwork_id: &str,
     branch_id: &str,
@@ -307,6 +321,7 @@ pub(crate) fn run_backup(
     commit_kind: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
+    locale: Locale,
 ) -> Result<BackupCommitResult, BackupRunError> {
     if note.chars().count() > 500 {
         return Err(BackupRunError::Failed(AppError::invalid_input(
@@ -318,13 +333,9 @@ pub(crate) fn run_backup(
     // 全部真实 I/O（读源文件、写快照、同步、提预览、写增量、落图），不新增行。
     let mut phase = started;
     let title = if note.trim().is_empty() {
-        if commit_kind == "automatic" {
-            "自动备份"
-        } else {
-            "主动提交"
-        }
+        machine_title(locale, commit_kind)
     } else {
-        note.trim()
+        note.trim().to_owned()
     };
     let title = title.chars().take(MAX_TITLE_CHARS).collect::<String>();
     let handle = ArtworkHandle::new(root, artwork_id).map_err(BackupRunError::Failed)?;
@@ -600,6 +611,30 @@ fn publish_temp(
     })
 }
 
+/// 测试便捷入口：机器生成标题按源语言落库，等价于传 [`Locale::SOURCE`]。生产路径一律调用
+/// [`run_backup_with_locale`] 显式给出当前界面语言，避免标题语言变成隐式状态。
+#[cfg(test)]
+pub(crate) fn run_backup(
+    root: &Path,
+    artwork_id: &str,
+    branch_id: &str,
+    note: &str,
+    commit_kind: &str,
+    cancel: &CancelToken,
+    options: ChunkWriteOptions,
+) -> Result<BackupCommitResult, BackupRunError> {
+    run_backup_with_locale(
+        root,
+        artwork_id,
+        branch_id,
+        note,
+        commit_kind,
+        cancel,
+        options,
+        Locale::SOURCE,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, io::Write};
@@ -610,6 +645,18 @@ mod tests {
     };
 
     use super::*;
+
+    /// 空备注时写入库的默认标题按写入时的界面语言取值：英文界面下新建的自动备份节点带
+    /// 英文标题，中文界面下仍是中文标题。
+    #[test]
+    fn machine_title_follows_the_locale_at_write_time() {
+        assert_eq!(machine_title(Locale::ZhCn, "automatic"), "自动备份");
+        assert_eq!(machine_title(Locale::ZhCn, "manual"), "主动提交");
+        assert_eq!(machine_title(Locale::EnUs, "automatic"), "Automatic backup");
+        assert_eq!(machine_title(Locale::EnUs, "manual"), "Manual commit");
+        assert_eq!(machine_title(Locale::JaJp, "automatic"), "自動バックアップ");
+        assert_eq!(machine_title(Locale::JaJp, "manual"), "手動確定");
+    }
 
     fn create_fixture() -> (
         tempfile::TempDir,

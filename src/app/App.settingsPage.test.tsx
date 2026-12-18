@@ -159,7 +159,7 @@ describe("App settings and repository page", () => {
     await waitFor(() => expect(libraryApi.search).toHaveBeenCalledWith("only-in-a"));
 
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
     await waitFor(() => expect(appApi.adoptStartupRepository).toHaveBeenCalledWith(repositoryB));
@@ -209,12 +209,12 @@ describe("App settings and repository page", () => {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "开始检查" }));
 
     expect(
       await screen.findByText(
-        "完整性检查通过：3 个历史节点、1 个最终成品、2 条认证记录、5 个画板位图。",
+        "完整性检查通过：3 个历史节点、1 个最终成品、2 条认证记录、5 个画板图片。",
       ),
     ).toBeTruthy();
   });
@@ -243,12 +243,12 @@ describe("App settings and repository page", () => {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "开始检查" }));
 
     expect(
       await screen.findByText(
-        "完整性检查完成，但发现画板 DDS 问题：缺失 1、损坏 0、孤儿 2（共 5 个画板位图）。",
+        "完整性检查完成，但发现画板 DDS 问题：缺失 1、损坏 0、未被引用 2（共 5 个画板图片）。",
       ),
     ).toBeTruthy();
   });
@@ -333,7 +333,7 @@ describe("App settings and repository page", () => {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
     await waitFor(() => expect(pinBoardLifecycle.preparePinBoardRuntimeChange).toHaveBeenCalledOnce());
@@ -455,7 +455,7 @@ describe("App settings and repository page", () => {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓储" }));
+    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
     fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
 
     expect(await screen.findByText("素材板未能在运行时变更前完成结算")).toBeTruthy();

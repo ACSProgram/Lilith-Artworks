@@ -20,7 +20,20 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const localeDirectory = path.join(root, "locales");
 const rustSourceDirectory = path.join(root, "src-tauri", "src");
 const frontendSourceDirectory = path.join(root, "src");
-const languages = ["zh-CN", "en-US"];
+const frontendMessagesFile = path.join(frontendSourceDirectory, "shared", "i18n", "messages.ts");
+const rustLocaleModuleFile = path.join(rustSourceDirectory, "i18n", "mod.rs");
+
+/**
+ * 受支持语言的唯一清单：首位必须是源语言。新增语言时改这里，并同步
+ * `src-tauri/src/i18n/mod.rs` 的 `Locale` 与前端 `UI_LOCALES`——三者不一致会在这里失败，
+ * 而不是让新语言在 CI 里完全不被检查。
+ */
+const LANGUAGES = ["zh-CN", "en-US", "ja-JP"];
+const SOURCE_LANGUAGE = LANGUAGES[0];
+const TARGET_LANGUAGES = LANGUAGES.slice(1);
+/** 只有这些语言写 `<key>_one` / `<key>_other`；其余语言只用基础 key。 */
+const PLURAL_LANGUAGES = new Set(["en-US"]);
+
 const catalogFiles = [
   "common",
   "app",
@@ -43,7 +56,6 @@ const RUST_FUNCTION_EXEMPTIONS = [];
 // 前端生产源码里允许保留中文的少量文件级例外，只登记非界面文案并写明理由。
 const FRONTEND_FILE_EXEMPTIONS = new Map([
   ["src/shared/diagnostics.ts", "诊断日志正文与时间戳保持中文，不随界面语言展示"],
-  ["src/modules/history/historyDefaultTitles.ts", "后端持久化的默认历史标题数据值，用于判断节点是否被改名，不是界面文案"],
   ["src/modules/pin-board/rendererGpu.ts", "WGSL 着色器源码字符串，中文仅出现在着色器注释中，不展示给用户"],
 ]);
 
@@ -173,8 +185,8 @@ function keyFormatError(key, stem, language = null) {
   for (let index = 1; index < segments.length; index += 1) {
     let segment = segments[index];
     if (index === lastIndex && PLURAL_SUFFIX.test(segment)) {
-      if (language !== "en-US") {
-        return `复数变体只允许写在 en-US：${key}`;
+      if (!PLURAL_LANGUAGES.has(language)) {
+        return `复数变体只允许写在 ${[...PLURAL_LANGUAGES].join("/")}：${key}`;
       }
       segment = segment.replace(PLURAL_SUFFIX, "");
     }
@@ -247,45 +259,289 @@ function baseKeyOf(key) {
   return PLURAL_SUFFIX.test(key) ? key.replace(PLURAL_SUFFIX, "") : key;
 }
 
-function checkCatalogs({ zh, en }) {
-  const errors = [...zh.errors, ...en.errors];
+/**
+ * 单个目标语言与源语言的对齐检查：源语言每条 key 都要有该语言的译文（基础 key 或成对
+ * 复数变体），目标语言不得多出源语言没有的 key，占位符集合必须一致。
+ * 逐语言调用，与语言数量无关。`source` / `catalog` 均为 `loadCatalog` 的返回结构。
+ */
+function checkCatalog(language, source, catalog) {
+  const errors = [...source.errors, ...catalog.errors];
+  const sourceEntries = source.entries;
   const reportedPluralBases = new Set();
-  for (const key of en.entries.keys()) {
+  for (const key of catalog.entries.keys()) {
     if (!PLURAL_SUFFIX.test(key)) continue;
     const baseKey = baseKeyOf(key);
     if (reportedPluralBases.has(baseKey)) continue;
-    if (!en.entries.has(`${baseKey}_one`) || !en.entries.has(`${baseKey}_other`)) {
+    if (!catalog.entries.has(`${baseKey}_one`) || !catalog.entries.has(`${baseKey}_other`)) {
       reportedPluralBases.add(baseKey);
-      errors.push(`en-US 复数变体必须成对出现：${baseKey} 需要同时提供 _one 与 _other`);
+      errors.push(`${language} 复数变体必须成对出现：${baseKey} 需要同时提供 _one 与 _other`);
     }
   }
-  // 阶段四起中英一一对应：zh-CN 的每条 key 都要有英文基础 key（或成对复数变体），
-  // 缺译文即失败，不再靠中文兜底悄悄漏过去。
-  const enBases = new Set([...en.entries.keys()].map(baseKeyOf));
-  const untranslated = [...zh.entries.keys()].filter((key) => !enBases.has(key));
+  const targetBases = new Set([...catalog.entries.keys()].map(baseKeyOf));
+  const untranslated = [...sourceEntries.keys()].filter((key) => !targetBases.has(key));
   if (untranslated.length) {
     const shown = untranslated.slice(0, 10).join(", ");
     errors.push(
-      `en-US 缺少译文（${untranslated.length} 条）：${shown}${untranslated.length > 10 ? " …" : ""}`,
+      `${language} 缺少译文（${untranslated.length} 条）：${shown}${untranslated.length > 10 ? " …" : ""}`,
     );
   }
-  for (const [key, value] of en.entries) {
+  for (const [key, value] of catalog.entries) {
     const baseKey = baseKeyOf(key);
-    if (!zh.entries.has(key) && !zh.entries.has(baseKey)) {
-      errors.push(`en-US 的 key 在 zh-CN 不存在：${key}`);
+    if (!sourceEntries.has(key) && !sourceEntries.has(baseKey)) {
+      errors.push(`${language} 的 key 在 ${SOURCE_LANGUAGE} 不存在：${key}`);
       continue;
     }
-    const zhValue = zh.entries.get(key) ?? zh.entries.get(baseKey);
-    const enPlaceholders = placeholdersOf(value);
-    const zhPlaceholders = placeholdersOf(zhValue);
-    if (enPlaceholders.error || zhPlaceholders.error) continue;
-    const enSet = [...enPlaceholders.names].sort().join(",");
-    const zhSet = [...zhPlaceholders.names].sort().join(",");
-    if (enSet !== zhSet) {
-      errors.push(`占位符不一致：${key} zh=[${zhSet}] en=[${enSet}]`);
+    const sourceValue = sourceEntries.get(key) ?? sourceEntries.get(baseKey);
+    const targetPlaceholders = placeholdersOf(value);
+    const sourcePlaceholders = placeholdersOf(sourceValue);
+    if (targetPlaceholders.error || sourcePlaceholders.error) continue;
+    const targetSet = [...targetPlaceholders.names].sort().join(",");
+    const sourceSet = [...sourcePlaceholders.names].sort().join(",");
+    if (targetSet !== sourceSet) {
+      errors.push(`占位符不一致：${key} ${SOURCE_LANGUAGE}=[${sourceSet}] ${language}=[${targetSet}]`);
     }
   }
   if (errors.length) fail(errors.join("\n"));
+}
+
+/**
+ * 源语言（zh-CN）风格守门：术语主表的改写表与保留清单的机器可读副本。
+ * 唯一口径来源是 `docs/guides/i18n-zh.md` 第二节与第六节，改这里必须同步改那份文档。
+ * 规则只做子串与整词判定，不做语义判断；确属正确写法的个案按 key 登记放行。
+ */
+const ZH_BANNED_TERMS = new Map([
+  ["载荷", "内容 / 数据"],
+  ["孤儿", "未被引用"],
+  ["投影", "索引记录"],
+  ["租约", "维护占用"],
+  ["闸门", "仓库正在写入"],
+  ["屏障", "仓库正在写入"],
+  ["一致性视图", "备份读取点"],
+  ["结算", "保存画板改动"],
+  ["固化", "锁定保留"],
+  ["受控文件", "应用管理的文件"],
+  ["受管条目", "应用管理的条目"],
+  ["受管数据", "应用管理的数据"],
+  ["参数无效：", "去掉前缀，确需归类时用「填写有误：」"],
+  ["请报告该缺陷", "请把这段说明反馈给开发者"],
+  ["设备命名空间", "系统设备路径"],
+  ["资源预算", "处理上限"],
+  ["重入", "改写成一个具体后果"],
+  ["改接", "接回"],
+  ["回读", "读出来"],
+  ["已经", "已"],
+  ["还没", "尚未 / 未（界面用书面语域，不写口语的「还没」）"],
+  ["这个", "该 / 此（指示代词用书面写法）"],
+  ["那个", "该 / 所涉"],
+  ["关掉", "关闭"],
+  ["咱们", "删掉主语，或用「应用」"],
+  ["我们", "删掉主语，界面不用第一人称"],
+  ["转到库内", "移入仓库"],
+  ["其它", "其他"],
+  ["作品库", "作品数据库（「作品库」只留给侧栏面板名）"],
+  ["还原", "恢复（窗口按钮 `app.window.maximize-or-restore` 例外）"],
+]);
+
+/** 需要带上下文判定的写法：正确说法包含它时不算命中。 */
+const ZH_BANNED_PATTERNS = [
+  [/(?<![仓品作])库内/, "仓库内"],
+  [/(?<![仓品作])库外/, "仓库外"],
+  // 语域：界面取书面中性，不写口语的语气词与第二人称。
+  [/[吧呢哦嘛呀啦](?=[。！？、；：」』）)]|$)/, "句末语气词，删掉"],
+  [/[你您]/, "删掉第二人称，改成名词主语或无主句"],
+];
+
+/** 中文界面里允许原样出现的拉丁词：格式名、标准名、磁盘实名、按键名与品牌名。 */
+const ZH_ALLOWED_LATIN = new Set([
+  "PNG", "JPEG", "JPG", "WebP", "TIFF", "BMP", "GIF", "DDS", "RGBA", "BC7", "BC7_UNORM", "DX10",
+  "C2PA", "TrustMark", "PEM", "SHA", "SHA-256", "UUID", "ID", "URL", "IP", "USB",
+  "RFC", "3161", "3D", "2D", "Lilith", "Artworks", "WebGPU", "GPU",
+  "ES256", "ES384", "Ed25519", "PS256", "Main", "OK", "SelfCheck",
+  "Ctrl", "Shift", "Alt", "Enter", "Esc", "Tab", "Delete", "Backspace", "Space", "F11",
+  "artworks", "temp", "snapshots", "deltas", "artifacts", "boards", "external-artworks",
+  "repository", "settings.json", "artwork.sqlite3", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+  "KiB", "MiB", "GiB", "KB", "MB", "GB", "RRGGBB", "delete-old-version", "UNORM",
+  // 版权行里的 SPDX 许可证标识与作者署名，属于标识符而不是可译文案。
+  "ACSProgram", "GPL-3.0-only",
+]);
+
+/** 按 key 放行个案：右列的词在该条里是正确写法。 */
+const ZH_STYLE_EXEMPTIONS = new Map([
+  ["library.sidebar.title", ["作品库"]],
+  ["library.trash.confirm.description-with-external-lead", ["作品库"]],
+  ["app.window.maximize-or-restore", ["还原"]],
+  // 命令行参数与它的取值是用户要照着敲的实名。
+  ["errors.library.upgrade.mod.invalid-action", ["upgrade-decision", "status", "build", "rollback", "continue"]],
+]);
+
+/** 按 key 前缀整体放行：这些条目的取值本身就是拉丁实名。 */
+const ZH_PREFIX_EXEMPTIONS = [
+  // 语言自称按各自语言书写（`English`、`日本語`），不翻译。
+  "settings.general.language-",
+  // 快捷键录入框的默认值就是键帽上的字母。
+  "settings.pin-board.manual.key.",
+];
+
+/** 标点硬规则：弯引号、半角括号、感叹号与问号、三个英文句点。 */
+const ZH_PUNCT_RULES = [
+  [/[“”]/, "弯引号", "改用「」"],
+  [/[！!？?]/, "感叹号或问号", "改成陈述句"],
+  [/[A-Za-z0-9一-龥]\(/, "半角括号", "改用全角（）"],
+  [/\.\.\./, "三个英文句点", "改用「…」"],
+];
+
+function zhStyleIssues(key, value) {
+  const exempt = ZH_STYLE_EXEMPTIONS.get(key) || [];
+  const visible = value.replace(/\{[^{}]*\}/g, " ");
+  const issues = [];
+  for (const [term, hint] of ZH_BANNED_TERMS) {
+    if (exempt.includes(term) || !visible.includes(term)) continue;
+    issues.push(`${key}: 「${term}」→ ${hint}`);
+  }
+  for (const [pattern, hint] of ZH_BANNED_PATTERNS) {
+    if (exempt.some((word) => pattern.source.includes(word))) continue;
+    const hit = visible.match(pattern);
+    if (!hit) continue;
+    issues.push(`${key}: 「${hit[0]}」→ ${hint}`);
+  }
+  for (const [pattern, name, hint] of ZH_PUNCT_RULES) {
+    if (pattern.test(value)) issues.push(`${key}: ${name} → ${hint}`);
+  }
+  for (const match of visible.matchAll(/[A-Za-z0-9][A-Za-z0-9._+-]*/g)) {
+    const token = match[0];
+    if (/^[\d.]+$/.test(token) || /^[vV]\d*$/.test(token)) continue;
+    if (ZH_PREFIX_EXEMPTIONS.some((prefix) => key.startsWith(prefix))) break;
+    if (exempt.includes(token)) continue;
+    if (ZH_ALLOWED_LATIN.has(token) || ZH_ALLOWED_LATIN.has(token.toUpperCase())) continue;
+    issues.push(`${key}: 未登记的拉丁词「${token}」→ 改写成中文，或登记进保留清单`);
+  }
+  return issues;
+}
+
+/** 源语言表的风格检查：命中即失败，建议写法直接打在报错里。 */
+function checkSourceCopyStyle(source) {
+  const issues = [];
+  for (const [key, value] of source.entries) {
+    if (typeof value !== "string") continue;
+    issues.push(...zhStyleIssues(key, value));
+  }
+  if (issues.length) {
+    fail(
+      `zh-CN 界面文案不符合 docs/guides/i18n-zh.md（${issues.length} 处）：\n` +
+        `${issues.slice(0, 40).map((line) => `- ${line}`).join("\n")}` +
+        `${issues.length > 40 ? `\n- …另 ${issues.length - 40} 处` : ""}`,
+    );
+  }
+}
+
+/**
+ * 语言清单三处一致性：`locales/` 下的目录、Rust `Locale::as_str` 分支、前端 `UI_LOCALES`
+ * 必须给出同一组标签，且源语言在首位。漏掉任何一处都会让新语言在某一侧完全不被检查。
+ */
+function checkLanguageRegistry() {
+  const errors = [];
+  const directories = fs
+    .readdirSync(localeDirectory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const declared = [...LANGUAGES].sort();
+  if (directories.join(",") !== declared.join(",")) {
+    errors.push(
+      `locales/ 目录与 LANGUAGES 清单不一致：目录 [${directories.join(", ")}] 清单 [${declared.join(", ")}]`,
+    );
+  }
+  const rustTags = readLocaleTagsFrom(rustLocaleModuleFile, /Self::[A-Za-z]+\s*=>\s*"([a-z]{2,3}-[A-Za-z]{2,4})"/g);
+  if (rustTags.join(",") !== LANGUAGES.join(",")) {
+    errors.push(
+      `Rust \`Locale::as_str\` 与 LANGUAGES 不一致：[${rustTags.join(", ")}] 应为 [${LANGUAGES.join(", ")}]`,
+    );
+  }
+  const frontendTags = readLocaleTagsFrom(
+    frontendMessagesFile,
+    /export const UI_LOCALES = \[([^\]]*)\]/,
+    /"([a-z]{2,3}-[A-Za-z]{2,4})"/g,
+  );
+  if (frontendTags.join(",") !== LANGUAGES.join(",")) {
+    errors.push(
+      `前端 \`UI_LOCALES\` 与 LANGUAGES 不一致：[${frontendTags.join(", ")}] 应为 [${LANGUAGES.join(", ")}]`,
+    );
+  }
+  if (frontendTags.length && frontendTags[0] !== SOURCE_LANGUAGE) {
+    errors.push(`前端 UI_LOCALES 首位必须是源语言 ${SOURCE_LANGUAGE}`);
+  }
+  if (rustTags.length && rustTags[0] !== SOURCE_LANGUAGE) {
+    errors.push(`Rust Locale::ALL 首位必须是源语言 ${SOURCE_LANGUAGE}`);
+  }
+  for (const language of PLURAL_LANGUAGES) {
+    if (!LANGUAGES.includes(language)) {
+      errors.push(`PLURAL_LANGUAGES 含未登记的语言：${language}`);
+    }
+  }
+  const frontendPlurals = readLocaleTagsFrom(
+    frontendMessagesFile,
+    /export const PLURAL_LOCALES: readonly UiLocale\[\] = \[([^\]]*)\]/,
+    /"([a-z]{2,3}-[A-Za-z]{2,4})"/g,
+  );
+  if ([...PLURAL_LANGUAGES].sort().join(",") !== [...frontendPlurals].sort().join(",")) {
+    errors.push(
+      `前端 PLURAL_LOCALES 与守门脚本 PLURAL_LANGUAGES 不一致：[${frontendPlurals.join(", ")}] 应为 [${[...PLURAL_LANGUAGES].join(", ")}]`,
+    );
+  }
+  // 跨端渲染向量必须覆盖每种语言，否则该语言的查表规则完全没有被测到。
+  const vectorsPath = path.join(localeDirectory, "render-vectors.json");
+  if (fs.existsSync(vectorsPath)) {
+    const vectors = JSON.parse(fs.readFileSync(vectorsPath, "utf8"));
+    const vectorTags = Object.keys(vectors.locales ?? {}).sort();
+    const expected = [...LANGUAGES].sort();
+    if (vectorTags.join(",") !== expected.join(",")) {
+      errors.push(
+        `render-vectors.json 的 locales 必须覆盖全部语言：[${vectorTags.join(", ")}] 应为 [${expected.join(", ")}]`,
+      );
+    }
+    const vectorLocales = new Set((vectors.cases ?? []).map((item) => item.locale));
+    for (const language of LANGUAGES) {
+      if (!vectorLocales.has(language)) {
+        errors.push(`render-vectors.json 没有 ${language} 的用例，该语言的渲染规则未被断言`);
+      }
+    }
+  }
+  // Rust 侧的复数判定也必须与登记表一致：`has_plural_variants` 里点名的变体要能对上
+  // `as_str()` 的语言标签，且集合等于 PLURAL_LANGUAGES。
+  const rustSource = fs.readFileSync(rustLocaleModuleFile, "utf8");
+  const variantTags = new Map(
+    [...rustSource.matchAll(/Self::([A-Za-z]+)\s*=>\s*"([a-z]{2,3}-[A-Za-z]{2,4})"/g)].map(
+      ([, variant, tag]) => [variant, tag],
+    ),
+  );
+  const rustPlural = rustSource.match(
+    /fn has_plural_variants\(self\) -> bool \{\s*matches!\(\s*self,\s*([^)]*)\)/,
+  );
+  if (!rustPlural) {
+    errors.push("无法在 Rust Locale 里定位 has_plural_variants 的判定");
+  } else {
+    const tags = [...rustPlural[1].matchAll(/Self::([A-Za-z]+)/g)]
+      .map(([, variant]) => variantTags.get(variant))
+      .filter(Boolean)
+      .sort();
+    if (tags.join(",") !== [...PLURAL_LANGUAGES].sort().join(",")) {
+      errors.push(
+        `Rust \`has_plural_variants\` 与 PLURAL_LANGUAGES 不一致：[${tags.join(", ")}] 应为 [${[...PLURAL_LANGUAGES].sort().join(", ")}]`,
+      );
+    }
+  }
+  if (errors.length) fail(errors.join("\n"));
+}
+
+function readLocaleTagsFrom(file, outerPattern, innerPattern) {
+  if (!fs.existsSync(file)) fail(`语言清单校验缺少文件：${toPosix(path.relative(root, file))}`);
+  const source = fs.readFileSync(file, "utf8");
+  if (innerPattern) {
+    const outer = source.match(outerPattern);
+    if (!outer) fail(`无法在 ${toPosix(path.relative(root, file))} 里定位语言清单声明`);
+    return [...outer[1].matchAll(innerPattern)].map((match) => match[1]);
+  }
+  return [...source.matchAll(new RegExp(outerPattern.source, "g"))].map((match) => match[1]);
 }
 
 // ---------------------------------------------------------------------------
@@ -777,6 +1033,59 @@ function isFrontendDeveloperContext(node, ts) {
   return false;
 }
 
+// 组件内联英文字面量守门：JSX 文本节点与 `aria-label` / `title` / `placeholder` / `alt`
+// 里出现的英文词，必须在下面的不译清单里，否则视为「文案没进表」——这类字符串渲染时不走
+// 文案表，切语言也不会变，是界面漏翻译的源头。放行只走两条路：加进不译清单（格式名、
+// 品牌、算法名、单位等确实不译的词），或在按文件登记的例外里写明理由。
+// 口径见 `docs/guides/i18n-zh.md` 第一节与第七节。
+const INLINE_LATIN_ATTRIBUTES = new Set(["aria-label", "title", "placeholder", "alt"]);
+const INLINE_LATIN_TOKEN = /[A-Za-z][A-Za-z0-9'’-]*/g;
+// 不译清单：图片与压缩包格式、标准与算法名、品牌与应用名、单位、许可证标识。
+const INLINE_LATIN_ALLOW = new Set(
+  `PNG JPEG JPG GIF WEBP TIFF TIF PSD PSB DDS EXR BMP HEIC AVIF SVG PDF C2PA TrustMark SQLite
+   ID UUID SHA SHA-256 MD5 UTF-8 RGB RGBA sRGB ARGB GPU CPU RAM API URL URI JSON TOML YAML HTML
+   CSS JS TS TSX WASM WebGL Direct3D OpenGL Vulkan Metal
+   ES256 ES384 ES512 Ed25519 Ed448 GPL MIT Apache BSD
+   Lilith Artworks ACSProgram iOS Android macOS Windows Linux x64 ARM ARM64
+   v1 v2 v3 v7 MiB KiB GiB TiB GB MB KB BPM DPI HDR HDMI USB Wi-Fi Beta Alpha Pro Max Mini`
+    .split(/\s+/)
+    .filter(Boolean),
+);
+// 按「文件 + 原文」登记的例外，必须写明为什么不进文案表。只允许法律文本通道这类**翻译即
+// 错误**的原文：版权行与 SPDX 许可标识按原样呈现才是合规做法（口径见
+// `docs/guides/i18n-zh.md` 第一节）。整文件放行一律不接受。
+const INLINE_LATIN_EXEMPTIONS = new Map([
+  [
+    "src/app/settings/GeneralSettingsPage.tsx",
+    [
+      {
+        text: "Copyright 2026 ACSProgram · GPL-3.0-only",
+        reason: "法律署名通道：版权行与 SPDX 许可标识不翻译、不进文案表",
+      },
+    ],
+  ],
+]);
+
+function isInlineLatinExempt(relative, text) {
+  const entries = INLINE_LATIN_EXEMPTIONS.get(relative);
+  if (!entries) return false;
+  const normalized = normalizeText(text);
+  return entries.some((entry) => normalizeText(entry.text) === normalized);
+}
+
+function inlineLatinIssue(text) {
+  if (hasCjk(text)) return null;
+  const tokens = text.match(INLINE_LATIN_TOKEN);
+  if (!tokens) return null;
+  const unknown = tokens.filter(
+    (token) => !INLINE_LATIN_ALLOW.has(token) && !INLINE_LATIN_ALLOW.has(token.toUpperCase()),
+  );
+  if (!unknown.length) return null;
+  // 单字母与两字母缩写（ID、v2 之类已在清单里）不算文案；出现一个三字母以上的英文单词，
+  // 或两个以上未知缩写，就认为这是没进表的界面文字。
+  return unknown.some((token) => token.length >= 3) || unknown.length >= 2 ? unknown : null;
+}
+
 function scanFrontendSource(source, relative, ts) {
   if (!ts || isFrontendExcluded(relative) || FRONTEND_FILE_EXEMPTIONS.has(relative)) return [];
   const kind = relative.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -805,6 +1114,26 @@ function scanFrontendSource(source, relative, ts) {
     if (ts.isJsxText(node)) {
       if (hasCjk(node.text) && !isFrontendDeveloperContext(node, ts)) {
         report(node, "JSX 文本仍含硬编码中文");
+      }
+      const latin = inlineLatinIssue(node.text);
+      if (latin && !isInlineLatinExempt(relative, node.text)) {
+        report(node, `JSX 文本含未登记的英文单词，界面文案要走文案表（${latin.join(", ")}）`);
+      }
+    }
+    if (ts.isJsxAttribute(node) && INLINE_LATIN_ATTRIBUTES.has(node.name.getText(sourceFile))) {
+      const initializer = node.initializer;
+      const literal = initializer
+        ? ts.isStringLiteral(initializer)
+          ? initializer
+          : ts.isJsxExpression(initializer) && initializer.expression && ts.isStringLiteral(initializer.expression)
+            ? initializer.expression
+            : null
+        : null;
+      if (literal) {
+        const latin = inlineLatinIssue(literal.text);
+        if (latin && !isInlineLatinExempt(relative, literal.text)) {
+          report(node, `${node.name.getText(sourceFile)} 含未登记的英文单词，界面文案要走文案表（${latin.join(", ")}）`);
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -1323,7 +1652,7 @@ async function runMigrationAudit(baseRef, baseDirectory = root) {
     }
   }
   const { fragments: currentFragments, pathCounts, frontendKeyCounts } = extractCurrentSourceFragments(baseDirectory, ts);
-  const zh = loadCatalog("zh-CN");
+  const zh = loadCatalog(SOURCE_LANGUAGE);
   if (zh.errors.length) fail(zh.errors.join("\n"));
   const referenceCounts = collectKeyReferenceCounts(pathCounts, zh.entries, frontendKeyCounts);
   const tableFragments = collectTableFragments(zh.entries, referenceCounts);
@@ -1382,9 +1711,16 @@ function reportUnusedKeys(zhEntries, frontendKeys = new Set(), baseDirectory = r
 // ---------------------------------------------------------------------------
 
 async function runChecks() {
-  const zh = loadCatalog("zh-CN");
-  const en = loadCatalog("en-US");
-  checkCatalogs({ zh, en });
+  checkLanguageRegistry();
+  const source = loadCatalog(SOURCE_LANGUAGE);
+  if (source.errors.length) fail(source.errors.join("\n"));
+  checkSourceCopyStyle(source);
+  const counts = [[SOURCE_LANGUAGE, source.entries.size]];
+  for (const language of TARGET_LANGUAGES) {
+    const catalog = loadCatalog(language);
+    checkCatalog(language, source, catalog);
+    counts.push([language, catalog.entries.size]);
+  }
 
   const keysCheck = spawnSync(process.execPath, [path.join(root, "tools", "ci", "gen-i18n-keys.mjs"), "--check"], {
     cwd: root,
@@ -1404,8 +1740,9 @@ async function runChecks() {
     fail(`前端中文文案扫描失败：\n${frontendViolations.map((line) => `- ${line}`).join("\n")}`);
   }
 
-  const unused = reportUnusedKeys(zh.entries, new Set(frontendKeyCounts.keys()));
-  console.log(`i18n 检查通过：zh-CN ${zh.entries.size} 个 key，en-US ${en.entries.size} 个 key。`);
+  const unused = reportUnusedKeys(source.entries, new Set(frontendKeyCounts.keys()));
+  const summary = counts.map(([language, count]) => `${language} ${count} 个 key`).join("，");
+  console.log(`i18n 检查通过：${summary}。`);
   if (unused.length) {
     console.warn(`未使用 key 告警（${unused.length} 个）：${unused.slice(0, 20).join(", ")}${unused.length > 20 ? " …" : ""}`);
   }
@@ -1423,51 +1760,107 @@ async function selfTest() {
   if (!empty.errors.length) fail("self-test: 空值未被检出");
   let placeholderFailed = false;
   try {
-    checkCatalogs({
-      zh: { entries: new Map([["errors.a.b", "值 {detail}"]]), errors: [] },
-      en: { entries: new Map([["errors.a.b", "Value {other}"]]), errors: [] },
-    });
+    checkCatalog(
+      "en-US",
+      { entries: new Map([["errors.a.b", "值 {detail}"]]), errors: [] },
+      { entries: new Map([["errors.a.b", "Value {other}"]]), errors: [] },
+    );
   } catch {
     placeholderFailed = true;
   }
   if (!placeholderFailed) fail("self-test: 占位符不一致未被检出");
   let unpairedPluralFailed = false;
   try {
-    checkCatalogs({
-      zh: { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
-      en: { entries: new Map([["errors.a.count_one", "{count} item"]]), errors: [] },
-    });
+    checkCatalog(
+      "en-US",
+      { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
+      { entries: new Map([["errors.a.count_one", "{count} item"]]), errors: [] },
+    );
   } catch (error) {
     unpairedPluralFailed = error instanceof I18nCheckError && error.message.includes("复数变体");
   }
   if (!unpairedPluralFailed) fail("self-test: 未成对的复数变体未被检出");
-  checkCatalogs({
-    zh: { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
-    en: {
+  checkCatalog(
+    "en-US",
+    { entries: new Map([["errors.a.count", "{count} 个"]]), errors: [] },
+    {
       entries: new Map([
         ["errors.a.count_one", "{count} item"],
         ["errors.a.count_other", "{count} items"],
       ]),
       errors: [],
     },
-  });
+  );
   let untranslatedFailed = false;
   try {
-    checkCatalogs({
-      zh: { entries: new Map([["errors.a.b", "值"], ["errors.c.d", "另一个值"]]), errors: [] },
-      en: { entries: new Map([["errors.a.b", "Value"]]), errors: [] },
-    });
+    checkCatalog(
+      "en-US",
+      { entries: new Map([["errors.a.b", "值"], ["errors.c.d", "另一个值"]]), errors: [] },
+      { entries: new Map([["errors.a.b", "Value"]]), errors: [] },
+    );
   } catch (error) {
     untranslatedFailed = error instanceof I18nCheckError && error.message.includes("缺少译文");
   }
-  if (!untranslatedFailed) fail("self-test: 缺少英文译文未被检出");
-  const zhPlural = validateCatalogTable("zh-CN", "errors", '{"errors.a.count_one":"一条"}');
-  if (!zhPlural.errors.some((line) => line.includes("复数变体只允许写在 en-US"))) {
-    fail("self-test: zh-CN 里的复数变体未被检出");
+  if (!untranslatedFailed) fail("self-test: 目标语言缺少译文未被检出");
+  const zhPlural = validateCatalogTable(SOURCE_LANGUAGE, "errors", '{"errors.a.count_one":"一条"}');
+  if (!zhPlural.errors.some((line) => line.includes("复数变体只允许写在"))) {
+    fail("self-test: 源语言里的复数变体未被检出");
   }
   const enPluralShape = validateCatalogTable("en-US", "errors", '{"errors.a.count_one":"{count} item"}');
   if (enPluralShape.errors.length) {
     fail(`self-test: 合法的 en-US 复数变体被拒绝：${enPluralShape.errors.join("; ")}`);
+  }
+  // 未登记为复数语言的目标语言写复数变体时同样要被拒。探针语言从登记表里取，
+  // 这样以后再加一门非复数语言（或给某门语言开启复数）时不必回来改这里。
+  const nonPluralProbe = TARGET_LANGUAGES.find((language) => !PLURAL_LANGUAGES.has(language));
+  if (!nonPluralProbe) {
+    fail("self-test: 需要一个未登记为复数语言的目标语言做探针");
+  } else {
+    const probe = validateCatalogTable(
+      nonPluralProbe,
+      "errors",
+      JSON.stringify({ "errors.a.count_one": "1" }),
+    );
+    if (!probe.errors.some((line) => line.includes("复数变体只允许写在"))) {
+      fail(`self-test: 非复数语言（${nonPluralProbe}）的复数变体未被检出`);
+    }
+  }
+
+  // 源语言风格守门样本：该拦的要拦，容易误报的写法不能拦。
+  const styleHits = [
+    ["errors.a.b", "缺少载荷", "载荷"],
+    ["errors.a.b", "检测到孤儿文件", "孤儿"],
+    ["errors.a.b", "参数无效：名称不能为空", "参数无效："],
+    ["settings.a.b", "已转到库内", "转到库内"],
+    ["settings.a.b", "打开“设置”", "弯引号"],
+    ["errors.a.b", "无法还原到上一版本", "还原"],
+    ["errors.a.b", "请先检查这个文件夹", "这个"],
+    ["errors.a.b", "该作品还没完成升级", "还没"],
+    ["errors.a.b", "稍后会自动重试吧", "语气词"],
+    ["errors.a.b", "你可以重新选择", "第二人称"],
+    ["errors.a.b", "无法读取 chunk 文件", "chunk"],
+  ];
+  for (const [key, value, expect] of styleHits) {
+    if (!zhStyleIssues(key, value).some((line) => line.includes(expect))) {
+      fail(`self-test: 源语言风格规则未检出「${expect}」`);
+    }
+  }
+  const styleClean = [
+    ["errors.a.b", "仅支持 PNG、JPEG 原图，尺寸至少 96×96 像素"],
+    ["library.sidebar.title", "作品库"],
+    ["app.window.maximize-or-restore", "最大化或还原"],
+    ["settings.a.b", "仓库内已有同名文件夹"],
+    ["settings.a.b", "该作品的数据库不可用，请先检查此路径"],
+    ["settings.a.b", "尚未配置仓库，暂无备份记录，该当重试"],
+    ["app.storage.branch-summary", "快照 {snapshot} · 增量 {delta} · 成品 {finalArtifact} · 认证 {certification}"],
+    ["settings.general.language-en-us", "English"],
+    ["settings.pin-board.manual.key.a", "A"],
+    ["errors.library.upgrade.mod.invalid-action", "--upgrade-decision 只接受 status/build/rollback/continue，收到 {other}"],
+    ["history.a.b", "停止编辑约 1.5 秒后自动保存（{count} 个）"],
+  ];
+  for (const [key, value] of styleClean) {
+    const issues = zhStyleIssues(key, value);
+    if (issues.length) fail(`self-test: 合规的中文文案被拒绝：${key} → ${issues.join("; ")}`);
   }
 
   // Rust 通道扫描样本
@@ -1581,6 +1974,36 @@ async function selfTest() {
     }
     if (scanFrontendSource('log("未登记的日志函数不豁免");', "src/demo.ts", ts).length !== 1) {
       fail("self-test: 未豁免的普通调用中文未被检出");
+    }
+    // 内联英文字面量：没走文案表的界面文字要拦住，不译清单里的词与插值不能误报。
+    const inlineLatinTsx = [
+      'export function View() {',
+      '  return <div title="Chunk size">Checkpoint <span>HEAD</span></div>;',
+      '}',
+    ].join("\n");
+    if (scanFrontendSource(inlineLatinTsx, "src/demo.tsx", ts).length !== 3) {
+      fail("self-test: 组件内联英文字面量样本未全部检出");
+    }
+    const inlineLatinCleanTsx = [
+      'export function View() {',
+      '  return <div title={label}>C2PA {t("common.title")} · TrustMark ID · ES256 · v2</div>;',
+      '}',
+    ].join("\n");
+    if (scanFrontendSource(inlineLatinCleanTsx, "src/demo.tsx", ts).length !== 0) {
+      fail("self-test: 不译清单与插值被误报为内联英文");
+    }
+    // 登记例外只放行那一行原文：同文件里的其它英文仍要拦住，法律文本也不会被顺带放过。
+    const exemptFile = "src/app/settings/GeneralSettingsPage.tsx";
+    const exemptTsx = [
+      'export function View() {',
+      '  return <div><small>Copyright 2026 ACSProgram · GPL-3.0-only</small><span>Version notes</span></div>;',
+      '}',
+    ].join("\n");
+    if (scanFrontendSource(exemptTsx, exemptFile, ts).length !== 1) {
+      fail("self-test: 内联英文例外登记放行范围不对");
+    }
+    if (scanFrontendSource(exemptTsx, "src/app/settings/OtherPage.tsx", ts).length !== 2) {
+      fail("self-test: 内联英文例外被跨文件复用");
     }
     const keyCounts = new Map();
     collectFrontendKeyLiterals('const k = t("common.ok"); const m = { key: "common.ok" }; const x = "not a key";', "src/demo.ts", ts, keyCounts);

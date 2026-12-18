@@ -23,13 +23,16 @@ pub(crate) use repository::create_artwork;
 /// GUI 与 headless 共享的 use-case 入口。命令适配器只保留 Tauri 类型与错误映射。
 pub(crate) use repository::{
     check_existing, create_artwork_and_list, create_group, database_path, empty_trash,
-    import_artwork_and_list, initialize, initialize_v7, inspect_path, list_external_artworks,
-    list_trash, list_trash_external_artworks, list_tree, move_external_artwork_to_internal,
-    move_nodes, open_existing, permanently_delete_trash, relocate_external_artwork,
-    relocate_external_artworks_by_directory, rename_node, restore_trash, search, trash_nodes,
-    ExternalArtworkDetail, ExternalMoveReport, ExternalRelocationReport, RelocatedArtwork,
-    TrashExternalArtwork,
+    import_artwork_and_list_with_locale, initialize, initialize_v7, inspect_path,
+    list_external_artworks, list_trash, list_trash_external_artworks, list_tree,
+    move_external_artwork_to_internal, move_nodes, open_existing, permanently_delete_trash,
+    relocate_external_artwork, relocate_external_artworks_by_directory, rename_node, restore_trash,
+    search, trash_nodes, ExternalArtworkDetail, ExternalMoveReport, ExternalRelocationReport,
+    RelocatedArtwork, TrashExternalArtwork,
 };
+// 测试便捷入口：只按源语言落默认分支标题，不供生产调用。
+#[cfg(test)]
+pub(crate) use repository::import_artwork_and_list;
 #[cfg(test)]
 pub(crate) use schema::take_integrity_check_count;
 pub(crate) use schema::validate_v7_repository;

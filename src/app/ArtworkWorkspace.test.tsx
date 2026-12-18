@@ -88,7 +88,7 @@ describe("ArtworkWorkspace", () => {
   it("lists the pin-board tab before the history tab", () => {
     const view = renderWorkspace();
 
-    const tabs = view.getByRole("navigation", { name: "Artwork 工作区" });
+    const tabs = view.getByRole("navigation", { name: "作品工作区" });
     const labels = Array.from(tabs.querySelectorAll("button")).map((button) => button.textContent);
     expect(labels.indexOf("素材板")).toBeLessThan(labels.indexOf("版本历史"));
   });

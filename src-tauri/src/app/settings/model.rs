@@ -6,7 +6,7 @@
 use std::{fs, io::Write, path::Path};
 
 use crate::error::{keys, AppError};
-use crate::i18n::UiText;
+use crate::i18n::{Locale, UiText};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -30,8 +30,9 @@ pub(crate) struct AppSettings {
     pub(crate) revision: u64,
     pub(crate) repository_path: String,
     pub(super) theme: String,
-    /// 界面语言偏好：`system` / `zh-CN` / `en-US`。只保存偏好，实际语言由
-    /// `i18n::resolve_locale` 结合系统语言解析一次后同时供界面与托盘使用。
+    /// 界面语言偏好：`system` 或 [`crate::i18n::Locale::ALL`] 里的某个标签。只保存偏好，
+    /// 实际语言由 `i18n::resolve_locale` 结合系统语言解析一次后同时供界面与托盘使用。
+    /// 可接受取值由 `Locale::is_supported_preference` 判定，这里不重复列语言字面量。
     pub(crate) language: String,
     pub(super) close_to_tray: bool,
     pub(crate) pause_automatic_backups: bool,
@@ -170,7 +171,7 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.theme = fallback.theme;
         repaired = true;
     }
-    if !matches!(settings.language.as_str(), "system" | "zh-CN" | "en-US") {
+    if !Locale::is_supported_preference(&settings.language) {
         // 语言取值坏掉时回到「跟随系统」，而不是判整份设置无效：
         // 否则一次手改 settings.json 就会让用户丢掉仓库路径。
         settings.language = fallback.language;
@@ -315,7 +316,7 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
             keys::errors::app::settings::model::VALIDATE_SETTINGS,
         ));
     }
-    if !matches!(settings.language.as_str(), "system" | "zh-CN" | "en-US") {
+    if !Locale::is_supported_preference(&settings.language) {
         return Err(AppError::invalid_input(
             keys::errors::app::settings::model::validate_settings::LANGUAGE,
         ));

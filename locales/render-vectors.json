@@ -13,6 +13,12 @@
       "errors.vector.count_other": "{count} artworks",
       "errors.vector.wrapper": "Cannot save: {detail}",
       "errors.vector.detail": "The disk is full"
+    },
+    "ja-JP": {
+      "errors.vector.greeting": "こんにちは、{name}",
+      "errors.vector.count": "作品 {count} 件",
+      "errors.vector.wrapper": "保存できません：{detail}",
+      "errors.vector.detail": "ディスクがいっぱいです"
     }
   },
   "cases": [
@@ -115,6 +121,44 @@
         "detail": "plain detail"
       },
       "expected": "Cannot save: plain detail"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.greeting",
+      "params": { "name": "Lilith" },
+      "expected": "こんにちは、Lilith"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.count",
+      "params": { "count": "1" },
+      "expected": "作品 1 件"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.count",
+      "params": { "count": "5" },
+      "expected": "作品 5 件"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.only-zh",
+      "params": {},
+      "expected": "只有中文"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.missing",
+      "params": {},
+      "expected": "errors.vector.missing"
+    },
+    {
+      "locale": "ja-JP",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "i18n:v1:{\"key\":\"errors.vector.detail\"}"
+      },
+      "expected": "保存できません：ディスクがいっぱいです"
     }
   ]
 }

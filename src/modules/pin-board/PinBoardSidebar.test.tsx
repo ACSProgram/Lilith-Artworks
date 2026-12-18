@@ -52,7 +52,7 @@ describe("PinBoardSidebar", () => {
     render(<PinBoardSidebar {...props()} />);
 
     expect((screen.getByRole("button", { name: "新建画板" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByText("尚无画板，点击右上角“新建画板”")).toBeTruthy();
+    expect(screen.getByText("尚无画板，点击右上角「新建画板」。")).toBeTruthy();
   });
 
   it("keeps board rows clickable while a transfer is running", () => {

@@ -91,7 +91,7 @@ describe("TrashDialog", () => {
     expect(
       screen.getByText(/清空回收站，并清理 1 个外置作品文件夹里的作品数据（约 2\.00 KiB）/),
     ).toBeTruthy();
-    expect(screen.getByText(/你自己的文件不会被删除/)).toBeTruthy();
+    expect(screen.getByText(/文件本身不会被删除/)).toBeTruthy();
     const slider = screen.getByRole("slider", { name: "拖动到底确认清理 1 个作品" });
     fireEvent.click(slider);
     expect(onEmpty).not.toHaveBeenCalled();
@@ -106,7 +106,7 @@ describe("TrashDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认清空回收站" }));
 
     expect(onEmpty).not.toHaveBeenCalled();
-    expect(screen.getByText(/会连同它在仓库里的全部数据一起删除/)).toBeTruthy();
+    expect(screen.getByText(/会连同其在仓库内的全部数据一起删除/)).toBeTruthy();
     const slider = screen.getByRole("slider", { name: "拖动到底清空回收站" });
     fireEvent.click(slider);
     expect(onEmpty).not.toHaveBeenCalled();
@@ -131,7 +131,7 @@ describe("TrashDialog", () => {
 
     expect(onDelete).not.toHaveBeenCalled();
     expect(
-      screen.getByText(/会连同它在仓库里的全部数据一起删除/),
+      screen.getByText(/会连同其在仓库内的全部数据一起删除/),
     ).toBeTruthy();
     expect(
       screen.getByText("删除后无法通过回收站或历史版本找回。"),

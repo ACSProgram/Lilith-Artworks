@@ -258,7 +258,7 @@ describe("HistoryModule overview interactions", () => {
     fireEvent.click(screen.getByText("Middle").closest("button")!);
     expect(screen.getByText("1 个已选")).toBeTruthy();
 
-    // 精简中途被取消后这个节点已经不在树里：计数不能继续把它算在内。
+    // 精简中途被取消后该节点已经不在树里：计数不能继续把它算在内。
     controller.useHistoryController.mockReturnValue(controllerReturn({
       history: { ...history, nodes: history.nodes.filter((item) => item.id !== "middle") },
     }));
@@ -289,7 +289,7 @@ describe("HistoryModule overview interactions", () => {
     expect(resetArtworkHistory).not.toHaveBeenCalled();
 
     // 第二道必须把滑块拖到底。
-    expect(screen.getByText("2 条分支 · 4 个历史节点将被永久删除")).toBeTruthy();
+    expect(screen.getByText("2 条分支 · 4 个历史节点会永久删除")).toBeTruthy();
     dragSlideToEnd("拖动到底重置历史");
     await waitFor(() => expect(resetArtworkHistory).toHaveBeenCalledTimes(1));
   });
@@ -449,7 +449,7 @@ describe("HistoryModule overview interactions", () => {
 
     expect(screen.getByText("1 个历史节点文件丢失或损坏")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "查看历史节点问题" }));
-    fireEvent.click(screen.getByRole("button", { name: "重新检查此分支" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新检查该分支" }));
     expect(reverifyBranch).toHaveBeenCalledWith("main");
   });
 });
@@ -476,7 +476,7 @@ describe("HistoryModule node inspector", () => {
     fireEvent.click(screen.getByRole("button", { name: "当前分支" }));
     fireEvent.click(screen.getByRole("button", { name: /Main head/ }));
 
-    expect(await screen.findByText("ChunkFile v2")).toBeTruthy();
+    expect(await screen.findByText("存储块 v2")).toBeTruthy();
     expect(readNodeFormat).toHaveBeenCalledWith("main-head");
   });
 
@@ -505,7 +505,7 @@ describe("HistoryModule node inspector", () => {
     const card = screen.getByRole("button", { name: /Main head/ });
     expect(card.classList.contains("verify-missing")).toBe(true);
     expect(within(card).getByText("文件丢失")).toBeTruthy();
-    expect(card.getAttribute("title")).toContain("该节点文件丢失");
+    expect(card.getAttribute("title")).toContain("节点文件丢失");
     expect(screen.getByRole("button", { name: /Middle/ }).classList.contains("verify-missing")).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "当前分支" }));
@@ -517,7 +517,7 @@ describe("HistoryModule node inspector", () => {
   });
 
   /// 被更深的坏节点挡住时既不能判坏也不能判好：灰底、虚线、「无法检查」，
-  /// 并且说明里点明问题出在后续版本，而不是这个版本自己。
+  /// 并且说明里点明问题出在后续版本，而不是该版本自己。
   it("marks a node that could not be checked as unknown instead of broken", () => {
     const blocked: ArtworkHistory = {
       ...history,
@@ -525,7 +525,7 @@ describe("HistoryModule node inspector", () => {
         ? {
           ...node,
           verifyIssue: "unverifiable" as const,
-          verifyError: "无法检查：历史节点 main-head 的备份文件（恢复链 delta）已丢失（系统找不到指定的文件。 (os error 2)），因此无法确认这个版本是否完好",
+          verifyError: "无法检查：历史节点 main-head 的备份文件（恢复链 delta）已丢失（系统找不到指定的文件。 (os error 2)），因此无法确认该版本是否完好",
         }
         : node),
     };
@@ -551,7 +551,7 @@ describe("HistoryModule node inspector", () => {
 
     // 信息栏与卡片同一套说法，并保留可以复制的原文。
     expect(document.querySelector(".history-verify-state.unverifiable")?.textContent).toBe("无法检查");
-    expect(screen.getByText(/后续版本的文件已丢失或损坏，无法确认这个历史版本是否完好/)).toBeTruthy();
+    expect(screen.getByText(/后续版本的文件已丢失或损坏，无法确认该历史版本是否完好/)).toBeTruthy();
     expect(screen.getByText(/无法检查：历史节点 main-head/)).toBeTruthy();
   });
 
@@ -766,8 +766,8 @@ describe("HistoryModule commit feedback", () => {
     const error = container.querySelector(".commit-block .commit-feedback.error");
     expect(error?.textContent).toContain("磁盘空间不足");
     expect(onError).not.toHaveBeenCalled();
-    // 分支状态只描述自动备份：手动失败不得写成「备份失败，将按策略重试」。
-    expect(screen.queryByText("备份失败，将按策略重试")).toBeNull();
+    // 分支状态只描述自动备份：手动失败不得写成「备份失败，会按策略重试」。
+    expect(screen.queryByText("备份失败，会按策略重试")).toBeNull();
   });
 
   it("clears the commit failure when the branch changes", () => {

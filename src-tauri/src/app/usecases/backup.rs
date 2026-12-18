@@ -33,7 +33,7 @@ pub(crate) fn commit(
         note.chars().count()
     );
     let result = context.run_write_artwork(Some(branch_id), artwork_id, |session| {
-        let result = backup::worker::run_backup(
+        let result = backup::worker::run_backup_with_locale(
             session.root(),
             artwork_id,
             branch_id,
@@ -41,6 +41,8 @@ pub(crate) fn commit(
             commit_kind,
             context.cancel(),
             context.chunk_write_options(),
+            // 提交时界面上是什么语言，空备注节点的默认标题就落什么语言。
+            context.app_state().resolved_locale(),
         );
         // 成功路径的清零与工作文件基线都写在 `history::commit` 的同一事务里，
         // 这里不再补一次分支写入。失败不写分支状态：`last_error` 只描述自动

@@ -921,7 +921,10 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.to_string().contains("外键完整性检查失败"), "{error}");
+        assert!(
+            error.to_string().contains("记录关联完整性检查失败"),
+            "{error}"
+        );
 
         let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
@@ -1140,7 +1143,10 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.to_string().contains("外键完整性检查失败"), "{error}");
+        assert!(
+            error.to_string().contains("记录关联完整性检查失败"),
+            "{error}"
+        );
 
         let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(

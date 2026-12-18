@@ -1044,7 +1044,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.to_string().contains("没有位图"), "{error}");
+        assert!(error.to_string().contains("没有图片"), "{error}");
     }
 
     #[test]
@@ -1242,7 +1242,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.to_string().contains("没有位图"), "{error}");
+        assert!(error.to_string().contains("没有图片"), "{error}");
     }
 
     #[test]
@@ -1324,7 +1324,7 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(degenerate.to_string().contains("包围盒"), "{degenerate}");
+        assert!(degenerate.to_string().contains("定界框"), "{degenerate}");
         let nan_position = attempt(
             &mut connection,
             0,
@@ -1385,7 +1385,7 @@ mod tests {
             )
             .unwrap();
         let error = read_strokes(&connection, &root, board.board_id).unwrap_err();
-        assert!(error.to_string().contains("几何无效"), "{error}");
+        assert!(error.to_string().contains("几何数据无效"), "{error}");
         assert!(
             error.to_string().contains(&item_ids[0].to_string()),
             "{error}"

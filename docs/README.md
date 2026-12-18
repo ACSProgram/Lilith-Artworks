@@ -37,7 +37,7 @@
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
 - [多语言与界面文案集中化计划](planning/archive/plans/2026-12-18-multilingual-support.md)：
-  已归档的实施依据：中英双语四阶段（结构化错误、进度与报表、前端文案表、英文翻译、语言设置
+  已归档的实施依据：多语言四阶段（结构化错误、进度与报表、前端文案表、目标语言翻译、语言设置
   与托盘）；当前有效规则见 [界面语言与文案](guides/i18n.md)，剩余边界见 `planning/todo.md`。
 - [0.4 alpha.4 架构收口与重复消除计划](planning/archive/plans/2026-12-04-0.4-architecture-consolidation.md)：
   已归档的实施依据：同一版本追加的 A/B 两批——作品访问校验收成一个入口、识别搜索标注回收站、
@@ -51,8 +51,12 @@
   批次与验收清单；已落地的契约已并入模块文档，缺陷残留由 alpha.4 计划承接，未完成的验收与
   补强项见 `planning/todo.md`。
 - [日志与诊断规范](guides/logging.md)：日志分档、新增日志的取舍与格式约定。
-- [界面语言与文案](guides/i18n.md)：两语言模型、文案表与渲染规则、语言设置与托盘、
-  英文长度、守门脚本与新增文案的写法。
+- [界面语言与文案](guides/i18n.md)：源语言与目标语言的登记模型、文案表与渲染规则、语言设置
+  与托盘、译文长度与字体、守门脚本、「加一门语言」清单与新增文案的写法。
+- [中文界面文案规范](guides/i18n-zh.md)：中文句式与标点口径、三语共用术语主表、内部概念
+  改写表与保留不译清单；英文与日文的名词一律以这张主表为准。
+- [日文界面文案规范](guides/i18n-ja.md)：日文用词对照（参照 Clip Studio Paint / Photoshop /
+  Windows 惯例）、句式与标点规则、不译清单、简体字禁忌、字体与排版注意。
 - [0.2 基线对比报告](planning/archive/records/2026-10-18-0.3-baseline.md)：0.2 → 0.3.0-beta.1
   的同机实测对照，覆盖锁等待、任务耗时、取消延迟、深链恢复、调度扫描、清理查询与灾备 I/O；
   `stress_baseline` 组已退役，长期回归对照用 `stress_bench`。

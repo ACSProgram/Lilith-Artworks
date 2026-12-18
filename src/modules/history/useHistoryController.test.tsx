@@ -395,7 +395,7 @@ describe("useHistoryController compact cancellation", () => {
     expect(historyApi.cancel).toHaveBeenCalledWith("compact-1");
     expect(historyApi.compact).toHaveBeenCalledTimes(1);
     expect(await batch).toBe(false);
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 2 个节点未被删除。");
+    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 2 个节点未删除。");
   });
 
   it("reports the remaining count when the running node exits with the cancel error", async () => {
@@ -421,7 +421,7 @@ describe("useHistoryController compact cancellation", () => {
     expect(historyApi.compact).toHaveBeenCalledTimes(1);
     expect(await batch).toBe(false);
     expect(onError).not.toHaveBeenCalledWith("操作已取消");
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 3 个节点未被删除。");
+    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 3 个节点未删除。");
   });
 
   it("reports a cancel request that arrived after the operation finished", async () => {
@@ -443,11 +443,11 @@ describe("useHistoryController compact cancellation", () => {
     });
 
     expect(await batch).toBe(true);
-    expect(onError).toHaveBeenCalledWith("取消请求未被接受，操作已在取消到达前完成。", "warning");
+    expect(onError).toHaveBeenCalledWith("未接受取消请求，操作已在取消到达前完成。", "warning");
   });
 
   it("does not cancel every task when the snapshot has no task for this artwork", async () => {
-    // 本地占位认为已忙，但运行状态快照还没轮询到本作品任务：此时没有可定向取消的
+    // 本地占位认为已忙，但运行状态快照尚未轮询到本作品任务：此时没有可定向取消的
     // 目标，`null` 在后端等于「取消全部」，不能发出去误伤别的作品。
     const running = deferred<void>();
     const controller = await readyController();
@@ -469,6 +469,6 @@ describe("useHistoryController compact cancellation", () => {
 
     expect(historyApi.cancel).not.toHaveBeenCalled();
     expect(await batch).toBe(false);
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 1 个节点未被删除。");
+    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 1 个节点未删除。");
   });
 });

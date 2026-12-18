@@ -173,7 +173,7 @@ describe("PublicationView", () => {
 
     // 加载中：不再误报「尚无分支」，并且分支选择被禁用。
     expect(screen.getByText("读取分支历史…")).toBeTruthy();
-    expect(screen.queryByText("此 Artwork 尚无分支。")).toBeNull();
+    expect(screen.queryByText("该作品尚无分支。")).toBeNull();
     expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(true);
 
     rerender(<PublicationView {...base} branches={[]} branchesError="无法读取作品历史" onRetryBranches={onRetryBranches} />);
@@ -183,7 +183,7 @@ describe("PublicationView", () => {
 
     // 加载完成且确实没有分支：保留原文案。
     rerender(<PublicationView {...base} branches={[]} />);
-    expect(screen.getByText("此 Artwork 尚无分支。")).toBeTruthy();
+    expect(screen.getByText("该作品尚无分支。")).toBeTruthy();
 
     api.getPublication.mockResolvedValue({ ...brokenPreviewPublication, artifact: null });
     rerender(<PublicationView
@@ -210,7 +210,7 @@ describe("PublicationView", () => {
     renderPublication();
 
     // 1200x800 源图上的 0.1x0.1 选区只有 120x80 px，任一边小于 256：框选时就地提示。
-    expect(await screen.findByText(/小于 256 px/)).toBeTruthy();
+    expect(await screen.findByText(/小于 256 像素/)).toBeTruthy();
   });
 
   it("keeps the publication preview dialog wired to the controller", async () => {

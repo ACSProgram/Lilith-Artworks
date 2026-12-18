@@ -95,7 +95,7 @@ describe("ConfirmDialog views", () => {
     />);
 
     // 第二道不给可点击的确认按钮：必须把滑块拖到底。
-    expect(screen.getByText("2 条分支 · 7 个历史节点将被永久删除")).toBeTruthy();
+    expect(screen.getByText("2 条分支 · 7 个历史节点会永久删除")).toBeTruthy();
     expect(screen.getByRole("slider", { name: "拖动到底重置历史" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /重置/ })).toBeNull();
 
@@ -295,7 +295,7 @@ describe("BranchScheduleStatus", () => {
 
     render(<BranchScheduleStatus branch={failedBranch} />);
 
-    expect(screen.getByText("备份失败，将按策略重试")).toBeTruthy();
+    expect(screen.getByText("备份失败，会按策略重试")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "查看备份失败详情" }));
     expect(screen.getByText(failedBranch.lastError)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "复制备份失败详情" }));
@@ -368,7 +368,7 @@ describe("BranchScheduleStatus", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制历史节点问题详情" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(verifyFailedBranch.verifyError));
 
-    fireEvent.click(screen.getByRole("button", { name: "重新检查此分支" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新检查该分支" }));
     expect(onReverify).toHaveBeenCalledWith("branch-1");
   });
 
