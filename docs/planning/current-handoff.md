@@ -54,8 +54,9 @@
   剪贴板、进程信息），业务文件不写 `cfg` 分支，由 Windows CI 的 grep 检查把关；规则、例外登记表
   与「加平台清单」见 `docs/guides/platform.md`。这不等于已经支持 macOS。
 - 多语言：界面与托盘支持简体中文、English 与 日本語（默认跟随系统，设置里可切换），文案表在
-  `locales/`，规则见 `docs/guides/i18n.md`；内部诊断文案、用户文档与安装器仍是中文，英文与
-  日文界面的人工复核未完成，均登记在 `todo.md`。
+  `locales/`，规则见 `docs/guides/i18n.md`；根 README 以中文为母本，另有英文与日文译本；
+  内部诊断文案、`docs/user/` 用户报告与安装器仍是中文，英文与日文界面的人工复核未完成，均登记在
+  `todo.md`。
 - 项目定位：平面美术个人项目的资源、版本管理与发布工具。领域模块为 Library（作品树）、
   History/Backup（分支与增量历史）、Authenticity（成品与 C2PA/TrustMark）、Pin-board（素材板）。
 

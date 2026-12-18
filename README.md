@@ -1,3 +1,7 @@
+<p align="center">
+  <strong>简体中文</strong> | <a href="./README.en-US.md">English</a> | <a href="./README.ja-JP.md">日本語</a>
+</p>
+
 # Lilith Artworks
 
 <p align="center">

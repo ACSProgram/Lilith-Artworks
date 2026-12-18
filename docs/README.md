@@ -9,7 +9,8 @@
 
 - [可靠性压力测试报告](user/stress-test-report.md)：极端情况下作品数据会怎样、实测数字与不保证的
   边界。
-- [README](../README.md)：产品定位、当前状态、使用声明与数据可靠性边界。
+- [README](../README.md)：产品定位、当前状态、使用声明与数据可靠性边界；另有
+  [English](../README.en-US.md) 与 [日本語](../README.ja-JP.md) 译本。
 - [安全策略](../SECURITY.md)：漏洞报告渠道与安全敏感区域。
 - [第三方许可摘要](../THIRD_PARTY_NOTICES.md)：人工维护的主要组件许可与告知义务。
 
