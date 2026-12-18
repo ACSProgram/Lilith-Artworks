@@ -716,7 +716,7 @@ fn disk_scan_is_cancellable() {
 
     let error = scan_disk(&root, || true, |_, _| {}).unwrap_err();
 
-    assert!(error.contains("取消"), "{error}");
+    assert!(error.to_string().contains("取消"), "{error}");
 }
 
 #[test]

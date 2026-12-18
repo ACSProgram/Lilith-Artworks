@@ -21,6 +21,7 @@ mod split;
 mod v7;
 mod validate;
 
+use crate::error::{keys, AppError};
 use rusqlite::{Connection, OptionalExtension};
 
 // v7 双库建表与表归属清单：批 1 定稿，批 3 的拆库迁移开始使用。
@@ -187,7 +188,7 @@ const REPOSITORY_BACKUP_RUNS_SQL: &str = "
              CREATE INDEX repository_backup_runs_created
                ON repository_backup_runs(created_ms DESC, id);";
 
-pub(super) fn create(connection: &Connection) -> Result<(), String> {
+pub(super) fn create(connection: &Connection) -> Result<(), AppError> {
     connection
         .execute_batch(&format!(
             "BEGIN IMMEDIATE;
@@ -434,10 +435,10 @@ pub(super) fn create(connection: &Connection) -> Result<(), String> {
 
              COMMIT;",
         ))
-        .map_err(|error| format!("无法创建作品数据库结构：{error}"))
+        .map_err(|error| AppError::io(keys::errors::library::schema::CREATE).with_param("error", error))
 }
 
-fn repository_version(connection: &Connection) -> Result<i64, String> {
+fn repository_version(connection: &Connection) -> Result<i64, AppError> {
     let format: Option<String> = connection
         .query_row(
             "SELECT value FROM repository_meta WHERE key = 'format'",
@@ -445,9 +446,14 @@ fn repository_version(connection: &Connection) -> Result<i64, String> {
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("无法读取仓库格式：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::library::schema::REPOSITORY_VERSION)
+                .with_param("error", error)
+        })?;
     if format.as_deref() != Some(REPOSITORY_FORMAT) {
-        return Err("所选数据库不是 Lilith Artworks 仓库".into());
+        return Err(AppError::repository_invalid(
+            keys::errors::library::schema::repository_version::MSG_2,
+        ));
     }
     let version: Option<i64> = connection
         .query_row(
@@ -456,16 +462,18 @@ fn repository_version(connection: &Connection) -> Result<i64, String> {
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("无法读取仓库版本：{error}"))?;
-    version.ok_or_else(|| "作品仓库版本未知".to_owned())
+        .map_err(|error| {
+            AppError::io(keys::errors::library::schema::repository_version::MSG_3)
+                .with_param("error", error)
+        })?;
+    version
+        .ok_or_else(|| AppError::internal(keys::errors::library::schema::repository_version::MSG_4))
 }
 
 /// 打开「比自己新」的仓库时统一用它拒绝：迁移与校验两条路径共用同一句文案，
 /// 避免旧程序改写新结构。
-fn newer_version_error(version: i64) -> String {
-    format!(
-        "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}，当前版本支持到 \
-         v{}），已拒绝打开以避免损坏仓库",
-        crate::storage::SPLIT_SCHEMA_VERSION
-    )
+fn newer_version_error(version: i64) -> AppError {
+    AppError::internal(keys::errors::library::schema::r#mod::NEWER_VERSION)
+        .with_param("version", version)
+        .with_param("supported", crate::storage::SPLIT_SCHEMA_VERSION)
 }

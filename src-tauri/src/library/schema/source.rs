@@ -10,6 +10,7 @@ use std::{fs, path::Path};
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::{migrate, newer_version_error, repository_version, SCHEMA_VERSION};
@@ -24,7 +25,7 @@ use super::{migrate, newer_version_error, repository_version, SCHEMA_VERSION};
 pub(crate) fn prepare_v6_source(
     source_database: &Path,
     working_copy: &Path,
-) -> Result<Connection, String> {
+) -> Result<Connection, AppError> {
     let source = storage::open_database(source_database)?;
     let version = repository_version(&source)?;
     if version > SCHEMA_VERSION {
@@ -34,25 +35,36 @@ pub(crate) fn prepare_v6_source(
         return Ok(source);
     }
     if version < 1 {
-        return Err(format!("作品仓库版本不受支持：{version}"));
+        return Err(
+            AppError::repository_invalid(keys::errors::library::schema::migrate::MIGRATE)
+                .with_param("version", version),
+        );
     }
 
     if let Some(parent) = working_copy.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("无法创建升级工作目录：{error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            AppError::io(keys::errors::library::schema::source::PREPARE_V6_SOURCE)
+                .with_param("error", error)
+        })?;
     }
     storage::remove_database_files(working_copy, "升级工作副本")?;
     source
         .backup(rusqlite::MAIN_DB, working_copy, None)
-        .map_err(|error| format!("无法为旧仓库生成升级工作副本：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::source::prepare_v6_source::MSG_2)
+                .with_param("error", error)
+        })?;
     drop(source);
 
     let mut copy = storage::open_database(working_copy)?;
     migrate(&mut copy)?;
     let migrated = repository_version(&copy)?;
     if migrated != SCHEMA_VERSION {
-        return Err(format!(
-            "旧仓库升级工作副本停在 v{migrated}，没有到达 v{SCHEMA_VERSION}"
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::schema::source::prepare_v6_source::MSG_3,
+        )
+        .with_param("migrated", migrated)
+        .with_param("SCHEMA_VERSION", SCHEMA_VERSION));
     }
     Ok(copy)
 }

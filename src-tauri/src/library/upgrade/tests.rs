@@ -495,7 +495,7 @@ fn request(action: UpgradeAction) -> UpgradeRequest {
     }
 }
 
-fn run_action(root: &Path, action: UpgradeAction) -> Result<UpgradeReport, String> {
+fn run_action(root: &Path, action: UpgradeAction) -> Result<UpgradeReport, AppError> {
     run(
         root,
         &request(action),
@@ -504,7 +504,7 @@ fn run_action(root: &Path, action: UpgradeAction) -> Result<UpgradeReport, Strin
     )
 }
 
-fn run_request(root: &Path, request: UpgradeRequest) -> Result<UpgradeReport, String> {
+fn run_request(root: &Path, request: UpgradeRequest) -> Result<UpgradeReport, AppError> {
     run(root, &request, &|_, _, _| {}, &CancelToken::standalone())
 }
 
@@ -840,7 +840,7 @@ fn continue_requires_the_explicit_delete_switch_and_marks_the_failure() {
     run_action(&fixture.root, UpgradeAction::Build).unwrap();
 
     let error = run_action(&fixture.root, UpgradeAction::Continue).unwrap_err();
-    assert!(error.contains("delete-old-version"), "{error}");
+    assert!(error.to_string().contains("delete-old-version"), "{error}");
 
     let mut request = request(UpgradeAction::Continue);
     request.delete_old_version = true;
@@ -877,7 +877,7 @@ fn a_payload_change_after_the_build_aborts_the_commit() {
     let mut request = request(UpgradeAction::Continue);
     request.delete_old_version = true;
     let error = run_request(&fixture.root, request).unwrap_err();
-    assert!(error.contains("载荷发生变化"), "{error}");
+    assert!(error.to_string().contains("载荷发生变化"), "{error}");
     assert!(state::find_staging(&fixture.root).unwrap().is_none());
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
@@ -1032,7 +1032,7 @@ fn cancelling_during_the_build_leaves_residue_for_startup_cleanup() {
         },
         &cancel,
     );
-    assert!(result.unwrap_err().contains("已取消"));
+    assert!(result.unwrap_err().to_string().contains("已取消"));
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
         CURRENT_SOURCE_VERSION
@@ -1050,7 +1050,7 @@ fn a_maintenance_lease_blocks_a_second_upgrade_until_released() {
         crate::repository_lock::MaintenanceLease::acquire(&fixture.root, "test", "batch", false)
             .unwrap();
     let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-    assert!(error.contains("升级"), "{error}");
+    assert!(error.to_string().contains("升级"), "{error}");
     drop(lease);
     let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
     assert_eq!(report.status, UpgradeStatus::Committed);
@@ -1115,7 +1115,7 @@ fn a_fault_after_probe_leaves_no_residue() {
     {
         let _armed = fault::arm(fault::AFTER_PROBE);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     assert_old_repository_is_intact(&fixture, &before);
 }
@@ -1127,7 +1127,7 @@ fn a_fault_after_the_disk_check_leaves_no_residue() {
     {
         let _armed = fault::arm(fault::AFTER_DISK_CHECK);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     assert_old_repository_is_intact(&fixture, &before);
 }
@@ -1139,7 +1139,7 @@ fn a_fault_during_the_split_is_cleaned_up_on_the_next_start() {
     {
         let _armed = fault::arm(fault::DURING_SPLIT);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     let staging = fixture.staging();
     assert_eq!(staging.state.unwrap().phase, UpgradePhase::Building);
@@ -1154,7 +1154,7 @@ fn a_fault_after_the_split_discards_the_built_staging() {
     {
         let _armed = fault::arm(fault::AFTER_SPLIT);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     let staging = fixture.staging();
     assert!(staging.database_path().is_file());
@@ -1169,7 +1169,7 @@ fn an_interrupted_artwork_move_can_be_rolled_back() {
     {
         let _armed = fault::arm(fault::DURING_MOVE);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
@@ -1234,7 +1234,7 @@ fn a_fault_before_the_root_replacement_resumes_the_commit() {
     {
         let _armed = fault::arm(fault::BEFORE_REPLACE);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
@@ -1256,7 +1256,7 @@ fn a_failed_root_replacement_keeps_the_old_root_and_retries() {
     {
         let _armed = fault::arm(fault::REPLACE_FAILS);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("替换根库失败"), "{error}");
+        assert!(error.to_string().contains("替换根库失败"), "{error}");
     }
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
@@ -1285,7 +1285,7 @@ fn a_hard_stop_after_the_root_replacement_is_recovered_on_the_next_start() {
     {
         let _armed = fault::arm(fault::AFTER_REPLACE);
         let error = run_action(&fixture.root, UpgradeAction::Build).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     // 根库已经是新版本，但状态与完成标记都还没写：下次启动要以
     // `upgrade_batch_id` 判定「已激活」并补写完成标记，而不是重放提交。
@@ -1361,7 +1361,7 @@ fn a_discarded_staging_cleans_the_artwork_databases_it_moved() {
     request.delete_old_version = true;
     let error = run_request(&fixture.root, request).unwrap_err();
 
-    assert!(error.contains("载荷发生变化"), "{error}");
+    assert!(error.to_string().contains("载荷发生变化"), "{error}");
     assert!(
         !destination.exists(),
         "丢弃暂存必须连已移动的作品库一起清理"
@@ -1412,7 +1412,7 @@ fn an_interrupted_rollback_leaves_a_retryable_staging() {
     {
         let _armed = fault::arm(fault::DURING_ROLLBACK);
         let error = run_action(&fixture.root, UpgradeAction::Rollback).unwrap_err();
-        assert!(error.contains("注入"), "{error}");
+        assert!(error.to_string().contains("注入"), "{error}");
     }
     assert_eq!(
         version_of(&storage::database_path(&fixture.root)),
@@ -1660,7 +1660,7 @@ fn a_corrupt_artwork_database_fails_the_self_check_with_its_id() {
     fs::write(&database, b"not a database").unwrap();
 
     let error = self_check(&fixture.root).unwrap_err();
-    assert!(error.contains(broken.as_str()), "{error}");
+    assert!(error.to_string().contains(broken.as_str()), "{error}");
 
     // 另一个作品库仍然完好：单库损坏不应让整个仓库不可读。
     let healthy = storage::ArtworkHandle::new(&fixture.root, &fixture.artworks[0])

@@ -15,6 +15,7 @@ use std::{collections::HashMap, path::Path};
 
 use rusqlite::{params, Connection};
 
+use crate::error::AppError;
 use crate::storage::{self, ArtworkHandle};
 
 /// 摘要行键前缀；完整键是 `schedule_summary:<artwork_id>`。
@@ -97,7 +98,7 @@ fn decode(value: &str) -> ArtworkScheduleSummary {
 /// 从一个作品库连接推导摘要：最新历史写入时间与最旧待校验时间。
 ///
 /// 只在作品库（v7 每作品一库）上调用；v6 单库把所有作品的历史混在一张表里，不走摘要。
-pub(crate) fn compute(connection: &Connection) -> Result<ArtworkScheduleSummary, String> {
+pub(crate) fn compute(connection: &Connection) -> Result<ArtworkScheduleSummary, AppError> {
     let history_write_ms: Option<i64> = connection
         .query_row("SELECT MAX(created_ms) FROM history_nodes", [], |row| {
             row.get(0)
@@ -126,7 +127,7 @@ pub(crate) fn store(
     connection: &Connection,
     artwork_id: &str,
     summary: &ArtworkScheduleSummary,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     connection
         .execute(
             "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)
@@ -138,7 +139,7 @@ pub(crate) fn store(
 }
 
 /// 把摘要标成「未知」：读侧按可能有候选处理，直到下一次重算。
-pub(crate) fn store_unknown(connection: &Connection, artwork_id: &str) -> Result<(), String> {
+pub(crate) fn store_unknown(connection: &Connection, artwork_id: &str) -> Result<(), AppError> {
     connection
         .execute(
             "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)
@@ -163,7 +164,7 @@ pub(crate) fn store_or_mark_unknown(
     connection: &Connection,
     artwork_id: &str,
     summary: &ArtworkScheduleSummary,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     match store(connection, artwork_id, summary) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -177,7 +178,7 @@ pub(crate) fn store_or_mark_unknown(
 /// 也不是恰好两行可空整数）按「未知」处理，不能让坏值读成「确定没有待校验」。
 pub(crate) fn load_all(
     connection: &Connection,
-) -> Result<HashMap<String, ArtworkScheduleSummary>, String> {
+) -> Result<HashMap<String, ArtworkScheduleSummary>, AppError> {
     let mut statement = connection
         // 前缀里没有通配符：用 GLOB 让 `_` 保持字面值，避免 LIKE 的单字符通配多扫。
         .prepare("SELECT key, value FROM repository_meta WHERE key GLOB 'schedule_summary:*'")
@@ -204,7 +205,7 @@ pub(crate) fn load_all(
 ///
 /// 重算或回写失败时尽力把摘要标成「未知」，读侧因此按可能有候选处理；标记本身也
 /// 失败时只能保留旧值，调用方照常只记日志、不阻塞业务写入。
-pub(crate) fn refresh_for_handle(handle: &ArtworkHandle) -> Result<(), String> {
+pub(crate) fn refresh_for_handle(handle: &ArtworkHandle) -> Result<(), AppError> {
     if !handle.is_split() {
         return Ok(());
     }
@@ -236,7 +237,7 @@ fn mark_unknown_logged_from_handle(handle: &ArtworkHandle) {
 }
 
 /// 按「仓库根 + 作品 ID」重算摘要，供只拿到 ID 的调用方（空闲校验的空批次）使用。
-pub(crate) fn refresh_for_artwork(root: &Path, artwork_id: &str) -> Result<(), String> {
+pub(crate) fn refresh_for_artwork(root: &Path, artwork_id: &str) -> Result<(), AppError> {
     let handle = ArtworkHandle::new(root, artwork_id)?;
     refresh_for_handle(&handle)
 }

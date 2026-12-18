@@ -5,6 +5,7 @@ mod cancel;
 mod cleanup;
 mod contracts;
 mod digest;
+mod error;
 mod format;
 /// 单元测试共享的确定性畸形输入生成器（只在 `cfg(test)` 下编译，不进任何产物）。
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod fuzz_support;
 #[cfg(feature = "headless")]
 mod headless;
 mod history;
+mod i18n;
 mod library;
 mod path_scope;
 mod pin_board;
@@ -22,6 +24,8 @@ mod repository_lock;
 mod storage;
 mod storage_overview;
 
+use crate::app::command_runtime::CommandError;
+use crate::error::{keys, AppError};
 use std::path::{Path, PathBuf};
 
 use tauri::{
@@ -59,23 +63,31 @@ struct TrayMenuState {
 /// 把持久化的暂停状态同步到托盘的勾选项：勾选表示自动备份正在运行。
 ///
 /// 无托盘的环境（无头入口）没有注册 `TrayMenuState`，此处静默跳过。
-pub(crate) fn refresh_tray_backup_menu(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn refresh_tray_backup_menu(app: &AppHandle) -> Result<(), AppError> {
     let Some(menu) = app.try_state::<TrayMenuState>() else {
         return Ok(());
     };
     let paused = app.state::<app::AppState>().automatic_backups_paused();
     menu.automatic_backups
         .set_checked(!paused)
-        .map_err(|error| format!("无法更新托盘备份菜单：{error}"))
+        .map_err(|error| {
+            AppError::internal(keys::errors::lib::REFRESH_TRAY_BACKUP_MENU)
+                .with_param("error", error)
+        })
 }
 
 /// 读取随包的 `icon.ico`：窗口图标用整份文件，托盘图标按当前显示缩放挑最接近目标
 /// 尺寸的正方形帧，不把挑选留给系统去拉伸邻近尺寸。
-fn load_runtime_icons(icon_path: &Path, tray_target_size: u32) -> Result<RuntimeIcons, String> {
-    let bytes = std::fs::read(icon_path).map_err(|error| format!("无法读取应用图标：{error}"))?;
-    let window = Image::from_bytes(&bytes).map_err(|error| format!("无法解码应用图标：{error}"))?;
-    let icon_dir = ico::IconDir::read(std::io::Cursor::new(&bytes))
-        .map_err(|error| format!("无法解析应用图标：{error}"))?;
+fn load_runtime_icons(icon_path: &Path, tray_target_size: u32) -> Result<RuntimeIcons, AppError> {
+    let bytes = std::fs::read(icon_path).map_err(|error| {
+        AppError::io(keys::errors::lib::LOAD_RUNTIME_ICONS).with_param("error", error)
+    })?;
+    let window = Image::from_bytes(&bytes).map_err(|error| {
+        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_2).with_param("error", error)
+    })?;
+    let icon_dir = ico::IconDir::read(std::io::Cursor::new(&bytes)).map_err(|error| {
+        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_3).with_param("error", error)
+    })?;
     let entry = icon_dir
         .entries()
         .iter()
@@ -86,13 +98,12 @@ fn load_runtime_icons(icon_path: &Path, tray_target_size: u32) -> Result<Runtime
                 std::cmp::Reverse(entry.width()),
             )
         })
-        .ok_or("应用图标中没有可用的正方形尺寸")?;
+        .ok_or_else(|| AppError::internal(keys::errors::lib::load_runtime_icons::MSG_4))?;
     let decoded = entry.decode().map_err(|error| {
-        format!(
-            "无法解码 {}x{} 图标帧：{error}",
-            entry.width(),
-            entry.height()
-        )
+        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_5)
+            .with_param("value", entry.width())
+            .with_param("value2", entry.height())
+            .with_param("error", error)
     })?;
     Ok(RuntimeIcons {
         window,
@@ -224,7 +235,7 @@ fn start_shutdown_wait_watchdog(backup: backup::BackupState) -> std::sync::mpsc:
 /// sequence the previous close paths ran inline: wait for the shared operation
 /// lock, stop the scheduler threads, then exit the process.
 #[tauri::command]
-async fn confirm_app_shutdown(app: tauri::AppHandle) -> Result<(), String> {
+async fn confirm_app_shutdown(app: tauri::AppHandle) -> Result<(), CommandError> {
     log::info!("confirm_app_shutdown invoked");
     let state = app.state::<app::AppState>();
     if !state.mark_shutdown_confirmed() {
@@ -395,15 +406,13 @@ pub fn run() {
                     .as_str()
                     .to_ascii_lowercase()
             );
-            let config_directory = application
-                .path()
-                .app_config_dir()
-                .map_err(|error| format!("无法定位应用设置目录：{error}"))?;
+            let config_directory = application.path().app_config_dir().map_err(|error| {
+                AppError::internal(keys::errors::lib::RUN).with_param("error", error)
+            })?;
             let settings_path: PathBuf = config_directory.join("settings.json");
-            let log_directory = application
-                .path()
-                .app_log_dir()
-                .map_err(|error| format!("无法定位应用日志目录：{error}"))?;
+            let log_directory = application.path().app_log_dir().map_err(|error| {
+                AppError::internal(keys::errors::lib::run::MSG_2).with_param("error", error)
+            })?;
             let (settings, warning) = app::load_settings(&settings_path);
             let app_state = app::AppState::new(settings, settings_path, log_directory, warning);
             application.manage(app_state.clone());
@@ -445,11 +454,12 @@ pub fn run() {
                 .unwrap_or_else(|| resource_dir.join("resources").join("models"));
             application.manage(authenticity::AuthenticityState::new(models_dir));
             app::restore_window_settings(application.handle())?;
-            let executable =
-                std::env::current_exe().map_err(|error| format!("无法获取程序路径：{error}"))?;
+            let executable = std::env::current_exe().map_err(|error| {
+                AppError::internal(keys::errors::lib::run::MSG_3).with_param("error", error)
+            })?;
             let icon_path = executable
                 .parent()
-                .ok_or("程序目录无效")?
+                .ok_or_else(|| AppError::invalid_input(keys::errors::lib::run::MSG_4))?
                 .join("resources")
                 .join("icon.ico");
             // 图标缺失或损坏不该拦住启动：退回二进制里编译期嵌入的默认图标，

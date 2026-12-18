@@ -23,6 +23,7 @@ use std::{
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::fingerprint::{DatabaseFingerprint, PayloadFingerprint};
@@ -156,36 +157,48 @@ pub(crate) fn staging_dir(root: &Path, batch_id: &str) -> PathBuf {
     upgrade_dir(root).join(batch_id)
 }
 
-pub(crate) fn create_staging(root: &Path, batch_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn create_staging(root: &Path, batch_id: &str) -> Result<PathBuf, AppError> {
     let directory = staging_dir(root, batch_id);
-    fs::create_dir_all(directory.join("artworks"))
-        .map_err(|error| format!("无法创建升级暂存目录：{error}"))?;
+    fs::create_dir_all(directory.join("artworks")).map_err(|error| {
+        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_3)
+            .with_param("error", error)
+    })?;
     Ok(directory)
 }
 
 /// 读取唯一的升级暂存目录。没有暂存返回 `None`；出现多个目录时拒绝猜测。
-pub(crate) fn find_staging(root: &Path) -> Result<Option<Staging>, String> {
+pub(crate) fn find_staging(root: &Path) -> Result<Option<Staging>, AppError> {
     let directories = staging_directories(root)?;
     match directories.as_slice() {
         [] => Ok(None),
         [directory] => load_staging(directory),
-        _ => Err("检测到多个升级暂存目录；请保留一个后重试".into()),
+        _ => Err(AppError::internal(
+            keys::errors::library::upgrade::state::FIND_STAGING,
+        )),
     }
 }
 
-pub(crate) fn staging_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn staging_directories(root: &Path) -> Result<Vec<PathBuf>, AppError> {
     let directory = upgrade_dir(root);
     if !directory.is_dir() {
         return Ok(Vec::new());
     }
     let mut paths = Vec::new();
-    let entries =
-        fs::read_dir(&directory).map_err(|error| format!("无法读取升级暂存目录：{error}"))?;
+    let entries = fs::read_dir(&directory).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::state::STAGING_DIRECTORIES)
+            .with_param("error", error)
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取升级暂存目录项：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::library::upgrade::state::staging_directories::MSG_2)
+                .with_param("error", error)
+        })?;
         if entry
             .file_type()
-            .map_err(|error| format!("无法读取升级暂存项类型：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::library::upgrade::state::staging_directories::MSG_3)
+                    .with_param("error", error)
+            })?
             .is_dir()
         {
             paths.push(entry.path());
@@ -195,7 +208,7 @@ pub(crate) fn staging_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-fn load_staging(directory: &Path) -> Result<Option<Staging>, String> {
+fn load_staging(directory: &Path) -> Result<Option<Staging>, AppError> {
     let batch_id = directory
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -213,62 +226,85 @@ fn load_staging(directory: &Path) -> Result<Option<Staging>, String> {
     }))
 }
 
-pub(crate) fn read_state(directory: &Path) -> Result<Option<UpgradeState>, String> {
+pub(crate) fn read_state(directory: &Path) -> Result<Option<UpgradeState>, AppError> {
     let path = directory.join(STATE_FILE_NAME);
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("无法读取升级状态文件 {}：{error}", path.display()))?;
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|error| format!("升级状态文件无法解析 {}：{error}", path.display()))
+    let text = fs::read_to_string(&path).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::state::READ_STATE)
+            .with_param("value", path.display())
+            .with_param("error", error)
+    })?;
+    serde_json::from_str(&text).map(Some).map_err(|error| {
+        AppError::internal(keys::errors::library::upgrade::state::read_state::MSG_2)
+            .with_param("value", path.display())
+            .with_param("error", error)
+    })
 }
 
-pub(crate) fn save_state(directory: &Path, state: &UpgradeState) -> Result<(), String> {
+pub(crate) fn save_state(directory: &Path, state: &UpgradeState) -> Result<(), AppError> {
     write_json_atomic(&directory.join(STATE_FILE_NAME), state)
 }
 
-pub(crate) fn read_done(directory: &Path) -> Result<Option<DoneMarker>, String> {
+pub(crate) fn read_done(directory: &Path) -> Result<Option<DoneMarker>, AppError> {
     let path = directory.join(DONE_FILE_NAME);
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("无法读取升级完成标记 {}：{error}", path.display()))?;
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|error| format!("升级完成标记无法解析 {}：{error}", path.display()))
+    let text = fs::read_to_string(&path).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::state::READ_DONE)
+            .with_param("value", path.display())
+            .with_param("error", error)
+    })?;
+    serde_json::from_str(&text).map(Some).map_err(|error| {
+        AppError::internal(keys::errors::library::upgrade::state::read_done::MSG_2)
+            .with_param("value", path.display())
+            .with_param("error", error)
+    })
 }
 
-pub(crate) fn save_done(directory: &Path, done: &DoneMarker) -> Result<(), String> {
+pub(crate) fn save_done(directory: &Path, done: &DoneMarker) -> Result<(), AppError> {
     write_json_atomic(&directory.join(DONE_FILE_NAME), done)
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let bytes =
-        serde_json::to_vec_pretty(value).map_err(|error| format!("无法序列化升级状态：{error}"))?;
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
+        AppError::internal(keys::errors::library::upgrade::state::WRITE_JSON_ATOMIC)
+            .with_param("error", error)
+    })?;
     let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, bytes)
-        .map_err(|error| format!("无法写入升级状态文件 {}：{error}", temporary.display()))?;
+    fs::write(&temporary, bytes).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::state::write_json_atomic::MSG_2)
+            .with_param("value", temporary.display())
+            .with_param("error", error)
+    })?;
     if let Err(error) = fs::remove_file(path) {
         if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("无法替换升级状态文件 {}：{error}", path.display()));
+            return Err(AppError::internal(
+                keys::errors::library::upgrade::state::write_json_atomic::MSG_3,
+            )
+            .with_param("value", path.display())
+            .with_param("error", error));
         }
     }
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("无法提交升级状态文件 {}：{error}", path.display()))
+    fs::rename(&temporary, path).map_err(|error| {
+        AppError::internal(keys::errors::library::upgrade::state::write_json_atomic::MSG_4)
+            .with_param("value", path.display())
+            .with_param("error", error)
+    })
 }
 
-pub(crate) fn remove_staging(directory: &Path) -> Result<(), String> {
+pub(crate) fn remove_staging(directory: &Path) -> Result<(), AppError> {
     match fs::remove_dir_all(directory) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(format!(
-                "无法删除升级暂存目录 {}：{error}",
-                directory.display()
-            ))
+            return Err(
+                AppError::internal(keys::errors::library::upgrade::state::REMOVE_STAGING)
+                    .with_param("value", directory.display())
+                    .with_param("error", error),
+            )
         }
     }
     // 删掉最后一个暂存后，空的 `.upgrade/` 也没有保留价值；只在这个固定父目录上
@@ -285,7 +321,7 @@ pub(crate) fn remove_staging(directory: &Path) -> Result<(), String> {
 ///
 /// 等待决策、等待提交与已提交的暂存必须保留：前者需要用户选择，后者是旧根库的
 /// 保留窗口。返回删除的目录数；失败只返回错误，由调用方记录日志。
-pub(crate) fn cleanup_stale_residue(root: &Path) -> Result<usize, String> {
+pub(crate) fn cleanup_stale_residue(root: &Path) -> Result<usize, AppError> {
     let mut removed = 0;
     for directory in staging_directories(root)? {
         let state = match read_state(&directory) {
@@ -313,7 +349,7 @@ pub(crate) fn cleanup_stale_residue(root: &Path) -> Result<usize, String> {
 
 /// 自检通过后删除已完成提交的暂存（旧根库 + 完成标记）。只删除 batch id 与根库
 /// `upgrade_batch_id` 一致的目录；其它暂存需要人工判断。
-pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, String> {
+pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, AppError> {
     if storage::repository_schema_version(root)? != storage::SPLIT_SCHEMA_VERSION {
         return Ok(0);
     }
@@ -342,7 +378,7 @@ pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, String> {
     Ok(removed)
 }
 
-pub(crate) fn read_root_batch_id(root: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_root_batch_id(root: &Path) -> Result<Option<String>, AppError> {
     let connection = storage::open_repository(root)?;
     connection
         .query_row(

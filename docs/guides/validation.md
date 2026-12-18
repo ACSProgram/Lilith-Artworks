@@ -16,6 +16,11 @@
   也不允许启动应用本身做自动化操作；界面与手感仍由用户手工验收。
 - 每次修改运行 `git diff --check`，检查补丁空白和冲突标记。
 - 前端纯逻辑、请求竞态或交互状态变更运行 `npm test`；素材板范围可用 `npm run test:pin-board`。Windows CI 固定运行完整前端测试集。
+- 改动涉及 `locales/` 文案表、生成的 `src-tauri/src/i18n/keys.rs` 或 Rust 错误通道时，运行
+  `node tools/ci/gen-i18n-keys.mjs --check`、`node tools/ci/check-i18n.mjs` 与
+  `node tools/ci/check-i18n.mjs --self-test`；搬移中文文案到文案表时另跑
+  `node tools/ci/check-i18n.mjs --migration-audit <base-ref>`，核对旧源码的中文静态片段逐字保留。
+  `--migration-audit` 需要 `npm ci` 安装过的 `typescript`；`--self-test` 会验证改一个字即失败。
 - **前端改动（含 `.test.ts(x)`）必须运行 `npx tsc --noEmit`**（全量约 15 秒）：vitest 用 esbuild
   转译、只剥离类型不做类型检查，测试文件里的类型错误运行时照常通过，只有 tsc 能发现；漏跑会让
   错误一直拖到 `npm run build`（tauri 的 `beforeBuildCommand`）才暴露，堵住发布流程。
@@ -119,7 +124,11 @@ DDS 损坏与损坏后内容变化再提交 R7）、`stress_format` ChunkFile �
 - **`stress_baseline` 已于 2026-10-21 退役删除**：它是 0.3 阶段 0 的一次性采集，不是长期门槛；
   历史数值归档在 `docs/planning/archive/records/2026-10-18-0.3-baseline.md`，长期回归对照用 `stress_bench`。
 - **日常开发只在改动范围内运行轻量检查**：`npm test`、`npx tsc --noEmit`（前端改动时）、
-  `cargo fmt --check`、`cargo check`、`cargo test --lib`、`git diff --check`。CI 已覆盖的九组
+  `cargo fmt --check`、`cargo check`、`cargo test --lib`、`git diff --check`，以及文案表/错误通道
+  改动时的 `node tools/ci/check-i18n.mjs` 与 `node tools/ci/gen-i18n-keys.mjs --check`；
+  改动触及 `headless` feature 门控文件（`headless.rs` 或 usecases 等）或共享错误契约时，
+  加跑 `cargo check --features headless`（提交前建议 `cargo build --features headless`，
+  与 CI 的 headless 构建一致）。CI 已覆盖的九组
   不必在本地反复跑；**其余分组不要顺手运行**——即使到了收尾、整理、提交前的阶段也一样。
 - **昂贵分组的耗时与磁盘是设计属性而不是卡住**：测试以真实落盘路径执行，覆盖「逻辑文件大小 ×
   单次改动量」的四象限；`stress_large` 的 `large` 及以上档位单次运行常以十分钟计，峰值磁盘占用
@@ -292,6 +301,8 @@ LILITH_STRESS_TIERS=extreme cargo test --features headless --test stress_authent
 
 - 两个 workflow 的审计 ignore 列表逐字一致，并作为本地 RustSec 审计的 ignore 列表；
 - 平台分支只出现在 `platform/` 内（与 `windows-ci.yml` 的 grep 同规则，Node 实现）；
+- i18n 生成 key 索引一致、文案表与 Rust 错误通道守门，以及守门自测（`gen-i18n-keys.mjs --check`、
+  `check-i18n.mjs`、`check-i18n.mjs --self-test`）；
 - `npm ci`、生产与完整两条 `npm audit`（官方 registry）、RustSec `cargo audit`
   （缺失时自动 `cargo install --locked cargo-audit`）；
 - Windows ONNX Runtime DLL 复制回退的目录前置条件，并运行默认配置的
@@ -337,8 +348,8 @@ LILITH_STRESS_TIERS=extreme cargo test --features headless --test stress_authent
 ## 持续集成
 
 - `windows-ci.yml`：`dependency-audit`（ubuntu，npm audit、`rustsec/audit-check`、SBOM）与
-  `validate`（windows，发布元数据、许可证一致性、前端构建与测试、`cargo fmt --check`、
-  `cargo test --lib`、`cargo test --test gate_guard`、以及**九组便宜的无头压力测试**——构建
+  `validate`（windows，发布元数据、许可证一致性、前端构建与测试、i18n 生成索引与守门/自测、
+  `cargo fmt --check`、`cargo test --lib`、`cargo test --test gate_guard`、以及**九组便宜的无头压力测试**——构建
   headless 二进制后依次运行 `stress_cancel` / `stress_crash` / `stress_cleanup` /
   `stress_damage` / `stress_format` / `stress_pin_board` / `stress_authenticity` /
   `stress_concurrency` / `stress_input`）。

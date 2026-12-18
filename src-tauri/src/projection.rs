@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
+use crate::error::{keys, AppError};
 use crate::{
     cancel::CancelToken,
     library::{known_artworks, prune_deleted},
@@ -97,7 +98,7 @@ pub(crate) fn artwork_not_trashed(alias: &str) -> String {
 const DIRTY_KEY: &str = "projection_dirty";
 
 /// 连接打开的根库是否是 v7 每作品一库。
-fn split_repository(connection: &Connection) -> Result<bool, String> {
+fn split_repository(connection: &Connection) -> Result<bool, AppError> {
     let version: i64 = connection
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
@@ -109,11 +110,11 @@ fn split_repository(connection: &Connection) -> Result<bool, String> {
 }
 
 /// 读取脏集合；`None` 表示根库没有这一行（旧仓库），调用方按全部作品处理。
-fn read_dirty_ids(connection: &Connection) -> Result<Option<Vec<String>>, String> {
+fn read_dirty_ids(connection: &Connection) -> Result<Option<Vec<String>>, AppError> {
     storage::read_repository_id_set(connection, DIRTY_KEY)
 }
 
-fn write_dirty_ids(connection: &Connection, ids: &[String]) -> Result<(), String> {
+fn write_dirty_ids(connection: &Connection, ids: &[String]) -> Result<(), AppError> {
     storage::write_repository_id_set(connection, DIRTY_KEY, ids)
 }
 
@@ -121,7 +122,7 @@ fn write_dirty_ids(connection: &Connection, ids: &[String]) -> Result<(), String
 ///
 /// 缺行（旧仓库或第一次写入之前）时按全部作品返回并置位，调用方负责把这份显式
 /// 集合写回；已有行时原样返回，由调用方决定是否改写。
-fn dirty_set(connection: &Connection) -> Result<(Vec<String>, bool), String> {
+fn dirty_set(connection: &Connection) -> Result<(Vec<String>, bool), AppError> {
     match read_dirty_ids(connection)? {
         Some(ids) => Ok((ids, false)),
         None => Ok((crate::library::artwork_ids_in(connection)?, true)),
@@ -137,7 +138,7 @@ fn dirty_set(connection: &Connection) -> Result<(Vec<String>, bool), String> {
 pub(crate) fn mark_dirty_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let (mut ids, materialized) = dirty_set(transaction)?;
     let inserted = !ids.iter().any(|id| id == artwork_id);
     if inserted {
@@ -158,7 +159,7 @@ pub(crate) fn mark_dirty_in_transaction(
 /// 入队作品清理队列（分支删除、精简、取消发布等）。应用成功后的 [`clear_dirty`]
 /// 会按队列实际状态复核这一行，所以没有产生清理条目的普通提交不会长期留在集合里。
 /// v6 单库没有 outbox，直接跳过。
-pub(crate) fn mark_dirty(handle: &storage::ArtworkHandle) -> Result<(), String> {
+pub(crate) fn mark_dirty(handle: &storage::ArtworkHandle) -> Result<(), AppError> {
     if !handle.is_split() {
         return Ok(());
     }
@@ -180,7 +181,7 @@ fn clear_dirty(
     artwork_id: &str,
     summary: Option<&crate::history::ArtworkScheduleSummary>,
     cleanup_pending: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage::database_error)?;
@@ -205,7 +206,7 @@ fn clear_dirty(
 pub(crate) fn reconcile_dirty_after_scan(
     root: &Path,
     scanned: &[(String, bool)],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let mut connection = storage::open_repository(root)?;
     if !split_repository(&connection)? {
         return Ok(());
@@ -238,7 +239,7 @@ pub(crate) fn reconcile_dirty_after_scan(
 /// 缺行或读失败按全部作品处理（只用于快速判定，命中后仍要开库确认）；集合里指向
 /// 已删除作品的 ID 在返回值里剔除但**不回写**——调用方可能在备份的只读阶段，不能
 /// 在这个时点改根库。
-pub(crate) fn pending_projection_artwork_ids(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn pending_projection_artwork_ids(root: &Path) -> Result<Vec<String>, AppError> {
     let connection = storage::open_repository(root)?;
     if !split_repository(&connection)? {
         return Ok(Vec::new());
@@ -267,7 +268,7 @@ struct PendingProjection {
 ///
 /// 非 v7 仓库没有 outbox，直接返回 0；作品库缺失或损坏时返回错误，由调用方决定
 /// 是否把它记为「该作品不可用」并继续其它作品。
-pub(crate) fn apply_artwork(root: &Path, artwork_id: &str) -> Result<usize, String> {
+pub(crate) fn apply_artwork(root: &Path, artwork_id: &str) -> Result<usize, AppError> {
     let mut root_connection = storage::open_repository(root)?;
     if !split_repository(&root_connection)? {
         return Ok(0);
@@ -285,7 +286,7 @@ fn apply_split_artwork(
     root: &Path,
     artwork_id: &str,
     refresh_summary: bool,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     #[cfg(test)]
     ARTWORK_OPEN_PROBE.with(|opens| opens.set(opens.get() + 1));
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
@@ -304,7 +305,9 @@ fn apply_split_artwork(
         if crate::headless::projection_checkpoint(&format!(
             "投影已应用，待处理行未删除 artwork={artwork_id}"
         )) {
-            return Err("投影重放已取消".into());
+            return Err(AppError::cancelled(
+                keys::errors::projection::APPLY_SPLIT_ARTWORK,
+            ));
         }
         delete_applied(&mut artwork_connection, &rows)?;
         applied += rows.len();
@@ -328,7 +331,9 @@ fn apply_split_artwork(
     if crate::headless::projection_checkpoint(&format!(
         "待处理行已删除，脏标记未清除 artwork={artwork_id}"
     )) {
-        return Err("投影重放已取消".into());
+        return Err(AppError::cancelled(
+            keys::errors::projection::APPLY_SPLIT_ARTWORK,
+        ));
     }
     clear_dirty(
         root_connection,
@@ -392,7 +397,7 @@ fn apply_after_write_impl(handle: &storage::ArtworkHandle, refresh_summary: bool
 /// 脏集合从根库读：有标记行就只处理集合里的作品；缺行（旧仓库）或读失败时按全部
 /// 作品处理，并把集合落回根库，成功应用的作品逐个移出。单个作品失败只记日志并
 /// 保留它的标记，下一次打开或启动继续收敛；根库本身不可读时才返回错误。
-pub(crate) fn replay_all(root: &Path) -> Result<(), String> {
+pub(crate) fn replay_all(root: &Path) -> Result<(), AppError> {
     let mut root_connection = storage::open_repository(root)?;
     if !split_repository(&root_connection)? {
         return Ok(());
@@ -439,9 +444,11 @@ pub(crate) fn rebuild_certification_index(
     root: &Path,
     cancel: &CancelToken,
     progress: impl Fn(&str, u64, u64),
-) -> Result<CertificationIndexRebuildReport, String> {
+) -> Result<CertificationIndexRebuildReport, AppError> {
     if !storage::is_split_repository(root)? {
-        return Err("只有 v7 每作品一库的仓库支持重建认证索引".into());
+        return Err(AppError::internal(
+            keys::errors::projection::REBUILD_CERTIFICATION_INDEX,
+        ));
     }
     let artwork_ids = crate::library::artwork_ids(root)?;
     let total = artwork_ids.len() as u64;
@@ -453,7 +460,9 @@ pub(crate) fn rebuild_certification_index(
     let mut skipped_artworks = Vec::new();
     for (position, artwork_id) in artwork_ids.iter().enumerate() {
         if cancel.is_cancelled() {
-            return Err("重建认证索引已取消".into());
+            return Err(AppError::cancelled(
+                keys::errors::projection::rebuild_certification_index::MSG_2,
+            ));
         }
         progress(
             &format!("正在重建作品 {artwork_id} 的认证索引"),
@@ -480,7 +489,7 @@ fn rebuild_artwork_index(
     root_connection: &mut Connection,
     root: &Path,
     artwork_id: &str,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
     let artwork_connection = handle.open()?;
     let mut statement = artwork_connection
@@ -558,7 +567,7 @@ fn rebuild_artwork_index(
     Ok(rows.len())
 }
 
-fn load_batch(connection: &Connection) -> Result<Vec<PendingProjection>, String> {
+fn load_batch(connection: &Connection) -> Result<Vec<PendingProjection>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT seq, change_kind, change_key, payload
@@ -587,13 +596,16 @@ fn apply_batch(
     root: &mut Connection,
     artwork_connection: &Connection,
     rows: &[PendingProjection],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let transaction = root.transaction().map_err(storage::database_error)?;
     for row in rows {
         match row.change_kind.as_str() {
             "branch" => apply_branch(&transaction, artwork_connection, row)?,
             "certification" => apply_certification(&transaction, artwork_connection, row)?,
-            other => return Err(format!("未知的待投影变更类型：{other}")),
+            other => {
+                return Err(AppError::internal(keys::errors::projection::APPLY_BATCH)
+                    .with_param("other", other))
+            }
         }
     }
     transaction.commit().map_err(storage::database_error)
@@ -603,7 +615,7 @@ fn apply_branch(
     root: &rusqlite::Transaction<'_>,
     artwork: &Connection,
     row: &PendingProjection,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if row.payload == "delete" {
         root.execute(
             "DELETE FROM branch_index WHERE branch_id = ?1",
@@ -642,7 +654,7 @@ fn apply_branch(
 fn upsert_branch_index(
     root: &rusqlite::Transaction<'_>,
     branch: &BranchProjection,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     root.execute(
         &format!(
             "INSERT INTO branch_index ({BRANCH_COLUMNS})
@@ -700,7 +712,7 @@ fn upsert_branch_index(
 /// 认领一个已有作品库时使用：作品库可能来自另一个仓库，`pending_projection` 里
 /// 没有本仓库能消费的历史，投影只能从分支权威数据整份重建。整份删除与逐条 upsert
 /// 在同一个根库事务里完成。
-pub(crate) fn rebuild_branch_index(root: &Path, artwork_id: &str) -> Result<usize, String> {
+pub(crate) fn rebuild_branch_index(root: &Path, artwork_id: &str) -> Result<usize, AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(0);
     }
@@ -723,7 +735,7 @@ pub(crate) fn write_branch_index(
     root_transaction: &rusqlite::Transaction<'_>,
     artwork_connection: &Connection,
     artwork_id: &str,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let branch_ids = {
         let mut statement = artwork_connection
             .prepare("SELECT id FROM branches WHERE artwork_id = ?1 ORDER BY created_ms, id")
@@ -758,7 +770,7 @@ pub(crate) fn write_certification_index(
     root_transaction: &rusqlite::Transaction<'_>,
     artwork_connection: &Connection,
     artwork_id: &str,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let record_ids = {
         let mut statement = artwork_connection
             .prepare(
@@ -794,7 +806,7 @@ fn apply_certification(
     root: &rusqlite::Transaction<'_>,
     artwork: &Connection,
     row: &PendingProjection,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if row.payload == "delete" {
         root.execute(
             "DELETE FROM certification_index WHERE record_id = ?1",
@@ -821,7 +833,7 @@ fn apply_certification(
 fn upsert_certification_index(
     root: &rusqlite::Transaction<'_>,
     record: &CertificationProjection,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     root.execute(
         &format!(
             "INSERT INTO certification_index ({CERTIFICATION_COLUMNS})
@@ -851,7 +863,7 @@ fn upsert_certification_index(
     .map_err(storage::database_error)
 }
 
-fn delete_applied(connection: &mut Connection, rows: &[PendingProjection]) -> Result<(), String> {
+fn delete_applied(connection: &mut Connection, rows: &[PendingProjection]) -> Result<(), AppError> {
     let transaction = connection.transaction().map_err(storage::database_error)?;
     for row in rows {
         transaction
@@ -887,7 +899,7 @@ struct BranchProjection {
 fn load_branch(
     connection: &Connection,
     branch_id: &str,
-) -> Result<Option<BranchProjection>, String> {
+) -> Result<Option<BranchProjection>, AppError> {
     connection
         .query_row(
             "SELECT id, artwork_id, title, source_path, source_path_key, created_ms,
@@ -944,7 +956,7 @@ struct CertificationProjection {
 fn load_certification(
     connection: &Connection,
     record_id: &str,
-) -> Result<Option<CertificationProjection>, String> {
+) -> Result<Option<CertificationProjection>, AppError> {
     connection
         .query_row(
             "SELECT record.id, branch.artwork_id, record.branch_id, record.watermark_id,

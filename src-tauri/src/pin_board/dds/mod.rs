@@ -7,6 +7,7 @@
 //! 按变化原因拆成子模块：`cache` 管进程内纹理结果缓存与预算，`file` 管临时文件
 //! 与失败回滚；编解码与校验留在本模块。
 
+use crate::error::{keys, AppError};
 use std::{fs, io::Cursor, path::Path};
 
 mod cache;
@@ -29,51 +30,73 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 pub(crate) const MAX_RGBA_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const RGBA_BYTES_PER_PIXEL: u64 = 4;
 
-pub(crate) fn read_limited(path: &Path, limit: u64, kind: &str) -> Result<Vec<u8>, String> {
-    let metadata = fs::metadata(path).map_err(|error| format!("无法读取{kind}信息：{error}"))?;
+pub(crate) fn read_limited(path: &Path, limit: u64, kind: &str) -> Result<Vec<u8>, AppError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::READ_LIMITED)
+            .with_param("kind", kind)
+            .with_param("error", error)
+    })?;
     if !metadata.is_file() {
-        return Err(format!("{kind}不是文件"));
+        return Err(
+            AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_2)
+                .with_param("kind", kind),
+        );
     }
     if metadata.len() > limit {
-        return Err(format!("{kind}超过大小限制"));
+        return Err(
+            AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_3)
+                .with_param("kind", kind),
+        );
     }
-    fs::read(path).map_err(|error| format!("无法读取{kind}：{error}"))
+    fs::read(path).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::read_limited::MSG_4)
+            .with_param("kind", kind)
+            .with_param("error", error)
+    })
 }
 
-pub(crate) fn checked_pixel_count(width: u32, height: u32) -> Result<u64, String> {
+pub(crate) fn checked_pixel_count(width: u32, height: u32) -> Result<u64, AppError> {
     (width as u64)
         .checked_mul(height as u64)
-        .ok_or_else(|| "图片像素数超出读取范围".to_owned())
+        .ok_or_else(|| AppError::invalid_input(keys::errors::pin_board::dds::CHECKED_PIXEL_COUNT))
 }
 
-pub(crate) fn validate_source_dimensions(width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn validate_source_dimensions(width: u32, height: u32) -> Result<(), AppError> {
     if width == 0 || height == 0 {
-        return Err("图片尺寸无效".into());
-    }
-    if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
-        return Err(format!(
-            "图片长边超过 {} 像素的读取限制",
-            MAX_SOURCE_DIMENSION
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::dds::VALIDATE_SOURCE_DIMENSIONS,
         ));
     }
+    if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::validate_source_dimensions::MSG_2,
+        )
+        .with_param("value", MAX_SOURCE_DIMENSION));
+    }
     if checked_pixel_count(width, height)? > MAX_SOURCE_PIXELS {
-        return Err("图片像素数超过读取限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::validate_source_dimensions::MSG_3,
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn validate_dds_dimensions(width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn validate_dds_dimensions(width: u32, height: u32) -> Result<(), AppError> {
     if width == 0 || height == 0 {
-        return Err("DDS 图片尺寸无效".into());
-    }
-    if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
-        return Err(format!(
-            "DDS 图片长边超过 {} 像素的读取限制",
-            MAX_SOURCE_DIMENSION
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::dds::VALIDATE_DDS_DIMENSIONS,
         ));
     }
+    if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::validate_dds_dimensions::MSG_2,
+        )
+        .with_param("value", MAX_SOURCE_DIMENSION));
+    }
     if checked_pixel_count(width, height)? > MAX_DDS_SOURCE_PIXELS {
-        return Err("DDS 图片像素数超过读取限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::validate_dds_dimensions::MSG_3,
+        ));
     }
     Ok(())
 }
@@ -112,7 +135,7 @@ pub(crate) fn bounded_dimensions(
     (target_width, target_height)
 }
 
-pub(crate) fn import_dimensions(width: u32, height: u32) -> Result<(u32, u32), String> {
+pub(crate) fn import_dimensions(width: u32, height: u32) -> Result<(u32, u32), AppError> {
     validate_source_dimensions(width, height)?;
     Ok(bounded_dimensions(
         width,
@@ -124,7 +147,7 @@ pub(crate) fn import_dimensions(width: u32, height: u32) -> Result<(u32, u32), S
 
 pub(crate) fn normalise_rgba_image(
     image: image::RgbaImage,
-) -> Result<(image::RgbaImage, u32, u32), String> {
+) -> Result<(image::RgbaImage, u32, u32), AppError> {
     let (width, height) = image.dimensions();
     let (target_width, target_height) = import_dimensions(width, height)?;
     if (target_width, target_height) == (width, height) {
@@ -142,101 +165,140 @@ fn raster_decode_limits() -> image::Limits {
     limits
 }
 
-pub(crate) fn rgba_payload_image(payload: &[u8]) -> Result<image::RgbaImage, String> {
+pub(crate) fn rgba_payload_image(payload: &[u8]) -> Result<image::RgbaImage, AppError> {
     if payload.len() < 12 || &payload[0..4] != b"RGBA" {
-        return Err("RGBA 预览负载头部无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::dds::RGBA_PAYLOAD_IMAGE,
+        ));
     }
-    let width = u32::from_le_bytes(payload[4..8].try_into().map_err(|_| "RGBA 预览宽度无效")?);
-    let height = u32::from_le_bytes(payload[8..12].try_into().map_err(|_| "RGBA 预览高度无效")?);
+    let width = u32::from_le_bytes(payload[4..8].try_into().map_err(|_| {
+        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_2)
+    })?);
+    let height = u32::from_le_bytes(payload[8..12].try_into().map_err(|_| {
+        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_3)
+    })?);
     let bytes = checked_pixel_count(width, height)?
         .checked_mul(RGBA_BYTES_PER_PIXEL)
-        .ok_or("RGBA 预览尺寸过大")?;
+        .ok_or_else(|| {
+            AppError::internal(keys::errors::pin_board::dds::rgba_payload_image::MSG_4)
+        })?;
     if bytes > MAX_RGBA_PREVIEW_BYTES {
-        return Err("RGBA 预览超过内存上限".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::rgba_payload_image::MSG_5,
+        ));
     }
     let data = payload
         .get(12..)
         .filter(|data| data.len() as u64 == bytes)
-        .ok_or("RGBA 预览数据不完整")?;
-    image::RgbaImage::from_raw(width, height, data.to_vec())
-        .ok_or_else(|| "RGBA 预览尺寸无效".to_owned())
+        .ok_or_else(|| {
+            AppError::internal(keys::errors::pin_board::dds::rgba_payload_image::MSG_6)
+        })?;
+    image::RgbaImage::from_raw(width, height, data.to_vec()).ok_or_else(|| {
+        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_7)
+    })
 }
 
-pub(crate) fn decode_raster_path(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
-    let mut reader =
-        image::ImageReader::open(path).map_err(|error| format!("无法读取导入图片：{error}"))?;
+pub(crate) fn decode_raster_path(path: &Path) -> Result<(Vec<u8>, u32, u32), AppError> {
+    let mut reader = image::ImageReader::open(path).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::DECODE_RASTER_PATH).with_param("error", error)
+    })?;
     reader.limits(raster_decode_limits());
-    let reader = reader
-        .with_guessed_format()
-        .map_err(|error| format!("无法识别导入图片：{error}"))?;
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|error| format!("无法读取导入图片尺寸：{error}"))?;
+    let reader = reader.with_guessed_format().map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_2)
+            .with_param("error", error)
+    })?;
+    let (width, height) = reader.into_dimensions().map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::decode_raster_path::MSG_3)
+            .with_param("error", error)
+    })?;
     validate_source_dimensions(width, height)?;
-    let mut reader =
-        image::ImageReader::open(path).map_err(|error| format!("无法读取导入图片：{error}"))?;
+    let mut reader = image::ImageReader::open(path).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::DECODE_RASTER_PATH).with_param("error", error)
+    })?;
     reader.limits(raster_decode_limits());
     let decoded = reader
         .with_guessed_format()
-        .map_err(|error| format!("无法识别导入图片：{error}"))?
+        .map_err(|error| {
+            AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_2)
+                .with_param("error", error)
+        })?
         .decode()
-        .map_err(|error| format!("无法解码导入图片：{error}"))?
+        .map_err(|error| {
+            AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_4)
+                .with_param("error", error)
+        })?
         .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
     Ok((encode_bc7_dds(&image)?, width, height))
 }
 
-pub(crate) fn decode_raster_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+pub(crate) fn decode_raster_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes));
     reader.limits(raster_decode_limits());
-    let reader = reader
-        .with_guessed_format()
-        .map_err(|error| format!("无法识别剪贴板图片：{error}"))?;
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|error| format!("无法读取剪贴板图片尺寸：{error}"))?;
+    let reader = reader.with_guessed_format().map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::DECODE_RASTER_BYTES)
+            .with_param("error", error)
+    })?;
+    let (width, height) = reader.into_dimensions().map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::decode_raster_bytes::MSG_2)
+            .with_param("error", error)
+    })?;
     validate_source_dimensions(width, height)?;
     let mut reader = image::ImageReader::new(Cursor::new(bytes));
     reader.limits(raster_decode_limits());
     let decoded = reader
         .with_guessed_format()
-        .map_err(|error| format!("无法识别剪贴板图片：{error}"))?
+        .map_err(|error| {
+            AppError::internal(keys::errors::pin_board::dds::DECODE_RASTER_BYTES)
+                .with_param("error", error)
+        })?
         .decode()
-        .map_err(|error| format!("无法解码剪贴板图片：{error}"))?
+        .map_err(|error| {
+            AppError::internal(keys::errors::pin_board::dds::decode_raster_bytes::MSG_3)
+                .with_param("error", error)
+        })?
         .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
     Ok((encode_bc7_dds(&image)?, width, height))
 }
 
-pub(crate) fn encode_bc7_dds(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_bc7_dds(image: &image::RgbaImage) -> Result<Vec<u8>, AppError> {
     let dds = image_dds::dds_from_image(
         image,
         image_dds::ImageFormat::BC7RgbaUnorm,
         image_dds::Quality::Fast,
         image_dds::Mipmaps::Disabled,
     )
-    .map_err(|error| format!("无法压缩导入图片：{error}"))?;
+    .map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::ENCODE_BC7_DDS).with_param("error", error)
+    })?;
     let mut output = Cursor::new(Vec::new());
-    dds.write(&mut output)
-        .map_err(|error| format!("无法生成导入 DDS 图片：{error}"))?;
+    dds.write(&mut output).map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::encode_bc7_dds::MSG_2)
+            .with_param("error", error)
+    })?;
     Ok(output.into_inner())
 }
 
-pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
+pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, AppError> {
     let raw: [u8; 4] = bytes
         .get(offset..offset + 4)
-        .ok_or("DDS 头部不完整")?
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::U32_AT))?
         .try_into()
-        .map_err(|_| "DDS 头部不完整")?;
+        .map_err(|_| AppError::internal(keys::errors::pin_board::dds::U32_AT))?;
     Ok(u32::from_le_bytes(raw))
 }
 
-pub(crate) fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+pub(crate) fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), AppError> {
     if bytes.len() < 148 || bytes.get(0..4) != Some(b"DDS ") {
-        return Err("图片不是有效的 DDS 文件".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::DDS_DIMENSIONS,
+        ));
     }
     if bytes.get(84..88) != Some(b"DX10") || u32_at(bytes, 128)? != DXGI_FORMAT_BC7_UNORM {
-        return Err("素材板只支持 DX10 BC7_UNORM DDS".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::dds_dimensions::MSG_2,
+        ));
     }
     let width = u32_at(bytes, 16)?;
     let height = u32_at(bytes, 12)?;
@@ -268,27 +330,29 @@ pub(crate) fn downscale_bc7(
     width: u32,
     height: u32,
     max_dimension: u32,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AppError> {
     validate_dds_dimensions(width, height)?;
     let blocks_per_row = width.div_ceil(4) as usize;
     let block_rows = height.div_ceil(4) as usize;
     let expected_data_bytes = blocks_per_row
         .checked_mul(block_rows)
         .and_then(|blocks| blocks.checked_mul(16))
-        .ok_or("DDS 图片尺寸过大")?;
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::DOWNSCALE_BC7))?;
     let data_end = DDS_DX10_HEADER_BYTES
         .checked_add(expected_data_bytes)
-        .ok_or("DDS 图片尺寸过大")?;
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::DOWNSCALE_BC7))?;
     let data = bytes
         .get(DDS_DX10_HEADER_BYTES..data_end)
-        .ok_or("DDS BC7 数据不完整")?;
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_2))?;
     let (target_width, target_height) = preview_dimensions(width, height, max_dimension);
     let output_bytes = (target_width as usize)
         .checked_mul(target_height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or("DDS 预览尺寸过大")?;
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_3))?;
     let mut pixels = vec![0u8; output_bytes];
-    let decoded_row_bytes = (width as usize).checked_mul(16).ok_or("DDS 图片尺寸过大")?;
+    let decoded_row_bytes = (width as usize)
+        .checked_mul(16)
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::DOWNSCALE_BC7))?;
     let mut decoded_rows = vec![0u8; decoded_row_bytes];
     let mut sums = vec![[0u32; 4]; target_width as usize];
     let mut counts = vec![0u32; target_width as usize];
@@ -351,20 +415,22 @@ pub(crate) fn downscale_bc7(
     Ok(payload)
 }
 
-pub(crate) fn dds_payload_end(width: u32, height: u32) -> Result<usize, String> {
+pub(crate) fn dds_payload_end(width: u32, height: u32) -> Result<usize, AppError> {
     let blocks_per_row = width.div_ceil(4) as usize;
     let block_rows = height.div_ceil(4) as usize;
     blocks_per_row
         .checked_mul(block_rows)
         .and_then(|blocks| blocks.checked_mul(16))
         .and_then(|bytes| DDS_DX10_HEADER_BYTES.checked_add(bytes))
-        .ok_or_else(|| "DDS 图片尺寸过大".to_owned())
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::DOWNSCALE_BC7))
 }
 
-pub(crate) fn validate_dds_payload(bytes: &[u8], width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn validate_dds_payload(bytes: &[u8], width: u32, height: u32) -> Result<(), AppError> {
     let end = dds_payload_end(width, height)?;
     if bytes.len() < end {
-        return Err("DDS BC7 数据不完整".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::downscale_bc7::MSG_2,
+        ));
     }
     Ok(())
 }
@@ -375,11 +441,15 @@ pub(crate) fn validate_dds_payload(bytes: &[u8], width: u32, height: u32) -> Res
 /// 实际作用是遍历全部块、走一遍完整解码路径（守住边界、避免恐慌），而无法判定
 /// 像素内容是否“正确”——在没有原始素材的前提下内容语义不可判定。长度不足由
 /// `validate_dds_payload` 拦截，本函数只消费声明长度内的块。
-pub(crate) fn validate_bc7_decodable(bytes: &[u8], width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn validate_bc7_decodable(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), AppError> {
     let end = dds_payload_end(width, height)?;
     let data = bytes
         .get(DDS_DX10_HEADER_BYTES..end)
-        .ok_or("DDS BC7 数据不完整")?;
+        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_2))?;
     let blocks_per_row = width.div_ceil(4) as usize;
     let block_rows = height.div_ceil(4) as usize;
     let mut decoded = [0_u8; 64];
@@ -392,7 +462,7 @@ pub(crate) fn validate_bc7_decodable(bytes: &[u8], width: u32, height: u32) -> R
     Ok(())
 }
 
-pub(crate) fn prepare_dds_import(mut bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
+pub(crate) fn prepare_dds_import(mut bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), AppError> {
     let (width, height) = dds_dimensions(&bytes)?;
     validate_dds_payload(&bytes, width, height)?;
     let (target_width, target_height) =

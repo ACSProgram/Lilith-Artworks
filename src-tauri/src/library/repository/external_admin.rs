@@ -17,6 +17,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
+use crate::error::{keys, AppError, ErrorCode};
 use crate::{
     cleanup,
     platform::{
@@ -124,7 +125,7 @@ pub(crate) struct ExternalMoveReport {
 }
 
 /// 生成管理页列表。逐个作品真开：身份、版本与损坏原因只有打开才知道。
-pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkDetail>, String> {
+pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkDetail>, AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
@@ -174,6 +175,7 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
                 detail.schema_version = Some(version);
             }
             Err(error) => {
+                let error = error.to_string();
                 detail.state = classify_open_error(&error);
                 detail.detail = Some(error);
             }
@@ -184,7 +186,7 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
 }
 
 /// 打开作品库读取身份与版本；调用方负责把失败映射成状态。
-fn read_artwork_identity(root: &Path, artwork_id: &str) -> Result<i64, String> {
+fn read_artwork_identity(root: &Path, artwork_id: &str) -> Result<i64, AppError> {
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
     let connection = handle.open()?;
     let version: i64 = connection
@@ -221,7 +223,7 @@ pub(crate) fn relocate_external_artwork(
     root: &Path,
     artwork_id: &str,
     directory: &Path,
-) -> Result<RelocatedArtwork, String> {
+) -> Result<RelocatedArtwork, AppError> {
     let (title, old_root) = load_external_artwork(root, artwork_id)?;
     apply_relocation(root, artwork_id, &title, &old_root, directory)
 }
@@ -233,7 +235,7 @@ pub(crate) fn relocate_external_artwork(
 pub(crate) fn relocate_external_artworks_by_directory(
     root: &Path,
     directory: &Path,
-) -> Result<ExternalRelocationReport, String> {
+) -> Result<ExternalRelocationReport, AppError> {
     // 先规范、后校验：junction 或符号链接把目录指到仓库内部时，词法校验会放行，
     // 写进记录的却是仓库内的规范路径，下次开库被 validate_storage_roots 拒绝。
     let directory = canonical_candidate_directory(directory)?;
@@ -322,7 +324,7 @@ pub(crate) fn relocate_external_artworks_by_directory(
             Err(error) => failed.push(RelocationFailure {
                 artwork_id,
                 title,
-                reason: error,
+                reason: error.to_string(),
             }),
         }
     }
@@ -343,16 +345,16 @@ pub(crate) fn move_external_artwork_to_internal(
     root: &Path,
     artwork_id: &str,
     cancelled: impl Fn() -> bool,
-) -> Result<ExternalMoveReport, storage::ClassifiedError> {
+) -> Result<ExternalMoveReport, AppError> {
     let (title, old_root) = load_external_artwork(root, artwork_id)?;
     let old_path = PathBuf::from(&old_root);
     if !storage::artwork_root_has_database(&old_path) {
         return Err(if old_path.is_dir() {
-            "作品文件夹里没有作品库（artwork.sqlite3），无法按这个位置转到库内；\
-             请重新定位到正确的文件夹后再试"
-                .into()
+            AppError::invalid_input(
+                keys::errors::library::repository::external_admin::FOLDER_MISSING_DATABASE,
+            )
         } else {
-            "作品文件夹当前不可达（盘可能未连接）；请连接或重新定位后再试".into()
+            AppError::busy(keys::errors::repository_lock::ARTWORK_OFFLINE)
         });
     }
     let _lock = repository_lock::ArtworkLock::acquire(
@@ -361,7 +363,7 @@ pub(crate) fn move_external_artwork_to_internal(
         "external-admin",
         "move-to-internal",
     )
-    .map_err(|error| error.user_message())?;
+    .map_err(|error| error.into_app_error())?;
     // 动源文件之前先按作品库里的身份确认这个文件夹仍是这个作品：盘插错或文件夹被
     // 换掉时，同一个路径下可能是另一个作品的数据，先按待清理条目删源文件、清空
     // 队列就是替它执行删除，而源侧删除不可逆。校验在锁内做，与后续 checkpoint、
@@ -372,13 +374,12 @@ pub(crate) fn move_external_artwork_to_internal(
         handle.open().map_err(|error| {
             // 保留打开失败的分类：作品库被短暂占用仍是可重试的 `repository_busy`，
             // 版本/身份不符属于仓库失效；不能因为这句话里有「必须」被当成输入错误。
-            storage::ClassifiedError::new(
-                error.class(),
-                format!(
-                    "转到库内前必须能按这个作品打开作品库：{}（未做任何改动）",
-                    error.message()
-                ),
-            )
+            let detail = error.to_string();
+            error
+                .with_key(
+                    keys::errors::library::repository::external_admin::MOVE_TO_LIBRARY_OPEN_FAILED,
+                )
+                .with_param("detail", detail)
         })?;
     }
 
@@ -387,14 +388,14 @@ pub(crate) fn move_external_artwork_to_internal(
     let target = root.join("artworks").join(artwork_id);
     if target.exists() {
         if !target.is_dir() {
-            return Err("库内作品位置已被一个文件占用，无法转到库内".into());
+            return Err(AppError::internal(keys::errors::library::repository::external_admin::MOVE_EXTERNAL_ARTWORK_TO_INTERNAL));
         }
         if fs::read_dir(&target)
-            .map_err(|error| format!("无法读取库内作品位置：{error}"))?
+            .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_2).with_param("error", error))?
             .next()
             .is_some()
         {
-            return Err("库内作品位置已有内容，无法覆盖；请先处理该目录".into());
+            return Err(AppError::internal(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_3));
         }
     }
 
@@ -404,10 +405,11 @@ pub(crate) fn move_external_artwork_to_internal(
     let available = available_bytes(root);
     if let Some(available) = available {
         if available < estimated_bytes {
-            return Err(format!(
-                "作品仓库所在磁盘空间不足：需要 {estimated_bytes} 字节，可用 {available} 字节"
-            )
-            .into());
+            return Err(
+                AppError::internal(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_4)
+                    .with_param("estimatedBytes", estimated_bytes)
+                    .with_param("available", available),
+            );
         }
     }
 
@@ -424,36 +426,37 @@ pub(crate) fn move_external_artwork_to_internal(
     let (files, bytes) = managed_payload_files_and_bytes(&old_path)?;
     if let Some(available) = available_bytes(root) {
         if available < bytes {
-            return Err(format!(
-                "作品仓库所在磁盘空间不足：需要 {bytes} 字节，可用 {available} 字节；\
-                 {UNCHANGED_RECORD_NOTE}。"
-            )
-            .into());
+            return Err(
+                AppError::internal(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_11)
+                    .with_param("bytes", bytes)
+                    .with_param("available", available)
+                    .with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE),
+            );
         }
     }
 
     if !target.exists() {
-        fs::create_dir(&target).map_err(|error| format!("无法创建库内作品目录：{error}"))?;
+        fs::create_dir(&target).map_err(|error| AppError::io(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_6).with_param("error", error))?;
     }
 
-    let result: Result<String, String> = (|| {
+    let result: Result<String, AppError> = (|| {
         // 3) 复制并逐文件校验。
         for source in &files {
             if cancelled() {
-                return Err("转到库内已取消".to_owned());
+                return Err(AppError::cancelled(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_7));
             }
             let relative = source
                 .strip_prefix(&old_path)
-                .map_err(|_| "无法计算作品文件的相对路径".to_owned())?;
+                .map_err(|_| AppError::internal(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_8))?;
             let destination = target.join(relative);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)
-                    .map_err(|error| format!("无法创建作品子目录：{error}"))?;
+                    .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_9).with_param("error", error))?;
             }
             copy_and_verify_file(source, &destination, &cancelled)?;
         }
         if cancelled() {
-            return Err("转到库内已取消".to_owned());
+            return Err(AppError::cancelled(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_7));
         }
         verify_artwork_copy(root, &target, artwork_id)?;
 
@@ -468,7 +471,7 @@ pub(crate) fn move_external_artwork_to_internal(
             )
             .map_err(storage::database_error)?;
         if updated != 1 {
-            return Err(format!("作品记录已不存在；{UNCHANGED_RECORD_NOTE}。"));
+            return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE));
         }
         let cleanup_id = cleanup::enqueue_external_directory(
             &transaction,
@@ -487,11 +490,13 @@ pub(crate) fn move_external_artwork_to_internal(
             // 目标目录在复制前已确认为空（或由本次创建），失败时整体移除，
             // 不把半份作品留在库内。移除失败必须如实报出残留：下一次重试会被
             // 非空检查挡住，这时再说「已移除」就是把用户引向一个不存在的结论。
-            return Err(format!(
-                "{error}；{}，{UNCHANGED_RECORD_NOTE}。",
-                remove_internal_target(&target)
+            let cleanup = remove_internal_target(&target);
+            return Err(AppError::internal(
+                keys::errors::library::repository::external_admin::MOVE_TO_LIBRARY_ROLLBACK,
             )
-            .into());
+            .with_param("error", error)
+            .with_param("cleanup", cleanup)
+            .with_param("note", UNCHANGED_RECORD_NOTE));
         }
     };
 
@@ -509,14 +514,19 @@ pub(crate) fn move_external_artwork_to_internal(
             .failures
             .iter()
             .find(|failure| failure.id == cleanup_id)
-            .map(|failure| failure.error.clone()),
-        Err(error) => Some(error),
+            .map(|failure| failure.error.to_string()),
+        Err(error) => Some(error.to_string()),
     };
     let cleanup_pending = cleanup_entry_pending(root, &cleanup_id);
     if cleanup_pending && cleanup_error.is_none() {
         // 条目还在队列却没有失败原因：本轮没真正执行到它（例如另一处并发改动了
         // 队列）。照样如实回报“仍在队列”，不结算、不假装成功。
-        cleanup_error = Some("源文件夹的受管数据仍在清理队列，可稍后重试清理".to_owned());
+        cleanup_error = Some(
+            crate::i18n::UiText::keyed(
+                keys::errors::library::repository::external_admin::CLEANUP_PENDING,
+            )
+            .to_string(),
+        );
     }
     Ok(ExternalMoveReport {
         artwork_id: artwork_id.to_owned(),
@@ -576,7 +586,7 @@ fn cleanup_entry_pending(root: &Path, cleanup_id: &str) -> bool {
         .is_some_and(|count| count > 0)
 }
 
-fn load_external_artwork(root: &Path, artwork_id: &str) -> Result<(String, String), String> {
+fn load_external_artwork(root: &Path, artwork_id: &str) -> Result<(String, String), AppError> {
     let connection = storage::open_repository(root)?;
     let row: Option<(String, Option<String>, Option<String>)> = connection
         .query_row(
@@ -589,11 +599,21 @@ fn load_external_artwork(root: &Path, artwork_id: &str) -> Result<(String, Strin
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (title, storage_root, failure) = row.ok_or("找不到这个作品；请刷新后重试")?;
+    let (title, storage_root, failure) = row.ok_or_else(|| {
+        AppError::not_found(
+            keys::errors::library::repository::external_admin::LOAD_EXTERNAL_ARTWORK,
+        )
+    })?;
     if failure.is_some() {
-        return Err("该作品尚未完成拆库迁移，不能重新定位".into());
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::load_external_artwork::MSG_2,
+        ));
     }
-    let storage_root = storage_root.ok_or("这个作品在库内，不需要重新定位")?;
+    let storage_root = storage_root.ok_or_else(|| {
+        AppError::internal(
+            keys::errors::library::repository::external_admin::load_external_artwork::MSG_3,
+        )
+    })?;
     Ok((title, storage_root))
 }
 
@@ -603,7 +623,7 @@ fn apply_relocation(
     title: &str,
     old_root: &str,
     directory: &Path,
-) -> Result<RelocatedArtwork, String> {
+) -> Result<RelocatedArtwork, AppError> {
     // 先规范、后校验：与导入侧同序。junction 或符号链接把文件夹指到仓库内部时，
     // 校验看到的是仓库外路径，写进记录的却是仓库内路径，下次开库会拒绝。
     let candidate = canonical_candidate_directory(directory)?;
@@ -612,21 +632,25 @@ fn apply_relocation(
     // 没有作品库（或作品库不是普通文件）的文件夹按“离线”处理：不取锁（取了会在用户
     // 选错的文件夹里留下锁库），先给出这一步的具体原因。判据与离线口径同一处。
     if storage::probe_artwork_root(candidate_path).is_err() {
-        return Err("所选文件夹里没有作品库（artwork.sqlite3）".into());
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::APPLY_RELOCATION,
+        ));
     }
     // 先取作品锁，再打开候选作品库：打开会切 WAL，等于一次写操作，另一个
     // 仓库正持有这个作品时不能碰。
     let _lock =
         repository_lock::ArtworkLock::acquire(candidate_path, root, "external-admin", "relocate")
-            .map_err(|error| error.user_message())?;
+            .map_err(|error| error.into_app_error())?;
     let expected_version = storage::repository_schema_version(root)?;
     let database = candidate_path.join(storage::ARTWORK_DATABASE_NAME);
     let connection = storage::open_database(&database)?;
     let candidate_artwork_id = read_candidate_artwork_id(&connection)?;
     if candidate_artwork_id != artwork_id {
-        return Err(format!(
-            "所选文件夹的作品 ID（{candidate_artwork_id}）与作品「{title}」不一致"
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::apply_relocation::MSG_2,
+        )
+        .with_param("candidateArtworkId", candidate_artwork_id)
+        .with_param("title", title));
     }
     storage::verify_artwork_database(&connection, artwork_id, Some(expected_version))?;
     drop(connection);
@@ -666,7 +690,7 @@ fn apply_relocation(
         .map_err(storage::database_error)?;
     if updated != 1 {
         // 重放删除发生在这之前，不能说“什么都没动”。
-        return Err(format!("作品记录已不存在；{UNCHANGED_RECORD_NOTE}。"));
+        return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE));
     }
     transaction.commit().map_err(storage::database_error)?;
     storage::invalidate_artwork_roots(root);
@@ -682,7 +706,7 @@ fn ensure_not_used_by_other_work(
     root: &Path,
     artwork_id: &str,
     candidate: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
@@ -711,7 +735,7 @@ struct CandidateArtwork {
 }
 
 /// 读取作品库里的 `artwork_meta.artwork_id`，用于配对；不校验期望值。
-fn read_candidate_artwork_id(connection: &Connection) -> Result<String, String> {
+fn read_candidate_artwork_id(connection: &Connection) -> Result<String, AppError> {
     let identity: Option<String> = connection
         .query_row(
             "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",
@@ -720,7 +744,11 @@ fn read_candidate_artwork_id(connection: &Connection) -> Result<String, String> 
         )
         .optional()
         .map_err(storage::database_error)?;
-    identity.ok_or_else(|| "作品库缺少 artwork_meta 身份记录".to_owned())
+    identity.ok_or_else(|| {
+        AppError::internal(
+            keys::errors::library::repository::external_admin::READ_CANDIDATE_ARTWORK_ID,
+        )
+    })
 }
 
 /// 读不到版本时返回 `None`：扫描阶段只用于跳过明显不匹配的候选，真正的版本校验
@@ -737,17 +765,17 @@ fn read_candidate_schema_version(connection: &Connection) -> Option<i64> {
 
 fn scan_candidate_directories(
     directory: &Path,
-) -> Result<(Vec<CandidateArtwork>, Vec<UnreadableCandidate>), String> {
+) -> Result<(Vec<CandidateArtwork>, Vec<UnreadableCandidate>), AppError> {
     let mut candidates = Vec::new();
     let mut unreadable = Vec::new();
     let entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取所选文件夹：{error}"))?
+        .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::SCAN_CANDIDATE_DIRECTORIES).with_param("error", error))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("无法读取所选文件夹项：{error}"))?;
+        .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::scan_candidate_directories::MSG_2).with_param("error", error))?;
     for entry in entries {
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("无法读取文件夹项属性：{error}"))?;
+            .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::scan_candidate_directories::MSG_3).with_param("error", error))?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             continue;
         }
@@ -796,26 +824,33 @@ fn scan_candidate_directories(
 
 /// 统计候选目录与显示路径时保持与导入侧同一套校验：绝对、非设备、非盘根、
 /// 不在仓库目录内。调用方先把目录规范化，避免 junction 让校验与写入看到不同路径。
-fn validate_candidate_directory_root(root: &Path, directory: &str) -> Result<(), String> {
+fn validate_candidate_directory_root(root: &Path, directory: &str) -> Result<(), AppError> {
     storage::validate_storage_root_candidate(root, directory, "重新定位")?;
     if !Path::new(directory).is_dir() {
-        return Err("所选作品文件夹不存在或不是文件夹".into());
+        return Err(AppError::not_found(
+            keys::errors::library::repository::external_admin::VALIDATE_CANDIDATE_DIRECTORY_ROOT,
+        ));
     }
     Ok(())
 }
 
 /// 把用户选择的目录解析成规范路径；不存在时给出与界面一致的原因。
-fn canonical_candidate_directory(directory: &Path) -> Result<String, String> {
+fn canonical_candidate_directory(directory: &Path) -> Result<String, AppError> {
     if !directory.is_dir() {
-        return Err("所选作品文件夹不存在或不是文件夹".into());
+        return Err(AppError::not_found(
+            keys::errors::library::repository::external_admin::VALIDATE_CANDIDATE_DIRECTORY_ROOT,
+        ));
     }
-    let canonical = directory
-        .canonicalize()
-        .map_err(|error| format!("无法解析作品文件夹路径：{error}"))?;
+    let canonical = directory.canonicalize().map_err(|error| {
+        AppError::internal(
+            keys::errors::library::repository::external_admin::CANONICAL_CANDIDATE_DIRECTORY,
+        )
+        .with_param("error", error)
+    })?;
     Ok(display_path(&canonical))
 }
 
-fn checkpoint_artwork_database(artwork_root: &Path, artwork_id: &str) -> Result<(), String> {
+fn checkpoint_artwork_database(artwork_root: &Path, artwork_id: &str) -> Result<(), AppError> {
     let connection = storage::open_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME))?;
     let (busy, _log, _checkpointed): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -823,7 +858,10 @@ fn checkpoint_artwork_database(artwork_root: &Path, artwork_id: &str) -> Result<
         })
         .map_err(storage::database_error)?;
     if busy != 0 {
-        return Err(format!("作品 {artwork_id} 的作品库仍有活动连接，无法复制"));
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::CHECKPOINT_ARTWORK_DATABASE,
+        )
+        .with_param("artworkId", artwork_id));
     }
     Ok(())
 }
@@ -832,54 +870,73 @@ fn copy_and_verify_file(
     source: &Path,
     destination: &Path,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(), String> {
-    let mut input = fs::File::open(source).map_err(|error| format!("无法读取作品文件：{error}"))?;
+) -> Result<(), AppError> {
+    let mut input = fs::File::open(source).map_err(|error| {
+        AppError::io(keys::errors::library::repository::external_admin::COPY_AND_VERIFY_FILE)
+            .with_param("error", error)
+    })?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)
-        .map_err(|error| format!("无法创建目标文件：{error}"))?;
+        .map_err(|error| {
+            AppError::io(
+                keys::errors::library::repository::external_admin::copy_and_verify_file::MSG_2,
+            )
+            .with_param("error", error)
+        })?;
     let mut buffer = vec![0_u8; 256 * 1024];
     loop {
         if cancelled() {
-            return Err("转到库内已取消".to_owned());
+            return Err(AppError::cancelled(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_7));
         }
-        let read = input
-            .read(&mut buffer)
-            .map_err(|error| format!("无法读取作品文件：{error}"))?;
+        let read = input.read(&mut buffer).map_err(|error| {
+            AppError::io(keys::errors::library::repository::external_admin::COPY_AND_VERIFY_FILE)
+                .with_param("error", error)
+        })?;
         if read == 0 {
             break;
         }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|error| format!("复制作品文件失败：{error}"))?;
+        output.write_all(&buffer[..read]).map_err(|error| {
+            AppError::internal(
+                keys::errors::library::repository::external_admin::copy_and_verify_file::MSG_3,
+            )
+            .with_param("error", error)
+        })?;
     }
-    output
-        .sync_all()
-        .map_err(|error| format!("无法同步目标文件：{error}"))?;
+    output.sync_all().map_err(|error| {
+        AppError::internal(
+            keys::errors::library::repository::external_admin::copy_and_verify_file::MSG_4,
+        )
+        .with_param("error", error)
+    })?;
     drop(output);
     let source_digest = digest_file(source, cancelled)?;
     let target_digest = digest_file(destination, cancelled)?;
     if source_digest != target_digest {
-        return Err(format!(
-            "复制后的文件校验失败：{}",
-            display_path(destination)
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::copy_and_verify_file::MSG_5,
+        )
+        .with_param("value", display_path(destination)));
     }
     Ok(())
 }
 
-fn digest_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|error| format!("无法读取文件：{error}"))?;
+fn digest_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, AppError> {
+    let mut file = fs::File::open(path).map_err(|error| {
+        AppError::io(keys::errors::library::repository::external_admin::DIGEST_FILE)
+            .with_param("error", error)
+    })?;
     let mut buffer = vec![0_u8; 256 * 1024];
     let mut digest = crate::digest::SamplingDigest::new();
     loop {
         if cancelled() {
-            return Err("转到库内已取消".to_owned());
+            return Err(AppError::cancelled(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_7));
         }
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("无法读取文件：{error}"))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            AppError::io(keys::errors::library::repository::external_admin::DIGEST_FILE)
+                .with_param("error", error)
+        })?;
         if read == 0 {
             break;
         }
@@ -887,7 +944,10 @@ fn digest_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, Stri
     }
     let size = file
         .metadata()
-        .map_err(|error| format!("无法读取文件属性：{error}"))?
+        .map_err(|error| {
+            AppError::io(keys::errors::library::repository::external_admin::digest_file::MSG_2)
+                .with_param("error", error)
+        })?
         .len();
     let (sha256, _sample) = digest.finish(size);
     Ok(sha256)
@@ -895,29 +955,39 @@ fn digest_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, Stri
 
 /// 受管载荷清单与总字节数。转到库内要用同一份清单做空间复核与复制，避免两次
 /// 枚举之间出现差异时复制到清单外的东西。
-fn managed_payload_files_and_bytes(artwork_root: &Path) -> Result<(Vec<PathBuf>, u64), String> {
+fn managed_payload_files_and_bytes(artwork_root: &Path) -> Result<(Vec<PathBuf>, u64), AppError> {
     let files = storage::managed_payload_files(artwork_root)?;
     let bytes = files.iter().try_fold(0_u64, |total, path| {
         let size = path
             .metadata()
-            .map_err(|error| format!("无法读取作品文件大小：{error}"))?
+            .map_err(|error| AppError::io(keys::errors::library::repository::external_admin::MANAGED_PAYLOAD_FILES_AND_BYTES).with_param("error", error))?
             .len();
         total
             .checked_add(size)
-            .ok_or_else(|| "作品总大小超出支持范围".to_owned())
+            .ok_or_else(|| AppError::invalid_input(keys::errors::library::repository::external_admin::managed_payload_files_and_bytes::MSG_2))
     })?;
     Ok((files, bytes))
 }
 
-fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Result<(), String> {
+fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Result<(), AppError> {
     let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
-    let connection = storage::open_database(&database)
-        .map_err(|error| format!("复制后的作品库无法打开：{error}"))?;
+    let connection = storage::open_database(&database).map_err(|error| {
+        AppError::io(keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY)
+            .with_param("error", error)
+    })?;
     let check: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .map_err(|error| format!("复制后的作品库校验失败：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(
+                keys::errors::library::repository::external_admin::verify_artwork_copy::MSG_2,
+            )
+            .with_param("error", error)
+        })?;
     if check != "ok" {
-        return Err(format!("复制后的作品库校验失败：{check}"));
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::verify_artwork_copy::MSG_3,
+        )
+        .with_param("check", check));
     }
     storage::verify_artwork_database(
         &connection,
@@ -925,10 +995,16 @@ fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Re
         // 版本以根库为准，不硬编码 v7：换版本时这里不该先一步拒绝。
         Some(storage::repository_schema_version(root)?),
     )
-    .map_err(|error| match error.class() {
-        storage::ErrorClass::Conflict => format!("复制后的作品库身份不符：{error}"),
-        storage::ErrorClass::RepositoryInvalid => format!("复制后的作品库版本不符：{error}"),
-        _ => format!("复制后的作品库无法核对：{error}"),
+    .map_err(|error| {
+        let key = if error.code() == ErrorCode::Conflict {
+            keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY_IDENTITY
+        } else if error.code() == ErrorCode::RepositoryInvalid {
+            keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY_VERSION
+        } else {
+            keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY_UNVERIFIABLE
+        };
+        let detail = error.to_string();
+        error.with_key(key).with_param("error", detail)
     })
 }
 
@@ -963,7 +1039,7 @@ fn replay_and_discard_pending(
     root: &Path,
     artwork_root: &Path,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let ids = pending_cleanup_ids(artwork_root)?;
     if ids.is_empty() {
         return Ok(());
@@ -971,22 +1047,29 @@ fn replay_and_discard_pending(
     // 调用方已从作品库读到队列条目；先补上根库标记，避免定向重放因为漏标跳过
     // 这个作品、把「删不掉」误判成处理完成后再丢弃队列。
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
-    cleanup::mark_cleanup_dirty(&handle)
-        .map_err(|error| format!("无法在改位置前登记作品的清理标记（未做任何改动）：{error}"))?;
+    cleanup::mark_cleanup_dirty(&handle).map_err(|error| {
+        AppError::internal(
+            keys::errors::library::repository::external_admin::REPLAY_AND_DISCARD_PENDING,
+        )
+        .with_param("error", error)
+    })?;
     let report = cleanup::run(root, &ids).map_err(|error| {
-        format!("无法在改位置前处理作品的待清理条目（条目仍在队列，可重试）：{error}")
+        AppError::internal(
+            keys::errors::library::repository::external_admin::replay_and_discard_pending::MSG_2,
+        )
+        .with_param("error", error)
     })?;
     if let Some(failure) = report.failures.first() {
         // 删不掉的条目还留在作品库队列里。此时丢弃会连删除意图一起丢掉，
         // 留下再也重试不了的孤儿文件，所以直接中止，让用户先处理占用。
-        return Err(format!(
-            "作品「{artwork_id}」有 {} 条待清理条目删不掉（{}：{}）；\
-             已先删除 {} 条，其余仍在队列里，请关闭占用该文件夹的程序后重试",
-            report.failures.len(),
-            failure.path,
-            failure.error,
-            report.cleaned_count
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::repository::external_admin::replay_and_discard_pending::MSG_4,
+        )
+        .with_param("artworkId", artwork_id)
+        .with_param("value", report.failures.len())
+        .with_param("value2", &failure.path)
+        .with_param("value3", &failure.error)
+        .with_param("value4", report.cleaned_count));
     }
     discard_artwork_cleanup_queue(root, artwork_root, artwork_id)
 }
@@ -997,7 +1080,7 @@ fn discard_artwork_cleanup_queue(
     root: &Path,
     artwork_root: &Path,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
     // 版本以根库为准，不硬编码 v7。
     let connection = storage::open_artwork_database(
@@ -1014,7 +1097,7 @@ fn discard_artwork_cleanup_queue(
     Ok(())
 }
 
-fn pending_cleanup_ids(artwork_root: &Path) -> Result<Vec<String>, String> {
+fn pending_cleanup_ids(artwork_root: &Path) -> Result<Vec<String>, AppError> {
     let connection = storage::open_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME))?;
     let mut statement = connection
         .prepare("SELECT id FROM pending_file_cleanup ORDER BY created_ms, id")
@@ -1037,12 +1120,8 @@ mod tests {
 
     /// 打开作品库失败时保留原始分类：临时占用可重试，版本不符是仓库失效；
     /// 不能被「转到库内前必须……」里的「必须」判成输入错误。
-    fn assert_move_error_class(
-        error: storage::ClassifiedError,
-        kind: CommandErrorKind,
-        code: &str,
-    ) {
-        let message = error.message().to_owned();
+    fn assert_move_error_class(error: AppError, kind: CommandErrorKind, code: &str) {
+        let message = error.to_string();
         let error = CommandError::from(error);
         assert_eq!(error.kind, kind, "{message}");
         assert_eq!(error.code, code, "{message}");
@@ -1160,7 +1239,10 @@ mod tests {
         import_external(&fixture.root, &second);
 
         let error = relocate_external_artwork(&fixture.root, &first_id, &second).unwrap_err();
-        assert!(error.contains("不一致"), "必须按作品库身份配对：{error}");
+        assert!(
+            error.to_string().contains("不一致"),
+            "必须按作品库身份配对：{error}"
+        );
     }
 
     #[test]
@@ -1220,10 +1302,10 @@ mod tests {
 
         let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || true)
             .expect_err("取消后不应继续改记录");
-        assert!(error.contains("已取消"));
+        assert!(error.to_string().contains("已取消"));
         // 重放删除发生在复制之前：取消时不能再说“未做任何改动”。
-        assert!(!error.contains("未做任何改动"), "{error}");
-        assert!(error.contains("作品记录未改动"), "{error}");
+        assert!(!error.to_string().contains("未做任何改动"), "{error}");
+        assert!(error.to_string().contains("作品记录未改动"), "{error}");
         assert_eq!(stored_root(&fixture.root, &artwork_id), before);
         assert!(external.join(storage::ARTWORK_DATABASE_NAME).is_file());
         assert!(!fixture.root.join("artworks").join(&artwork_id).exists());
@@ -1253,7 +1335,7 @@ mod tests {
 
         let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
             .expect_err("删不掉的条目应中止操作");
-        assert!(error.contains("删不掉"), "{error}");
+        assert!(error.to_string().contains("删不掉"), "{error}");
         assert_eq!(stored_root(&fixture.root, &artwork_id), before);
         assert!(
             !fixture.root.join("artworks").join(&artwork_id).exists(),
@@ -1308,8 +1390,8 @@ mod tests {
 
         let error = move_external_artwork_to_internal(&fixture.root, &first_id, || false)
             .expect_err("文件夹里是另一个作品的数据时不允许动源文件");
-        assert!(error.contains("身份不匹配"), "{error}");
-        assert!(error.contains("未做任何改动"), "{error}");
+        assert!(error.to_string().contains("身份不匹配"), "{error}");
+        assert!(error.to_string().contains("未做任何改动"), "{error}");
         assert_eq!(stored_root(&fixture.root, &first_id), before);
         assert!(!fixture.root.join("artworks").join(&first_id).exists());
         assert!(
@@ -1355,14 +1437,17 @@ mod tests {
         })
         .expect_err("取消后不应继续改记录");
 
-        assert!(error.contains("已取消"), "{error}");
-        assert!(error.contains("库内目标目录未能移除"), "{error}");
-        assert!(error.contains("残留"), "{error}");
+        assert!(error.to_string().contains("已取消"), "{error}");
         assert!(
-            !error.contains("库内目标目录已移除"),
+            error.to_string().contains("库内目标目录未能移除"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("残留"), "{error}");
+        assert!(
+            !error.to_string().contains("库内目标目录已移除"),
             "删不掉时不能再说已移除：{error}"
         );
-        assert!(error.contains("作品记录未改动"), "{error}");
+        assert!(error.to_string().contains("作品记录未改动"), "{error}");
         assert!(target.is_dir(), "删不掉的目录必须如实留在库内");
         drop(blocker);
     }
@@ -1654,8 +1739,11 @@ mod tests {
 
         let error = move_external_artwork_to_internal(&fixture.root, &artwork_id, || false)
             .expect_err("版本不符必须中止在动源文件之前");
-        assert!(error.contains("必须能按这个作品打开作品库"), "{error}");
-        assert!(error.contains("尚未升级"), "{error}");
+        assert!(
+            error.to_string().contains("必须能按这个作品打开作品库"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("尚未升级"), "{error}");
         assert_move_error_class(error, CommandErrorKind::Repository, "repository_invalid");
         assert!(external.join(storage::ARTWORK_DATABASE_NAME).is_file());
     }
@@ -1681,7 +1769,7 @@ mod tests {
             .expect_err("作品库被独占时必须中止");
         holder.execute_batch("ROLLBACK;").unwrap();
         assert!(
-            error.contains("database is locked"),
+            error.to_string().contains("database is locked"),
             "必须是数据库占用造成的失败：{error}"
         );
         assert_move_error_class(error, CommandErrorKind::Busy, "repository_busy");

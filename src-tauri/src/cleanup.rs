@@ -7,6 +7,7 @@ use std::{
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::Serialize;
 
+use crate::error::{keys, AppError};
 use crate::{
     cancel::CancelToken,
     contracts::{reference_inventories, ScanCandidateFile},
@@ -138,7 +139,7 @@ pub(crate) fn enqueue_repository_file(
     transaction: &Transaction<'_>,
     path: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     enqueue(transaction, REPOSITORY_FILE, path, None, reason)
 }
 
@@ -147,7 +148,7 @@ pub(crate) fn enqueue_repository_file_with_hash(
     path: &str,
     expected_sha256: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     storage::validate_sha256(expected_sha256)?;
     enqueue(
         transaction,
@@ -162,7 +163,7 @@ pub(crate) fn enqueue_repository_directory(
     transaction: &Transaction<'_>,
     path: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     enqueue(transaction, REPOSITORY_DIRECTORY, path, None, reason)
 }
 
@@ -179,15 +180,17 @@ pub(crate) fn enqueue_artwork_directory(
     artwork_id: &str,
     path: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let prefix = format!("artworks/{artwork_id}/");
     let logical = path.trim();
     let rest = logical
         .strip_prefix(&prefix)
-        .ok_or_else(|| "作品清理目录必须位于该作品根内".to_owned())?;
+        .ok_or_else(|| AppError::invalid_input(keys::errors::cleanup::ENQUEUE_ARTWORK_DIRECTORY))?;
     let first = rest.split('/').next().unwrap_or_default();
     if !storage::is_managed_artwork_directory(first) {
-        return Err("作品清理目录超出受管条目范围".into());
+        return Err(AppError::invalid_input(
+            keys::errors::cleanup::enqueue_artwork_directory::MSG_2,
+        ));
     }
     enqueue(transaction, REPOSITORY_DIRECTORY, logical, None, reason)
 }
@@ -197,7 +200,7 @@ pub(crate) fn enqueue_external_file(
     path: &str,
     expected_sha256: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     storage::validate_sha256(expected_sha256)?;
     enqueue(
         transaction,
@@ -222,10 +225,12 @@ pub(crate) fn enqueue_external_directory(
     path: &str,
     artwork_id: &str,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let trimmed = path.trim();
     if !Path::new(trimmed).is_absolute() {
-        return Err("库外作品目录必须是绝对路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::cleanup::ENQUEUE_EXTERNAL_DIRECTORY,
+        ));
     }
     let identity = external_directory_identity(artwork_id);
     enqueue(
@@ -254,11 +259,14 @@ pub(crate) fn enqueue_released_repository_files(
     transaction: &Transaction<'_>,
     paths: &[String],
     reason: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     // 一次收集全部引用，再逐个路径判定：避免「每释放一个文件查五张表」。
     let referenced = reference_inventories()
         .collect_paths(transaction)
-        .map_err(|error| format!("无法读取仓库引用清单：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
+                .with_param("error", error)
+        })?;
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for path in paths {
@@ -284,9 +292,9 @@ fn enqueue(
     path: &str,
     expected_sha256: Option<&str>,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     if path.trim().is_empty() {
-        return Err("待清理路径不能为空".into());
+        return Err(AppError::invalid_input(keys::errors::cleanup::ENQUEUE));
     }
     let id = storage::new_id();
     transaction
@@ -319,13 +327,13 @@ fn enqueue(
 pub(crate) fn complete(
     transaction: &Transaction<'_>,
     cleanup_ids: &[String],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     for id in cleanup_ids {
         let deleted = transaction
             .execute("DELETE FROM pending_file_cleanup WHERE id = ?1", [id])
             .map_err(storage::database_error)?;
         if deleted != 1 {
-            return Err(format!("待清理文件登记已丢失：{id}"));
+            return Err(AppError::internal(keys::errors::cleanup::COMPLETE).with_param("id", id));
         }
     }
     Ok(())
@@ -333,14 +341,14 @@ pub(crate) fn complete(
 
 /// 在根库完成一条清理登记（v7 的库外输出登记只在根队列）。用于跨库发布成功
 /// 后移除库外清理意图：此时文件已是用户成品，不能再被队列删除。
-pub(crate) fn complete_external(root: &Path, cleanup_id: &str) -> Result<(), String> {
+pub(crate) fn complete_external(root: &Path, cleanup_id: &str) -> Result<(), AppError> {
     let mut connection = storage::open_repository(root)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     complete(&transaction, &[cleanup_id.to_owned()])?;
     transaction.commit().map_err(storage::database_error)
 }
 
-pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String> {
+pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), AppError> {
     if storage::is_split_repository(root)? {
         let requested = cleanup_ids.iter().cloned().collect::<HashSet<_>>();
         let mut removed = HashSet::new();
@@ -403,11 +411,11 @@ pub(crate) fn discard(root: &Path, cleanup_ids: &[String]) -> Result<(), String>
 const CLEANUP_DIRTY_KEY: &str = "cleanup_dirty";
 
 /// 读取标记；`None` 表示根库没有这一行（旧仓库），调用方按全部作品处理。
-fn read_cleanup_dirty(connection: &Connection) -> Result<Option<Vec<String>>, String> {
+fn read_cleanup_dirty(connection: &Connection) -> Result<Option<Vec<String>>, AppError> {
     storage::read_repository_id_set(connection, CLEANUP_DIRTY_KEY)
 }
 
-fn write_cleanup_dirty(connection: &Connection, ids: &[String]) -> Result<(), String> {
+fn write_cleanup_dirty(connection: &Connection, ids: &[String]) -> Result<(), AppError> {
     storage::write_repository_id_set(connection, CLEANUP_DIRTY_KEY, ids)
 }
 
@@ -416,7 +424,7 @@ fn write_cleanup_dirty(connection: &Connection, ids: &[String]) -> Result<(), St
 /// 缺行（旧仓库）按全部作品返回并置位 `changed`；已有行时修剪已删除作品。调用方
 /// 决定是否写回——读命令（列表）与写路径都按「写回失败只记日志」处理，标记的
 /// 退化路径就是「全部作品」。
-fn cleanup_visit_ids(connection: &Connection) -> Result<(Vec<String>, bool), String> {
+fn cleanup_visit_ids(connection: &Connection) -> Result<(Vec<String>, bool), AppError> {
     let all = crate::library::artwork_ids_in(connection)?;
     let known = crate::library::known_artworks(&all);
     match read_cleanup_dirty(connection)? {
@@ -435,7 +443,7 @@ fn cleanup_visit_ids(connection: &Connection) -> Result<(Vec<String>, bool), Str
 pub(crate) fn mark_cleanup_dirty_in_transaction(
     transaction: &Transaction<'_>,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     set_cleanup_dirty_in_transaction(transaction, artwork_id, true)
 }
 
@@ -448,7 +456,7 @@ pub(crate) fn set_cleanup_dirty_in_transaction(
     transaction: &Transaction<'_>,
     artwork_id: &str,
     dirty: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let (mut ids, materialized) = cleanup_visit_ids(transaction)?;
     let was_listed = ids.iter().any(|id| id == artwork_id);
     if dirty && !was_listed {
@@ -469,7 +477,7 @@ pub(crate) fn set_cleanup_dirty_in_transaction(
 ///
 /// 用于不走投影的写入路径（画板结算与删除、垃圾扫描确认）；v6 单库没有作品队列，
 /// 直接跳过。
-pub(crate) fn mark_cleanup_dirty(handle: &storage::ArtworkHandle) -> Result<(), String> {
+pub(crate) fn mark_cleanup_dirty(handle: &storage::ArtworkHandle) -> Result<(), AppError> {
     if !handle.is_split() {
         return Ok(());
     }
@@ -482,7 +490,7 @@ pub(crate) fn mark_cleanup_dirty(handle: &storage::ArtworkHandle) -> Result<(), 
 }
 
 /// 一个作品的队列排空后把它移出标记；调用方已在处理该作品。
-fn clear_cleanup_dirty(connection: &mut Connection, artwork_id: &str) -> Result<(), String> {
+fn clear_cleanup_dirty(connection: &mut Connection, artwork_id: &str) -> Result<(), AppError> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage::database_error)?;
@@ -498,7 +506,7 @@ fn clear_cleanup_dirty(connection: &mut Connection, artwork_id: &str) -> Result<
 pub(crate) fn reconcile_cleanup_dirty_after_scan(
     root: &Path,
     scanned: &[(String, bool)],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(());
     }
@@ -528,7 +536,7 @@ pub(crate) fn reconcile_cleanup_dirty_after_scan(
 
 /// 列出待清理队列（按入队顺序）。只读，不执行任何删除，也不写 `last_attempt_ms`
 /// 或 `last_error`；设置页据此展示路径、原因与上次失败信息，再决定是否重试。
-pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
+pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, AppError> {
     if storage::is_split_repository(root)? {
         return list_pending_split(root);
     }
@@ -567,7 +575,7 @@ pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, Stri
 }
 
 /// v7 待清理队列：根队列与各作品库队列聚合，作品内条目按作品标题标注。
-fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
+fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, AppError> {
     let connection = storage::open_repository(root)?;
     let mut entries = load_pending_scope(&connection)?;
     let titles = load_artwork_titles(&connection)?;
@@ -633,7 +641,7 @@ fn list_pending_split(root: &Path) -> Result<Vec<PendingCleanupEntry>, String> {
     Ok(entries)
 }
 
-fn load_pending_scope(connection: &Connection) -> Result<Vec<PendingCleanupEntry>, String> {
+fn load_pending_scope(connection: &Connection) -> Result<Vec<PendingCleanupEntry>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT id, path, path_kind, reason, created_ms, last_attempt_ms,
@@ -663,7 +671,7 @@ fn load_pending_scope(connection: &Connection) -> Result<Vec<PendingCleanupEntry
     Ok(entries)
 }
 
-fn load_artwork_titles(connection: &Connection) -> Result<HashMap<String, String>, String> {
+fn load_artwork_titles(connection: &Connection) -> Result<HashMap<String, String>, AppError> {
     let mut statement = connection
         .prepare("SELECT id, title FROM library_nodes WHERE kind = 'artwork'")
         .map_err(storage::database_error)?;
@@ -686,7 +694,7 @@ fn load_artwork_titles(connection: &Connection) -> Result<HashMap<String, String
 /// 引用复查使用连接内 `TEMP` 引用表与 anti-join：引用清单由领域 provider 提供，
 /// 本模块不再认识画板路径布局；结果按 [`CLEANUP_BATCH_SIZE`] 分批提交，每批可取消
 /// 且幂等。
-pub(crate) fn run(root: &Path, requested_ids: &[String]) -> Result<CleanupReport, String> {
+pub(crate) fn run(root: &Path, requested_ids: &[String]) -> Result<CleanupReport, AppError> {
     run_internal(root, requested_ids, &CancelToken::standalone())
 }
 
@@ -696,7 +704,7 @@ pub(crate) fn run_cancellable(
     root: &Path,
     requested_ids: &[String],
     cancel: &CancelToken,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, AppError> {
     run_internal(root, requested_ids, cancel)
 }
 
@@ -704,7 +712,7 @@ fn run_internal(
     root: &Path,
     requested_ids: &[String],
     cancel: &CancelToken,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, AppError> {
     if storage::is_split_repository(root)? {
         return run_split(root, requested_ids, cancel);
     }
@@ -741,9 +749,9 @@ fn run_internal(
     );
     if cancelled {
         // 已提交的批次不回滚：报告本次实际清理数量，剩余条目留给下一次重放。
-        return Err(format!(
-            "清理已取消（本次已清理 {cleaned_count} 条，队列剩余 {pending_count} 条）"
-        ));
+        return Err(AppError::cancelled(keys::errors::cleanup::RUN_INTERNAL)
+            .with_param("cleanedCount", cleaned_count)
+            .with_param("pendingCount", pending_count));
     }
     Ok(CleanupReport {
         cleaned_count,
@@ -762,7 +770,7 @@ fn run_split(
     root: &Path,
     requested_ids: &[String],
     cancel: &CancelToken,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, AppError> {
     let requested = requested_ids.iter().cloned().collect::<HashSet<_>>();
     let explicit = !requested.is_empty();
     let mut cleaned_count = 0;
@@ -822,7 +830,7 @@ fn run_split(
                     Err(error) => {
                         log::warn!(
                             "作品 {artwork_id} 的作品文件夹锁不可用，跳过其清理队列：{}",
-                            error.user_message()
+                            error.into_app_error().to_string()
                         );
                         skipped_artworks += 1;
                         continue;
@@ -882,9 +890,9 @@ fn run_split(
         failures.len(),
     );
     if cancelled {
-        return Err(format!(
-            "清理已取消（本次已清理 {cleaned_count} 条，队列剩余 {pending_count} 条）"
-        ));
+        return Err(AppError::cancelled(keys::errors::cleanup::RUN_INTERNAL)
+            .with_param("cleanedCount", cleaned_count)
+            .with_param("pendingCount", pending_count));
     }
     Ok(CleanupReport {
         cleaned_count,
@@ -904,7 +912,7 @@ fn run_scope(
     skip_references: bool,
     cleaned_count: &mut usize,
     failures: &mut Vec<CleanupFailure>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     if !skip_references {
         populate_reference_table(connection)?;
     }
@@ -933,10 +941,12 @@ fn run_scope(
             } else {
                 referenced.get(entry.path.trim()).cloned()
             };
-            let result = match reference {
-                Some(owner) => Err(format!("文件仍被 {owner} 引用，已保留")),
-                None => remove_entry(root, artwork_scope, entry),
-            };
+            let result =
+                match reference {
+                    Some(owner) => Err(AppError::internal(keys::errors::cleanup::RUN_SCOPE)
+                        .with_param("owner", owner)),
+                    None => remove_entry(root, artwork_scope, entry),
+                };
             outcomes.push((entry.id.clone(), entry.path.clone(), result));
         }
         commit_batch(connection, &outcomes, cleaned_count, failures)?;
@@ -951,7 +961,7 @@ fn run_scope(
 ///
 /// 标记只回答「可能有条目」：缺行时按全部作品，因此旧仓库的计数口径与过去一致；
 /// 已收敛的仓库不为干净作品开库。作品库不可用时只跳过该作品，与列表口径一致。
-fn pending_count_split(root: &Path, root_connection: &Connection) -> Result<usize, String> {
+fn pending_count_split(root: &Path, root_connection: &Connection) -> Result<usize, AppError> {
     let mut total = pending_count_with_connection(root_connection)?;
     let (artwork_ids, _changed) = cleanup_visit_ids(root_connection)?;
     for artwork_id in artwork_ids {
@@ -971,7 +981,7 @@ fn load_pending_entries(
     connection: &Connection,
     requested: &HashSet<String>,
     explicit: bool,
-) -> Result<Vec<PendingCleanup>, String> {
+) -> Result<Vec<PendingCleanup>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT id, path_kind, path, expected_sha256
@@ -1008,10 +1018,13 @@ fn load_pending_entries(
 
 /// 把领域 provider 提供的引用清单放进连接内临时表。表随连接结束消失，不产生
 /// 持久 schema 变更；路径索引已由 v4 → v5 迁移建立。
-fn populate_reference_table(connection: &mut Connection) -> Result<(), String> {
+fn populate_reference_table(connection: &mut Connection) -> Result<(), AppError> {
     let targets = reference_inventories()
         .collect_targets(connection)
-        .map_err(|error| format!("无法读取仓库引用清单：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
+                .with_param("error", error)
+        })?;
     connection
         .execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS cleanup_references (
@@ -1039,7 +1052,7 @@ fn populate_reference_table(connection: &mut Connection) -> Result<(), String> {
 fn referenced_exact_batch(
     connection: &Connection,
     paths: &[&str],
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, AppError> {
     let mut unique = paths
         .iter()
         .map(|path| path.trim())
@@ -1068,7 +1081,7 @@ fn referenced_exact_batch(
 }
 
 /// 目录条目的引用检查：任意受管理路径位于该目录下即视为仍被引用。
-fn referenced_directory(connection: &Connection, path: &str) -> Result<Option<String>, String> {
+fn referenced_directory(connection: &Connection, path: &str) -> Result<Option<String>, AppError> {
     use rusqlite::OptionalExtension;
     let prefix = format!(
         "{}/%",
@@ -1093,10 +1106,10 @@ fn escape_like(value: &str) -> String {
 
 fn commit_batch(
     connection: &mut Connection,
-    outcomes: &[(String, String, Result<(), String>)],
+    outcomes: &[(String, String, Result<(), AppError>)],
     cleaned_count: &mut usize,
     failures: &mut Vec<CleanupFailure>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if outcomes.is_empty() {
         return Ok(());
     }
@@ -1111,11 +1124,12 @@ fn commit_batch(
                 *cleaned_count += 1;
             }
             Err(error) => {
+                let error = error.to_string();
                 transaction
                     .execute(
                         "UPDATE pending_file_cleanup
                          SET last_attempt_ms = ?2, last_error = ?3 WHERE id = ?1",
-                        params![id, now, error],
+                        params![id, now, &error],
                     )
                     .map_err(storage::database_error)?;
                 failures.push(CleanupFailure {
@@ -1375,7 +1389,7 @@ pub(crate) fn scan_unreferenced(
     root: &Path,
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
-) -> Result<Vec<ScanCandidate>, String> {
+) -> Result<Vec<ScanCandidate>, AppError> {
     let split = storage::is_split_repository(root)?;
     let cutoff = storage::now_ms()?.saturating_sub(SCAN_GRACE_MS);
     let (referenced, redundant, mut files) = if split {
@@ -1384,11 +1398,16 @@ pub(crate) fn scan_unreferenced(
         let connection = storage::open_repository(root)?;
         let referenced = reference_inventories()
             .collect_paths(&connection)
-            .map_err(|error| format!("无法读取仓库引用清单：{error}"))?;
+            .map_err(|error| {
+                AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
+                    .with_param("error", error)
+            })?;
         // 已多余但仍留在数据库里的路径：扫描用领域给出的具体原因，而不是「未被引用」。
         let redundant = reference_inventories()
             .collect_redundant(&connection)
-            .map_err(|error| format!("无法读取仓库遗留文件清单：{error}"))?;
+            .map_err(|error| {
+                AppError::io(keys::errors::cleanup::SCAN_UNREFERENCED).with_param("error", error)
+            })?;
         let mut files = Vec::new();
         collect_scan_files(root, &mut files)?;
         (referenced, redundant, files)
@@ -1399,7 +1418,9 @@ pub(crate) fn scan_unreferenced(
     let mut candidates = Vec::new();
     for (index, file) in files.into_iter().enumerate() {
         if cancelled() {
-            return Err("垃圾文件扫描已取消".into());
+            return Err(AppError::cancelled(
+                keys::errors::cleanup::scan_unreferenced::MSG_2,
+            ));
         }
         let metadata = match fs::metadata(&file.path) {
             Ok(metadata) => metadata,
@@ -1407,11 +1428,16 @@ pub(crate) fn scan_unreferenced(
                 progress(index as u64 + 1, total);
                 continue;
             }
-            Err(error) => return Err(format!("无法读取待扫描文件：{error}")),
+            Err(error) => {
+                return Err(
+                    AppError::io(keys::errors::cleanup::scan_unreferenced::MSG_3)
+                        .with_param("error", error),
+                )
+            }
         };
-        let modified = metadata
-            .modified()
-            .map_err(|error| format!("无法读取文件修改时间：{error}"))?;
+        let modified = metadata.modified().map_err(|error| {
+            AppError::io(keys::errors::cleanup::scan_unreferenced::MSG_4).with_param("error", error)
+        })?;
         if system_time_ms(modified)? > cutoff {
             progress(index as u64 + 1, total);
             continue;
@@ -1440,7 +1466,10 @@ pub(crate) fn scan_unreferenced(
 /// 文件已不存在时跳过。幂等：重复调用不会重复删除，文件已被移除也不报错；重放
 /// 前仍会复查引用，候选在确认前重新被引用时条目留队可重试。
 #[cfg(test)]
-pub(crate) fn cleanup_unreferenced(root: &Path, paths: &[String]) -> Result<CleanupReport, String> {
+pub(crate) fn cleanup_unreferenced(
+    root: &Path,
+    paths: &[String],
+) -> Result<CleanupReport, AppError> {
     cleanup_unreferenced_cancellable(root, paths, &CancelToken::standalone())
 }
 
@@ -1448,7 +1477,7 @@ pub(crate) fn cleanup_unreferenced_cancellable(
     root: &Path,
     paths: &[String],
     cancel: &CancelToken,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, AppError> {
     if storage::is_split_repository(root)? {
         return cleanup_unreferenced_split(root, paths, cancel);
     }
@@ -1460,7 +1489,10 @@ pub(crate) fn cleanup_unreferenced_cancellable(
     // 引用不会被清除。
     reference_inventories()
         .forget_deleted(&transaction, paths)
-        .map_err(|error| format!("无法清除已删除文件的记录：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::cleanup::CLEANUP_UNREFERENCED_CANCELLABLE)
+                .with_param("error", error)
+        })?;
     let mut cleanup_ids = Vec::new();
     for path in paths {
         let absolute = safe_repository_path(root, path)?;
@@ -1493,7 +1525,7 @@ fn cleanup_unreferenced_split(
     root: &Path,
     paths: &[String],
     cancel: &CancelToken,
-) -> Result<CleanupReport, String> {
+) -> Result<CleanupReport, AppError> {
     let mut root_paths = Vec::new();
     let mut artwork_paths: HashMap<String, Vec<String>> = HashMap::new();
     let known_artworks = crate::library::artwork_ids(root)?
@@ -1540,7 +1572,11 @@ fn cleanup_unreferenced_split(
         let transaction = connection.transaction().map_err(storage::database_error)?;
         reference_inventories()
             .forget_deleted(&transaction, &paths)
-            .map_err(|error| format!("无法清除作品 {artwork_id} 已删除文件的记录：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::cleanup::CLEANUP_UNREFERENCED_SPLIT)
+                    .with_param("artworkId", artwork_id)
+                    .with_param("error", error)
+            })?;
         for path in &paths {
             let absolute = resolve_cleanup_file(root, path)?;
             let expected = sha256_file(&absolute)?;
@@ -1568,19 +1604,27 @@ fn cleanup_unreferenced_split(
 /// 收集扫描范围内的候选文件。每个 Artwork 的实际布局由领域 provider 自己解释，
 /// 本模块只负责遍历作品目录与统一宽限期/引用判定。目录缺失（如新仓库尚无任何
 /// 作品）按空处理。
-fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result<(), String> {
+fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result<(), AppError> {
     let artworks = root.join("artworks");
     let entries = match fs::read_dir(&artworks) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("无法读取作品目录：{error}")),
+        Err(error) => {
+            return Err(
+                AppError::io(keys::errors::cleanup::COLLECT_SCAN_FILES).with_param("error", error)
+            )
+        }
     };
     let inventories = reference_inventories();
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取作品目录项：{error}"))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("无法读取作品目录项类型：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+                .with_param("error", error)
+        })?;
+        let file_type = entry.file_type().map_err(|error| {
+            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_3)
+                .with_param("error", error)
+        })?;
         if !file_type.is_dir() {
             continue;
         }
@@ -1605,7 +1649,7 @@ fn collect_split_scan_inputs(
         HashMap<String, &'static str>,
         Vec<ScanCandidateFile>,
     ),
-    String,
+    AppError,
 > {
     let mut referenced = HashMap::new();
     let mut redundant = HashMap::new();
@@ -1627,15 +1671,19 @@ fn collect_split_scan_inputs(
                 continue;
             }
         };
-        referenced.extend(
-            inventories
-                .collect_paths(&connection)
-                .map_err(|error| format!("无法读取作品 {artwork_id} 的引用清单：{error}"))?,
-        );
+        referenced.extend(inventories.collect_paths(&connection).map_err(|error| {
+            AppError::io(keys::errors::cleanup::COLLECT_SPLIT_SCAN_INPUTS)
+                .with_param("artworkId", &artwork_id)
+                .with_param("error", error)
+        })?);
         redundant.extend(
             inventories
                 .collect_redundant(&connection)
-                .map_err(|error| format!("无法读取作品 {artwork_id} 的遗留文件清单：{error}"))?,
+                .map_err(|error| {
+                    AppError::io(keys::errors::cleanup::collect_split_scan_inputs::MSG_2)
+                        .with_param("artworkId", &artwork_id)
+                        .with_param("error", error)
+                })?,
         );
         // 候选统一报逻辑路径：引用反查、清理队列与界面都按逻辑路径工作，物理位置
         // 只在真正读写那一刻映射。库内作品得到的结果与过去逐字节一致。
@@ -1643,8 +1691,13 @@ fn collect_split_scan_inputs(
         inventories.scan_candidates(handle.root(), &mut files)?;
         for file in &mut files[start..] {
             file.logical_path = Some(
-                storage::logical_path_in_artwork(handle.root(), &artwork_id, &file.path)
-                    .map_err(|error| format!("无法解析作品 {artwork_id} 的扫描候选：{error}"))?,
+                storage::logical_path_in_artwork(handle.root(), &artwork_id, &file.path).map_err(
+                    |error| {
+                        AppError::internal(keys::errors::cleanup::collect_split_scan_inputs::MSG_3)
+                            .with_param("artworkId", &artwork_id)
+                            .with_param("error", error)
+                    },
+                )?,
             );
         }
     }
@@ -1654,18 +1707,22 @@ fn collect_split_scan_inputs(
     Ok((referenced, redundant, files))
 }
 
-fn system_time_ms(time: std::time::SystemTime) -> Result<i64, String> {
+fn system_time_ms(time: std::time::SystemTime) -> Result<i64, AppError> {
     let duration = time
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("文件修改时间无效：{error}"))?;
-    i64::try_from(duration.as_millis()).map_err(|_| "文件修改时间超出范围".into())
+        .map_err(|error| {
+            AppError::invalid_input(keys::errors::cleanup::SYSTEM_TIME_MS)
+                .with_param("error", error)
+        })?;
+    i64::try_from(duration.as_millis())
+        .map_err(|_| AppError::invalid_input(keys::errors::cleanup::system_time_ms::MSG_2))
 }
 
 fn remove_entry(
     root: &Path,
     artwork_scope: Option<&str>,
     entry: &PendingCleanup,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     match entry.path_kind.as_str() {
         REPOSITORY_FILE => remove_repository_file(
             root,
@@ -1684,7 +1741,7 @@ fn remove_entry(
         EXTERNAL_DIRECTORY => {
             remove_external_artwork_directory(root, &entry.path, entry.expected_sha256.as_deref())
         }
-        _ => Err("待清理条目的路径类型无效".into()),
+        _ => Err(AppError::invalid_input(keys::errors::cleanup::REMOVE_ENTRY)),
     }
 }
 
@@ -1693,7 +1750,7 @@ fn remove_repository_file(
     artwork_scope: Option<&str>,
     relative: &str,
     expected_sha256: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let path = match artwork_scope {
         Some(artwork_id) => {
             let artwork_root = storage::artwork_directory(root, artwork_id)?;
@@ -1703,28 +1760,38 @@ fn remove_repository_file(
     };
     if path.exists() {
         if !path.is_file() {
-            return Err("仓库清理路径不再是普通文件".into());
+            return Err(AppError::internal(
+                keys::errors::cleanup::REMOVE_REPOSITORY_FILE,
+            ));
         }
         if let Some(expected) = expected_sha256 {
             let actual = sha256_file(&path)?;
             if !actual.eq_ignore_ascii_case(expected) {
-                return Err("仓库文件内容已变化，为避免误删已保留该文件".into());
+                return Err(AppError::conflict(
+                    keys::errors::cleanup::remove_repository_file::MSG_2,
+                ));
             }
         }
     }
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法删除仓库文件：{error}")),
+        Err(error) => Err(
+            AppError::internal(keys::errors::cleanup::remove_repository_file::MSG_3)
+                .with_param("error", error),
+        ),
     }
 }
 
-fn remove_repository_directory(root: &Path, relative: &str) -> Result<(), String> {
+fn remove_repository_directory(root: &Path, relative: &str) -> Result<(), AppError> {
     let path = safe_repository_path(root, relative)?;
     match fs::remove_dir_all(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法删除仓库目录：{error}")),
+        Err(error) => Err(
+            AppError::internal(keys::errors::cleanup::REMOVE_REPOSITORY_DIRECTORY)
+                .with_param("error", error),
+        ),
     }
 }
 
@@ -1736,30 +1803,39 @@ fn remove_managed_artwork_directory(
     root: &Path,
     artwork_id: &str,
     relative: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let artwork_root = storage::artwork_directory(root, artwork_id)?;
     let path = storage::resolve_managed_artwork_path(&artwork_root, artwork_id, relative)?;
     match fs::remove_dir_all(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("无法删除作品目录：{error}")),
+        Err(error) => Err(AppError::internal(
+            keys::errors::cleanup::REMOVE_MANAGED_ARTWORK_DIRECTORY,
+        )
+        .with_param("error", error)),
     }
 }
 
-fn safe_repository_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+fn safe_repository_path(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
     if relative.trim().is_empty() || Path::new(relative).components().count() == 0 {
-        return Err("仓库清理路径不能为空".into());
+        return Err(AppError::invalid_input(
+            keys::errors::cleanup::SAFE_REPOSITORY_PATH,
+        ));
     }
     let path = storage::resolve_path(root, relative)?;
     if path.exists() {
-        let repository = root
-            .canonicalize()
-            .map_err(|error| format!("无法校验仓库目录：{error}"))?;
-        let canonical = path
-            .canonicalize()
-            .map_err(|error| format!("无法校验仓库清理路径：{error}"))?;
+        let repository = root.canonicalize().map_err(|error| {
+            AppError::internal(keys::errors::cleanup::safe_repository_path::MSG_2)
+                .with_param("error", error)
+        })?;
+        let canonical = path.canonicalize().map_err(|error| {
+            AppError::internal(keys::errors::cleanup::safe_repository_path::MSG_3)
+                .with_param("error", error)
+        })?;
         if canonical == repository || !canonical.starts_with(&repository) {
-            return Err("仓库清理路径越出作品仓库边界".into());
+            return Err(AppError::internal(
+                keys::errors::cleanup::safe_repository_path::MSG_4,
+            ));
         }
     }
     Ok(path)
@@ -1769,7 +1845,7 @@ fn safe_repository_path(root: &Path, relative: &str) -> Result<PathBuf, String> 
 ///
 /// 作品可能外置，`artworks/<id>/...` 不能在仓库目录下直接拼；受管范围检查只在
 /// 这里统一做一次，不按目录加例外。
-fn resolve_cleanup_file(root: &Path, logical: &str) -> Result<PathBuf, String> {
+fn resolve_cleanup_file(root: &Path, logical: &str) -> Result<PathBuf, AppError> {
     if let Some(artwork_id) = storage::artwork_id_in_relative_path(logical) {
         if let Ok(artwork_root) = storage::artwork_directory(root, artwork_id) {
             return storage::resolve_managed_artwork_path(&artwork_root, artwork_id, logical);
@@ -1793,31 +1869,38 @@ fn remove_external_artwork_directory(
     root: &Path,
     value: &str,
     expected_identity: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let directory = Path::new(value);
     if !directory.is_absolute() {
-        return Err("库外作品目录必须是绝对路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::cleanup::ENQUEUE_EXTERNAL_DIRECTORY,
+        ));
     }
     if storage::is_inside_repository(root, value) {
-        return Err("库外作品目录不能位于作品仓库内部".into());
+        return Err(AppError::internal(
+            keys::errors::cleanup::REMOVE_EXTERNAL_ARTWORK_DIRECTORY,
+        ));
     }
     if !directory.exists() {
         // 读不到目录不等于“已经删干净”：盘可能没插，文件夹也可能被移走，权限变化
         // 同样让 `exists` 为假。按成功出队会丢掉删除意图——盘再挂回来时受管文件仍在，
         // 却再没有清理动作，界面上这一轮还显示删除成功。留队并写下原因，用户处理完
         // 之后仍能从队列里重试。
-        return Err(format!(
-            "作品文件夹当前不可达（盘未连接、文件夹已移走或没有访问权限）；\
-             清理条目保留，可处理后重试：{}",
-            display_path(directory)
-        ));
+        return Err(AppError::internal(
+            keys::errors::cleanup::remove_external_artwork_directory::MSG_2,
+        )
+        .with_param("value", display_path(directory)));
     }
     if !directory.is_dir() {
-        return Err("库外作品目录不再是文件夹".into());
+        return Err(AppError::internal(
+            keys::errors::cleanup::remove_external_artwork_directory::MSG_3,
+        ));
     }
     // 记录被改成指向另一个仓库时按“整目录清理”执行会连带删掉别人的作品。
     if directory.join(storage::DATABASE_NAME).is_file() {
-        return Err("库外作品目录指向一个作品仓库，已拒绝清理".into());
+        return Err(AppError::internal(
+            keys::errors::cleanup::remove_external_artwork_directory::MSG_4,
+        ));
     }
     // 动别人盘上的作品文件前先取作品根锁：另一个仓库正在打开同一作品时宁可
     // 留队，也不能从这里删掉它正读写的载荷。作品行可能已随永久删除消失，
@@ -1829,7 +1912,7 @@ fn remove_external_artwork_directory(
         "cleanup",
         "cleanup:externalDirectory",
     )
-    .map_err(|error| error.user_message())?;
+    .map_err(|error| error.into_app_error())?;
 
     // 身份核对放在锁内：认领与导入同样取这把锁，核对之后再有人把路径换成另一件
     // 作品就必须等我们释放。锁外核对会给「核对通过、取锁之前」留一个窗口，那里
@@ -1857,10 +1940,12 @@ fn remove_external_artwork_directory(
         removed += remove_managed_entry(&database_main, &mut failures);
     }
     if let Some(error) = failures.first() {
-        return Err(format!(
-            "{error}（已删除 {removed} 项，共 {} 项失败）",
-            failures.len()
-        ));
+        return Err(AppError::internal(
+            keys::errors::cleanup::remove_external_artwork_directory::MSG_5,
+        )
+        .with_param("error", error)
+        .with_param("removed", removed)
+        .with_param("value", failures.len()));
     }
     // 收尾要在释放作品锁之后：锁文件仍被本进程占用时删不掉，目录也就“不是空的”。
     drop(_lock);
@@ -1875,7 +1960,7 @@ fn remove_external_artwork_directory(
 fn verify_external_artwork_identity(
     directory: &Path,
     expected_identity: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let Some(expected) = expected_identity else {
         log::warn!(
             "待清理条目没有登记作品身份，按原行为清理：{}",
@@ -1892,16 +1977,19 @@ fn verify_external_artwork_identity(
         if !external_directory_has_managed_entries(directory) {
             return Ok(());
         }
-        return Err("作品库文件不存在，无法核对作品身份".into());
+        return Err(AppError::not_found(
+            keys::errors::cleanup::VERIFY_EXTERNAL_ARTWORK_IDENTITY,
+        ));
     }
     let identity = storage::read_artwork_identity(&database)?;
     let actual = external_directory_identity(&identity);
     if actual.eq_ignore_ascii_case(expected) {
         return Ok(());
     }
-    Err(format!(
-        "库外作品目录已是另一件作品（{identity}）的作品根，已拒绝清理"
-    ))
+    Err(
+        AppError::internal(keys::errors::cleanup::verify_external_artwork_identity::MSG_2)
+            .with_param("identity", identity),
+    )
 }
 
 /// 目录里是否还有本应用受管的条目（六项加作品库 sidecar）。
@@ -1949,7 +2037,7 @@ fn remove_managed_entry(path: &Path, failures: &mut Vec<String>) -> usize {
 /// 进程可能刚好接手。此时它的锁库是被占用的文件，Windows 上删不掉，`remove_dir`
 /// 随非空失败——目录保留、按“仍在被使用”返回，不会破掉互斥；不把删除失败当成
 /// 清理失败，重试时再判一次。
-pub(crate) fn finalize_external_directory(root: &Path, directory: &Path) -> Result<(), String> {
+pub(crate) fn finalize_external_directory(root: &Path, directory: &Path) -> Result<(), AppError> {
     // 目录已经不存在（例如另一个进程刚删掉它）：视作已收尾，不把“读不到
     // 文件夹”当成清理失败留在队列里。
     if !directory.exists() {
@@ -1973,7 +2061,7 @@ pub(crate) fn finalize_external_directory(root: &Path, directory: &Path) -> Resu
             return Ok(());
         }
         Err(repository_lock::OwnerLockError::ArtworkOffline(_)) => return Ok(()),
-        Err(error) => return Err(error.user_message()),
+        Err(error) => return Err(error.into_app_error()),
     }
     remove_directory_if_empty(directory)
 }
@@ -1982,7 +2070,7 @@ pub(crate) fn finalize_external_directory(root: &Path, directory: &Path) -> Resu
 ///
 /// 判空忽略的系统文件要先删掉，否则非递归删除必然失败；除此之外任何条目都让目录
 /// 保留，不算清理失败——那正是用户自己的文件。
-fn remove_directory_if_empty(directory: &Path) -> Result<(), String> {
+fn remove_directory_if_empty(directory: &Path) -> Result<(), AppError> {
     if !storage::directory_is_empty_ignoring_system_files(directory)? {
         return Ok(());
     }
@@ -2023,48 +2111,63 @@ fn remove_directory_if_empty(directory: &Path) -> Result<(), String> {
             if !storage::directory_is_empty_ignoring_system_files(directory).unwrap_or(false) {
                 return Ok(());
             }
-            Err(format!(
-                "无法移除已清空的作品文件夹 {}：{error}",
-                display_path(directory)
-            ))
+            Err(
+                AppError::internal(keys::errors::cleanup::REMOVE_DIRECTORY_IF_EMPTY)
+                    .with_param("value", display_path(directory))
+                    .with_param("error", error),
+            )
         }
     }
 }
 
-fn remove_external_file(path: &str, expected_sha256: Option<&str>) -> Result<(), String> {
+fn remove_external_file(path: &str, expected_sha256: Option<&str>) -> Result<(), AppError> {
     let path = Path::new(path);
     if !path.is_absolute() {
-        return Err("外部清理路径必须是绝对文件路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::cleanup::REMOVE_EXTERNAL_FILE,
+        ));
     }
     if !path.exists() {
         return Ok(());
     }
     if !path.is_file() {
-        return Err("外部清理路径不再是普通文件".into());
+        return Err(AppError::internal(
+            keys::errors::cleanup::remove_external_file::MSG_2,
+        ));
     }
-    let expected = expected_sha256.ok_or("外部清理条目缺少期望 SHA-256")?;
+    let expected = expected_sha256
+        .ok_or_else(|| AppError::internal(keys::errors::cleanup::remove_external_file::MSG_3))?;
     let actual = sha256_file(path)?;
     if !actual.eq_ignore_ascii_case(expected) {
-        return Err("外部文件内容已变化，为避免误删已保留该文件".into());
+        return Err(AppError::conflict(
+            keys::errors::cleanup::remove_external_file::MSG_4,
+        ));
     }
-    fs::remove_file(path).map_err(|error| format!("无法删除外部导出文件：{error}"))
+    fs::remove_file(path).map_err(|error| {
+        AppError::internal(keys::errors::cleanup::remove_external_file::MSG_5)
+            .with_param("error", error)
+    })
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("无法读取待清理文件：{error}"))?;
-    crate::digest::sha256_reader_without_cancel(&mut file)
-        .map_err(|error| format!("无法读取待清理文件：{error}"))
+fn sha256_file(path: &Path) -> Result<String, AppError> {
+    let mut file = File::open(path).map_err(|error| {
+        AppError::io(keys::errors::cleanup::SHA256_FILE).with_param("error", error)
+    })?;
+    crate::digest::sha256_reader_without_cancel(&mut file).map_err(|error| {
+        AppError::io(keys::errors::cleanup::SHA256_FILE).with_param("error", error)
+    })
 }
 
 pub(crate) fn pending_count_with_connection(
     connection: &rusqlite::Connection,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let count = connection
         .query_row("SELECT COUNT(*) FROM pending_file_cleanup", [], |row| {
             row.get::<_, i64>(0)
         })
         .map_err(storage::database_error)?;
-    usize::try_from(count).map_err(|_| "待清理文件数量超出范围".into())
+    usize::try_from(count)
+        .map_err(|_| AppError::invalid_input(keys::errors::cleanup::PENDING_COUNT_WITH_CONNECTION))
 }
 
 #[cfg(test)]
@@ -2929,7 +3032,7 @@ mod tests {
 
         let error = run_cancellable(&root, &[], &cancel).unwrap_err();
 
-        assert!(error.contains("已取消"), "{error}");
+        assert!(error.to_string().contains("已取消"), "{error}");
         // 第一批 512 条与第二批已处理的 88 条提交，其余留在队列可幂等重试。
         assert_eq!(list_pending(&root).unwrap().len(), 500);
     }
@@ -3380,7 +3483,10 @@ mod tests {
         ] {
             let error = enqueue_artwork_directory(&transaction, &fixture.artwork_id, &path, "test")
                 .unwrap_err();
-            assert!(error.contains("作品清理目录"), "{path}: {error}");
+            assert!(
+                error.to_string().contains("作品清理目录"),
+                "{path}: {error}"
+            );
         }
         transaction.rollback().unwrap();
     }

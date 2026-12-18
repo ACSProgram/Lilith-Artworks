@@ -21,7 +21,7 @@ pub(crate) use restore::{
     ensure_checkpoint, extract_node_thumbnail, scrub_history, scrub_history_in_repository,
     verify_branch_history, verify_history_node,
 };
-pub(crate) use runtime::{BackupState, BackupTaskKind, ExclusiveRunError};
+pub(crate) use runtime::{BackupState, BackupTaskKind};
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]

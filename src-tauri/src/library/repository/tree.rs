@@ -11,6 +11,7 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use crate::error::{keys, AppError};
 use crate::storage::{
     artwork_root_present, database_error, new_id, normalize_source_path, now_ms, validate_title,
 };
@@ -25,7 +26,7 @@ const MAX_MOVE_NODES: usize = 512;
 const MAX_SEARCH_CHARS: usize = 160;
 const MAX_SEARCH_RESULTS: usize = 100;
 
-pub(crate) fn list_tree(root: &Path) -> Result<LibraryTree, String> {
+pub(crate) fn list_tree(root: &Path) -> Result<LibraryTree, AppError> {
     if crate::storage::is_split_repository(root)? {
         return list_split_tree(root);
     }
@@ -33,13 +34,16 @@ pub(crate) fn list_tree(root: &Path) -> Result<LibraryTree, String> {
     list_tree_with_connection(&connection)
 }
 
-pub(crate) fn search(root: &Path, query: &str) -> Result<Vec<LibrarySearchResult>, String> {
+pub(crate) fn search(root: &Path, query: &str) -> Result<Vec<LibrarySearchResult>, AppError> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
     if query.chars().count() > MAX_SEARCH_CHARS {
-        return Err(format!("搜索内容不能超过 {MAX_SEARCH_CHARS} 个字符"));
+        return Err(
+            AppError::invalid_input(keys::errors::library::repository::tree::SEARCH)
+                .with_param("MAX_SEARCH_CHARS", MAX_SEARCH_CHARS),
+        );
     }
     let query_key = query.to_lowercase();
     let connection = open(root)?;
@@ -115,7 +119,7 @@ pub(crate) fn create_group(
     root: &Path,
     parent_id: Option<&str>,
     title: &str,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, AppError> {
     create_group_id(root, parent_id, title)?;
     list_tree(root)
 }
@@ -127,7 +131,7 @@ pub(crate) fn create_artwork(
     branch_title: &str,
     source_path: &Path,
     backup_quick_enabled: bool,
-) -> Result<CreatedArtwork, String> {
+) -> Result<CreatedArtwork, AppError> {
     validate_title(title, "Artwork 标题")?;
     validate_title(branch_title, "分支标题")?;
     // 允许不选择工作文件创建 Artwork（source_path 为空）：自动备份与主动提交
@@ -204,16 +208,19 @@ fn create_split_artwork(
     source_display: &str,
     source_key: &str,
     backup_quick_enabled: bool,
-) -> Result<CreatedArtwork, String> {
+) -> Result<CreatedArtwork, AppError> {
     let now = now_ms()?;
     let artwork_id = new_id();
     let branch_id = new_id();
     let directory = crate::storage::artwork_directory(root, &artwork_id)?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("无法创建作品目录 {}：{error}", directory.display()))?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        AppError::io(keys::errors::library::repository::tree::CREATE_SPLIT_ARTWORK)
+            .with_param("value", directory.display())
+            .with_param("error", error)
+    })?;
     let database = crate::storage::artwork_database_path(root, &artwork_id)?;
 
-    let created = (|| -> Result<(), String> {
+    let created = (|| -> Result<(), AppError> {
         let connection = crate::storage::create_database(&database)?;
         crate::library::schema::create_v7_artwork(&connection, &artwork_id)?;
         connection
@@ -240,7 +247,7 @@ fn create_split_artwork(
         return Err(error);
     }
 
-    let root_result = (|| -> Result<(), String> {
+    let root_result = (|| -> Result<(), AppError> {
         let mut connection = open(root)?;
         let transaction = connection.transaction().map_err(database_error)?;
         ensure_group_parent(&transaction, parent_id)?;
@@ -287,7 +294,7 @@ pub(crate) fn create_artwork_and_list(
     branch_title: &str,
     source_path: &Path,
     backup_quick_enabled: bool,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, AppError> {
     create_artwork(
         root,
         parent_id,
@@ -299,7 +306,7 @@ pub(crate) fn create_artwork_and_list(
     list_tree(root)
 }
 
-pub(crate) fn rename_node(root: &Path, id: &str, title: &str) -> Result<LibraryTree, String> {
+pub(crate) fn rename_node(root: &Path, id: &str, title: &str) -> Result<LibraryTree, AppError> {
     validate_title(title, "标题")?;
     let connection = open(root)?;
     let changed = connection
@@ -310,7 +317,9 @@ pub(crate) fn rename_node(root: &Path, id: &str, title: &str) -> Result<LibraryT
         )
         .map_err(database_error)?;
     if changed == 0 {
-        return Err("找不到要重命名的节点".into());
+        return Err(AppError::not_found(
+            keys::errors::library::repository::tree::RENAME_NODE,
+        ));
     }
     list_tree(root)
 }
@@ -318,7 +327,7 @@ pub(crate) fn rename_node(root: &Path, id: &str, title: &str) -> Result<LibraryT
 pub(crate) fn move_nodes(
     root: &Path,
     request: MoveLibraryNodesRequest,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, AppError> {
     let ids = validate_node_ids(&request.ids)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
@@ -331,7 +340,9 @@ pub(crate) fn move_nodes(
     if let Some(parent_id) = request.parent_id.as_deref() {
         for id in &selected {
             if id == parent_id || is_descendant(&parent_map, parent_id, id)? {
-                return Err("不能把节点移动到自身或自身后代中".into());
+                return Err(AppError::internal(
+                    keys::errors::library::repository::tree::MOVE_NODES,
+                ));
             }
         }
     }
@@ -372,7 +383,7 @@ pub(crate) fn move_nodes(
 pub(super) fn next_position(
     transaction: &Transaction<'_>,
     parent_id: Option<&str>,
-) -> Result<i64, String> {
+) -> Result<i64, AppError> {
     transaction
         .query_row(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM library_nodes
@@ -387,7 +398,7 @@ pub(super) fn create_group_id(
     root: &Path,
     parent_id: Option<&str>,
     title: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     validate_title(title, "分组标题")?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
@@ -407,7 +418,7 @@ pub(super) fn create_group_id(
     Ok(id)
 }
 
-fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, String> {
+fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, AppError> {
     let mut branch_statement = connection
         .prepare(
             "SELECT b.artwork_id, b.id, b.title, b.source_path,
@@ -510,7 +521,7 @@ fn list_tree_with_connection(connection: &Connection) -> Result<LibraryTree, Str
 }
 
 /// v7 作品树：只读根库，分支摘要来自 `branch_index`，不逐个打开作品库。
-fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
+fn list_split_tree(root: &Path) -> Result<LibraryTree, AppError> {
     let connection = open(root)?;
     let mut branch_statement = connection
         .prepare(
@@ -628,7 +639,7 @@ fn list_split_tree(root: &Path) -> Result<LibraryTree, String> {
     })
 }
 
-fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, String> {
+fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, AppError> {
     let known = rows
         .iter()
         .map(|node| node.id.as_str())
@@ -636,7 +647,10 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, String> {
     for node in &rows {
         if let Some(parent_id) = node.parent_id.as_deref() {
             if !known.contains(parent_id) {
-                return Err(format!("作品树节点 {} 引用了不存在的父节点", node.id));
+                return Err(AppError::not_found(
+                    keys::errors::library::repository::tree::BUILD_TREE,
+                )
+                .with_param("value", &node.id));
             }
         }
     }
@@ -658,11 +672,13 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, String> {
         parent_id: Option<String>,
         children: &mut HashMap<Option<String>, Vec<LibraryNode>>,
         visiting: &mut HashSet<String>,
-    ) -> Result<Vec<LibraryNode>, String> {
+    ) -> Result<Vec<LibraryNode>, AppError> {
         let mut result = children.remove(&parent_id).unwrap_or_default();
         for node in &mut result {
             if !visiting.insert(node.id.clone()) {
-                return Err("作品树中存在循环父子关系".into());
+                return Err(AppError::internal(
+                    keys::errors::library::repository::tree::ATTACH,
+                ));
             }
             node.children = attach(Some(node.id.clone()), children, visiting)?;
             visiting.remove(&node.id);
@@ -671,7 +687,9 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, String> {
     }
     let roots = attach(None, &mut children, &mut HashSet::new())?;
     if !children.is_empty() {
-        return Err("作品树包含无法挂载的循环节点".into());
+        return Err(AppError::internal(
+            keys::errors::library::repository::tree::attach::MSG_2,
+        ));
     }
     Ok(roots)
 }
@@ -679,13 +697,15 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, String> {
 fn ancestor_ids(
     id: &str,
     parents: &HashMap<String, Option<String>>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let mut ancestors = Vec::new();
     let mut cursor = parents.get(id).cloned().flatten();
     let mut visited = HashSet::new();
     while let Some(parent_id) = cursor {
         if !visited.insert(parent_id.clone()) {
-            return Err("作品树中存在循环父子关系".into());
+            return Err(AppError::internal(
+                keys::errors::library::repository::tree::ATTACH,
+            ));
         }
         ancestors.push(parent_id.clone());
         cursor = parents.get(&parent_id).cloned().flatten();
@@ -694,12 +714,17 @@ fn ancestor_ids(
     Ok(ancestors)
 }
 
-pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, AppError> {
     if ids.is_empty() {
-        return Err("至少需要选择一个节点".into());
+        return Err(AppError::internal(
+            keys::errors::library::repository::tree::VALIDATE_NODE_IDS,
+        ));
     }
     if ids.len() > MAX_MOVE_NODES {
-        return Err(format!("一次最多操作 {MAX_MOVE_NODES} 个节点"));
+        return Err(AppError::internal(
+            keys::errors::library::repository::tree::validate_node_ids::MSG_2,
+        )
+        .with_param("MAX_MOVE_NODES", MAX_MOVE_NODES));
     }
     let mut seen = HashSet::new();
     let normalized = ids
@@ -710,7 +735,9 @@ pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, String> {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if normalized.is_empty() {
-        return Err("节点标识不能为空".into());
+        return Err(AppError::invalid_input(
+            keys::errors::library::repository::tree::validate_node_ids::MSG_3,
+        ));
     }
     Ok(normalized)
 }
@@ -718,7 +745,7 @@ pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, String> {
 pub(super) fn load_parent_map(
     transaction: &Transaction<'_>,
     include_trashed: bool,
-) -> Result<HashMap<String, Option<String>>, String> {
+) -> Result<HashMap<String, Option<String>>, AppError> {
     let sql = if include_trashed {
         "SELECT id, parent_id FROM library_nodes"
     } else {
@@ -735,9 +762,12 @@ pub(super) fn load_parent_map(
 pub(super) fn ensure_nodes_exist(
     ids: &[String],
     parents: &HashMap<String, Option<String>>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if let Some(id) = ids.iter().find(|id| !parents.contains_key(*id)) {
-        return Err(format!("找不到节点：{id}"));
+        return Err(AppError::not_found(
+            keys::errors::library::repository::tree::ENSURE_NODES_EXIST,
+        )
+        .with_param("id", id));
     }
     Ok(())
 }
@@ -745,7 +775,7 @@ pub(super) fn ensure_nodes_exist(
 pub(super) fn top_level_selection(
     ids: &[String],
     parents: &HashMap<String, Option<String>>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let selected = ids.iter().cloned().collect::<HashSet<_>>();
     let mut result = Vec::new();
     for id in ids {
@@ -764,7 +794,7 @@ fn is_descendant(
     parents: &HashMap<String, Option<String>>,
     candidate: &str,
     ancestor: &str,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     Ok(ancestor_ids(candidate, parents)?
         .iter()
         .any(|id| id == ancestor))
@@ -773,7 +803,7 @@ fn is_descendant(
 pub(super) fn sibling_ids(
     transaction: &Transaction<'_>,
     parent_id: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let mut statement = transaction
         .prepare(
             "SELECT id FROM library_nodes
@@ -791,12 +821,17 @@ pub(super) fn sibling_ids(
 pub(super) fn update_sibling_positions(
     transaction: &Transaction<'_>,
     siblings: &[String],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     for (position, id) in siblings.iter().enumerate() {
         transaction
             .execute(
                 "UPDATE library_nodes SET position = ?2 WHERE id = ?1",
-                params![id, i64::try_from(position).map_err(|_| "节点顺序超出范围")?],
+                params![
+                    id,
+                    i64::try_from(position).map_err(|_| AppError::invalid_input(
+                        keys::errors::library::repository::tree::UPDATE_SIBLING_POSITIONS
+                    ))?
+                ],
             )
             .map_err(database_error)?;
     }
@@ -806,7 +841,7 @@ pub(super) fn update_sibling_positions(
 pub(super) fn normalize_siblings(
     transaction: &Transaction<'_>,
     parent_id: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let siblings = sibling_ids(transaction, parent_id)?;
     update_sibling_positions(transaction, &siblings)
 }
@@ -814,7 +849,7 @@ pub(super) fn normalize_siblings(
 pub(super) fn ensure_group_parent(
     transaction: &Transaction<'_>,
     parent_id: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let Some(parent_id) = parent_id else {
         return Ok(());
     };
@@ -828,8 +863,12 @@ pub(super) fn ensure_group_parent(
         .map_err(database_error)?;
     match kind.as_deref() {
         Some("group") => Ok(()),
-        Some("artwork") => Err("Artwork 是叶节点，不能包含子节点".into()),
-        _ => Err("找不到父分组".into()),
+        Some("artwork") => Err(AppError::internal(
+            keys::errors::library::repository::tree::ENSURE_GROUP_PARENT,
+        )),
+        _ => Err(AppError::not_found(
+            keys::errors::library::repository::tree::ensure_group_parent::MSG_2,
+        )),
     }
 }
 
@@ -859,7 +898,7 @@ mod tests {
         let fixture = Fixture::new();
         let error = create_group_id(&fixture.root, Some(&fixture.artwork.artwork_id), "Invalid")
             .unwrap_err();
-        assert!(error.contains("叶节点"), "{error}");
+        assert!(error.to_string().contains("叶节点"), "{error}");
     }
 
     #[test]
@@ -949,7 +988,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.contains("自身或自身后代"), "{error}");
+        assert!(error.to_string().contains("自身或自身后代"), "{error}");
     }
 
     #[test]
@@ -990,7 +1029,7 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(error.contains("分支工作文件"), "{error}");
+        assert!(error.to_string().contains("分支工作文件"), "{error}");
     }
 
     #[test]

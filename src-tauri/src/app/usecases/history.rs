@@ -2,18 +2,16 @@ use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-use crate::{
-    app::command_runtime::{CommandContext, CommandError},
-    backup, cleanup, history, preview, storage,
-};
+use crate::error::{keys, AppError};
+use crate::{app::command_runtime::CommandContext, backup, cleanup, history, preview, storage};
 
 pub(crate) fn list(
     context: &CommandContext,
     artwork_id: &str,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     context.run_read("get_artwork_history", |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
-        history::list(&handle).map_err(CommandError::from)
+        history::list(&handle)
     })
 }
 
@@ -22,15 +20,13 @@ pub(crate) fn node_format(
     context: &CommandContext,
     artwork_id: &str,
     history_id: &str,
-) -> Result<Option<String>, CommandError> {
+) -> Result<Option<String>, AppError> {
     context.run_read("get_history_node_format", |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
-        let Some(relative) =
-            history::node_storage_path(&handle, history_id).map_err(CommandError::from)?
-        else {
+        let Some(relative) = history::node_storage_path(&handle, history_id)? else {
             return Ok(None);
         };
-        let path = handle.resolve(&relative).map_err(CommandError::from)?;
+        let path = handle.resolve(&relative)?;
         Ok(backup::chunk_file::stored_format_label(&path)
             .ok()
             .map(str::to_string))
@@ -46,14 +42,12 @@ pub(crate) fn thumbnail(
     context: &CommandContext,
     artwork_id: &str,
     history_id: &str,
-) -> Result<history::NodePreview, CommandError> {
+) -> Result<history::NodePreview, AppError> {
     context.run_read("get_history_node_thumbnail", |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
-        let supported = history::node_source_path(&handle, history_id)
-            .map_err(CommandError::from)?
+        let supported = history::node_source_path(&handle, history_id)?
             .is_some_and(|path| preview::supports_preview(Path::new(&path)));
-        let data_url = history::load_thumbnail(&handle, history_id)
-            .map_err(CommandError::from)?
+        let data_url = history::load_thumbnail(&handle, history_id)?
             // 只服务当前编码版本：将来换编码时，旧行不会被当作 WebP 发给前端，
             // 重建由版本号驱动。
             .filter(|(_, version)| *version == preview::THUMBNAIL_VERSION)
@@ -73,7 +67,7 @@ pub(crate) fn refresh_thumbnail(
     context: &CommandContext,
     artwork_id: &str,
     history_id: &str,
-) -> Result<Option<String>, CommandError> {
+) -> Result<Option<String>, AppError> {
     context.run_foreground_task(
         None,
         Some(artwork_id),
@@ -88,15 +82,19 @@ pub(crate) fn refresh_thumbnail(
                 context.cancel(),
                 |label, current, total| context.report_progress(label, current, total),
             )
-            .map_err(|error| context.cancelled_or("缩略图刷新已取消", error))?;
+            .map_err(|error| {
+                context.cancelled_or(
+                    keys::errors::app::usecases::history::THUMBNAIL_REFRESH_CANCELLED,
+                    error,
+                )
+            })?;
             let Some(thumbnail) = thumbnail else {
                 log::info!(
                     "history thumbnail refresh produced no preview: history_id={history_id}"
                 );
                 return Ok(None);
             };
-            history::store_thumbnail(&handle, history_id, &thumbnail.bytes, thumbnail.version)
-                .map_err(CommandError::from)?;
+            history::store_thumbnail(&handle, history_id, &thumbnail.bytes, thumbnail.version)?;
             log::info!(
                 "history thumbnail refreshed: history_id={history_id}, bytes={}",
                 thumbnail.bytes.len()
@@ -112,12 +110,11 @@ pub(crate) fn refresh_thumbnail(
 pub(crate) fn rename_node(
     context: &CommandContext,
     request: history::RenameHistoryNodeRequest,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
-        history::rename_node(&handle, &request.history_id, &request.title)
-            .map_err(CommandError::from)?;
-        history::list(&handle).map_err(CommandError::from)
+        history::rename_node(&handle, &request.history_id, &request.title)?;
+        history::list(&handle)
     })
 }
 
@@ -130,7 +127,7 @@ fn create_branch_at_checkpoint(
     title: &str,
     source_path: &Path,
     quick_default: bool,
-) -> Result<String, CommandError> {
+) -> Result<String, AppError> {
     backup::ensure_checkpoint(
         handle.repository_root(),
         handle.artwork_id(),
@@ -138,15 +135,19 @@ fn create_branch_at_checkpoint(
         context.cancel(),
         context.chunk_write_options(),
     )
-    .map_err(|error| context.cancelled_or("创建分支已取消", error))?;
+    .map_err(|error| {
+        context.cancelled_or(
+            keys::errors::app::usecases::history::FORK_BRANCH_CANCELLED,
+            error,
+        )
+    })?;
     history::create_branch(handle, from_history_id, title, source_path, quick_default)
-        .map_err(CommandError::from)
 }
 
 pub(crate) fn fork_branch(
     context: &CommandContext,
     request: history::ForkBranchRequest,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     let result = context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
@@ -158,7 +159,7 @@ pub(crate) fn fork_branch(
             Path::new(&request.source_path),
             quick_default,
         )?;
-        history::list(&handle).map_err(CommandError::from)
+        history::list(&handle)
     });
     context.backup_state().wake_scheduler();
     result
@@ -172,7 +173,7 @@ pub(crate) fn create_branch_created(
     from_history_id: &str,
     title: &str,
     source_path: &Path,
-) -> Result<String, CommandError> {
+) -> Result<String, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     context.run_write_artwork(None, artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
@@ -190,7 +191,7 @@ pub(crate) fn create_branch_created(
 pub(crate) fn update_branch(
     context: &CommandContext,
     request: history::UpdateBranchBackupRequest,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     let result = context.run_write_artwork(None, &request.artwork_id, |session| {
         let handle = super::artwork_handle(session, &request.artwork_id)?;
         history::update_branch(
@@ -202,9 +203,8 @@ pub(crate) fn update_branch(
             request.backup_interval_minutes,
             request.backup_quick_enabled,
             request.source_path.as_deref(),
-        )
-        .map_err(CommandError::from)?;
-        history::list(&handle).map_err(CommandError::from)
+        )?;
+        history::list(&handle)
     });
     context.backup_state().wake_scheduler();
     result
@@ -214,19 +214,21 @@ pub(crate) fn delete_branch(
     context: &CommandContext,
     artwork_id: &str,
     branch_id: &str,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     context.run_write_artwork(Some(branch_id), artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         context.report_progress("正在删除分支历史", 0, 1);
-        let deletion = history::delete_branch(&handle, branch_id).map_err(CommandError::from)?;
+        let deletion = history::delete_branch(&handle, branch_id)?;
         if deletion.artwork_id != artwork_id {
-            return Err(CommandError::internal("分支所属作品与命令携带的作品不一致"));
+            return Err(AppError::internal(
+                keys::errors::app::usecases::history::DELETE_BRANCH,
+            ));
         }
         // 已无引用的历史文件已在删除事务内入队，提交成功后单遍重放；
         // 删除失败只留队列可重试，不改变分支删除的成功语义。
         cleanup::replay(session.root(), &deletion.cleanup_ids);
         context.report_progress("分支删除完成", 1, 1);
-        history::list(&handle).map_err(CommandError::from)
+        history::list(&handle)
     })
 }
 
@@ -237,19 +239,18 @@ pub(crate) fn delete_branch(
 pub(crate) fn reset_artwork_history(
     context: &CommandContext,
     artwork_id: &str,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     let result = context.run_write_artwork(None, artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
         context.report_progress("正在清空作品历史", 0, 2);
-        let cleanup_ids =
-            history::reset_artwork_history(&handle, quick_default).map_err(CommandError::from)?;
+        let cleanup_ids = history::reset_artwork_history(&handle, quick_default)?;
         // 与分支删除一致：文件清理失败只留队列可重试，不改变重置本身的成功语义。
         context.report_progress("正在清理历史文件", 1, 2);
         cleanup::replay(root, &cleanup_ids);
         context.report_progress("作品历史已重置", 2, 2);
-        history::list(&handle).map_err(CommandError::from)
+        history::list(&handle)
     });
     context.backup_state().wake_scheduler();
     result
@@ -264,14 +265,14 @@ pub(crate) fn reverify_branch(
     context: &CommandContext,
     artwork_id: &str,
     branch_id: &str,
-) -> Result<history::ArtworkHistory, CommandError> {
+) -> Result<history::ArtworkHistory, AppError> {
     let result = context.run_foreground_task(
         Some(branch_id),
         Some(artwork_id),
         crate::app::scheduling::TaskKind::RepositoryScan,
         |session| {
             let handle = super::artwork_handle(session, artwork_id)?;
-            history::clear_branch_verify_errors(&handle, branch_id).map_err(CommandError::from)?;
+            history::clear_branch_verify_errors(&handle, branch_id)?;
             let total = match backup::verify_branch_history(
                 session.root(),
                 artwork_id,
@@ -282,13 +283,15 @@ pub(crate) fn reverify_branch(
                 Ok(total) => total,
                 Err(error) => {
                     if context.is_cancelled() {
-                        return Err(CommandError::cancelled("分支校验已取消"));
+                        return Err(AppError::cancelled(
+                            keys::errors::app::usecases::history::REVERIFY_BRANCH,
+                        ));
                     }
-                    return Err(CommandError::from(error));
+                    return Err(error);
                 }
             };
             context.report_progress("分支校验完成", total, total);
-            history::list(&handle).map_err(CommandError::from)
+            history::list(&handle)
         },
     );
     context.backup_state().wake_scheduler();

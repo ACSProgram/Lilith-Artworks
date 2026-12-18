@@ -9,6 +9,7 @@ use std::{
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{keys, AppError, ErrorCode};
 use crate::{
     cancel::CancelToken,
     contracts::{BackupVerificationMode, RepositoryIntegrityProvider},
@@ -172,16 +173,20 @@ struct FileDigests {
 
 impl FileDigests {
     /// 重新完整读取一个文件（只用于副本校验会改写的数据库主文件）。
-    fn compute(path: &Path, cancel: &CancelToken) -> Result<Self, String> {
-        let mut file = File::open(path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+    fn compute(path: &Path, cancel: &CancelToken) -> Result<Self, AppError> {
+        let mut file = File::open(path).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::COMPUTE)
+                .with_param("error", error)
+        })?;
         let mut accumulator = digest::SamplingDigest::new();
         let mut buffer = vec![0_u8; copy_buffer_size()];
         let mut bytes = 0_u64;
         loop {
             ensure_not_cancelled(cancel)?;
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| format!("无法校验备份文件：{error}"))?;
+            let read = file.read(&mut buffer).map_err(|error| {
+                AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
+                    .with_param("error", error)
+            })?;
             if read == 0 {
                 break;
             }
@@ -203,7 +208,7 @@ struct StagingDirectory {
 }
 
 impl StagingDirectory {
-    fn cleanup(&mut self) -> Result<(), String> {
+    fn cleanup(&mut self) -> Result<(), AppError> {
         match fs::remove_dir_all(&self.path) {
             Ok(()) => {
                 self.published = true;
@@ -213,7 +218,10 @@ impl StagingDirectory {
                 self.published = true;
                 Ok(())
             }
-            Err(error) => Err(format!("临时备份清理失败：{error}")),
+            Err(error) => Err(
+                AppError::internal(keys::errors::backup::repository_backup::CLEANUP)
+                    .with_param("error", error),
+            ),
         }
     }
 }
@@ -317,7 +325,7 @@ struct ExternalWork {
 fn resolve_external_selection(
     root: &Path,
     options: &RepositoryBackupOptions,
-) -> Result<(Vec<ExternalWork>, Vec<ExternalWork>), String> {
+) -> Result<(Vec<ExternalWork>, Vec<ExternalWork>), AppError> {
     let works = load_external_works(root)?;
     let available = works
         .iter()
@@ -337,14 +345,17 @@ fn resolve_external_selection(
             continue;
         }
         let Some(work) = works.iter().find(|work| &work.artwork_id == id) else {
-            return Err(format!("备份选择里包含未知的外置作品：{id}"));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::RESOLVE_EXTERNAL_SELECTION,
+            )
+            .with_param("id", id));
         };
         if let Some(reason) = work.unavailable_reason.as_deref() {
-            return Err(format!(
-                "外置作品「{}」当前不可用（{reason}），无法包含在本次备份中；\
-                 请连接磁盘、重新定位后重试，或取消勾选",
-                work.title
-            ));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::resolve_external_selection::MSG_3,
+            )
+            .with_param("value", &work.title)
+            .with_param("reason", reason));
         }
     }
     let included = works
@@ -365,7 +376,7 @@ fn resolve_external_selection(
     Ok((included, excluded))
 }
 
-fn load_external_works(root: &Path) -> Result<Vec<ExternalWork>, String> {
+fn load_external_works(root: &Path) -> Result<Vec<ExternalWork>, AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
@@ -398,7 +409,7 @@ pub(crate) fn create_repository_backup(
     verification: BackupVerificationMode,
     options: &RepositoryBackupOptions,
     progress: impl Fn(&str, u64, u64),
-) -> Result<RepositoryBackupReport, String> {
+) -> Result<RepositoryBackupReport, AppError> {
     log::info!(
         "repository backup started: root={}, destination_parent={}",
         display_path(root),
@@ -430,17 +441,23 @@ pub(crate) fn create_repository_backup(
             let bytes = total_file_bytes(&files, "外置作品文件")?;
             Ok((work.clone(), files, bytes))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, AppError>>()?;
     let external_bytes = external_sources
         .iter()
         .try_fold(0_u64, |total, (_, _, bytes)| {
-            total
-                .checked_add(*bytes)
-                .ok_or_else(|| "外置作品总大小超出支持范围".to_owned())
+            total.checked_add(*bytes).ok_or_else(|| {
+                AppError::invalid_input(
+                    keys::errors::backup::repository_backup::CREATE_REPOSITORY_BACKUP,
+                )
+            })
         })?;
     let source_bytes = repository_bytes
         .checked_add(external_bytes)
-        .ok_or_else(|| "备份总大小超出支持范围".to_owned())?;
+        .ok_or_else(|| {
+            AppError::invalid_input(
+                keys::errors::backup::repository_backup::create_repository_backup::MSG_2,
+            )
+        })?;
     progress("仓库文件扫描完成", 0, 1000);
 
     let backup_id = uuid::Uuid::new_v4().simple().to_string();
@@ -452,22 +469,33 @@ pub(crate) fn create_repository_backup(
         &backup_id[..8]
     ));
     if staging_path.exists() || final_path.exists() {
-        return Err("备份输出目录已存在，请重新选择保存位置".into());
+        return Err(AppError::conflict(
+            keys::errors::backup::repository_backup::create_repository_backup::MSG_3,
+        ));
     }
-    fs::create_dir(&staging_path).map_err(|error| format!("无法创建备份临时目录：{error}"))?;
+    fs::create_dir(&staging_path).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_4)
+            .with_param("error", error)
+    })?;
     let mut staging = StagingDirectory {
         path: staging_path.clone(),
         published: false,
     };
     let mut preserve_staging = false;
-    let result: Result<RepositoryBackupReport, String> = (|| {
+    let result: Result<RepositoryBackupReport, AppError> = (|| {
         let repository_copy = staging_path.join(REPOSITORY_DIRECTORY);
-        fs::create_dir(&repository_copy)
-            .map_err(|error| format!("无法创建备份仓库目录：{error}"))?;
+        fs::create_dir(&repository_copy).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_5)
+                .with_param("error", error)
+        })?;
         let external_copy_root = staging_path.join(EXTERNAL_DIRECTORY);
         if !included_external.is_empty() {
-            fs::create_dir(&external_copy_root)
-                .map_err(|error| format!("无法创建外置作品备份目录：{error}"))?;
+            fs::create_dir(&external_copy_root).map_err(|error| {
+                AppError::io(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_6,
+                )
+                .with_param("error", error)
+            })?;
         }
 
         let mut copied_bytes = 0_u64;
@@ -475,13 +503,19 @@ pub(crate) fn create_repository_backup(
         progress("正在复制仓库文件", 0, 1000);
         for source in &source_files {
             ensure_not_cancelled(cancel)?;
-            let relative = source
-                .strip_prefix(root)
-                .map_err(|_| "无法计算仓库文件相对路径")?;
+            let relative = source.strip_prefix(root).map_err(|_| {
+                AppError::internal(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_7,
+                )
+            })?;
             let target = repository_copy.join(relative);
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("无法创建备份子目录：{error}"))?;
+                fs::create_dir_all(parent).map_err(|error| {
+                    AppError::io(
+                        keys::errors::backup::repository_backup::create_repository_backup::MSG_8,
+                    )
+                    .with_param("error", error)
+                })?;
             }
             let digests = copy_file_stable(source, &target, cancel, |bytes| {
                 copied_bytes = copied_bytes.saturating_add(bytes);
@@ -513,33 +547,42 @@ pub(crate) fn create_repository_backup(
                 "backup:external",
             )
             .map_err(|error| {
-                format!(
-                    "外置作品「{}」无法包含进备份：{}",
-                    work.title,
-                    error.user_message()
+                AppError::internal(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_9,
                 )
+                .with_param("value", &work.title)
+                .with_param("value2", error.into_app_error().to_string())
             })?;
             checkpoint_external_artwork(artwork_root, &work.artwork_id)?;
             // 扫描到取锁之间没有本仓库写者，但另一个仓库可能刚写过这个作品：
             // 取锁后按当下的受管条目重新列一遍，清单与字节都以这份为准。
             let files = collect_artwork_managed_files(artwork_root)?;
             let bytes = total_file_bytes(&files, "外置作品文件")?;
-            external_actual_bytes = external_actual_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| "外置作品总大小超出支持范围".to_owned())?;
+            external_actual_bytes = external_actual_bytes.checked_add(bytes).ok_or_else(|| {
+                AppError::invalid_input(
+                    keys::errors::backup::repository_backup::CREATE_REPOSITORY_BACKUP,
+                )
+            })?;
             let artwork_copy = external_copy_root.join(&work.artwork_id);
-            fs::create_dir(&artwork_copy)
-                .map_err(|error| format!("无法创建外置作品备份目录：{error}"))?;
+            fs::create_dir(&artwork_copy).map_err(|error| {
+                AppError::io(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_6,
+                )
+                .with_param("error", error)
+            })?;
             let mut manifest_files = Vec::with_capacity(files.len());
             for source in &files {
                 ensure_not_cancelled(cancel)?;
-                let relative = source
-                    .strip_prefix(artwork_root)
-                    .map_err(|_| format!("无法计算外置作品 {} 的文件相对路径", work.artwork_id))?;
+                let relative = source.strip_prefix(artwork_root).map_err(|_| {
+                    AppError::internal(
+                        keys::errors::backup::repository_backup::create_repository_backup::MSG_10,
+                    )
+                    .with_param("value", &work.artwork_id)
+                })?;
                 let target = artwork_copy.join(relative);
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)
-                        .map_err(|error| format!("无法创建外置作品备份子目录：{error}"))?;
+                        .map_err(|error| AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_11).with_param("error", error))?;
                 }
                 let digests = copy_file_stable(source, &target, cancel, |bytes| {
                     external_copied_bytes = external_copied_bytes.saturating_add(bytes);
@@ -597,7 +640,7 @@ pub(crate) fn create_repository_backup(
             &repository_copy,
             cancel,
             &mut |label, current, total| {
-                let (start, end) = if label.contains("发布文件") {
+                let (start, end) = if label == "正在校验备份发布文件" {
                     (550, 650)
                 } else {
                     (350, 550)
@@ -624,11 +667,18 @@ pub(crate) fn create_repository_backup(
             let relative = storage::relative_path(&repository_copy, path)?;
             let bytes = path
                 .metadata()
-                .map_err(|error| format!("无法读取备份文件大小：{error}"))?
+                .map_err(|error| {
+                    AppError::io(
+                        keys::errors::backup::repository_backup::create_repository_backup::MSG_12,
+                    )
+                    .with_param("error", error)
+                })?
                 .len();
-            repository_copy_bytes = repository_copy_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+            repository_copy_bytes = repository_copy_bytes.checked_add(bytes).ok_or_else(|| {
+                AppError::invalid_input(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                )
+            })?;
             // 复制摘要可直接复用；只有副本校验与 checkpoint 会改写数据库主文件，
             // 对它重新取完整与抽样摘要。
             let digests = match copied_digests.get(&relative).filter(|digests| {
@@ -649,7 +699,11 @@ pub(crate) fn create_repository_backup(
         let total_files = manifest_files.len() as u64 + external_file_count;
         let total_bytes = repository_copy_bytes
             .checked_add(external_actual_bytes)
-            .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+            .ok_or_else(|| {
+                AppError::invalid_input(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                )
+            })?;
         let manifest = RepositoryBackupManifest {
             format: BACKUP_FORMAT.into(),
             format_version: BACKUP_FORMAT_VERSION,
@@ -709,18 +763,26 @@ pub(crate) fn create_repository_backup(
         Err(error) => {
             if preserve_staging {
                 staging.published = true;
-                return Err(format!(
-                    "{error}；备份暂存目录已保留：{}",
-                    display_path(&staging_path)
-                ));
+                return Err(AppError::internal(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_14,
+                )
+                .with_param("error", error)
+                .with_param("value", display_path(&staging_path)));
             }
             progress("正在清理临时备份", 990, 1000);
             match staging.cleanup() {
                 Ok(()) => {
                     progress("临时备份已清理", 1000, 1000);
-                    Err(format!("{error}；临时备份已清理"))
+                    Err(AppError::internal(
+                        keys::errors::backup::repository_backup::create_repository_backup::MSG_15,
+                    )
+                    .with_param("error", error))
                 }
-                Err(cleanup_error) => Err(format!("{error}；{cleanup_error}")),
+                Err(cleanup_error) => Err(AppError::internal(
+                    keys::errors::backup::repository_backup::CLEANUP_FAILED,
+                )
+                .with_param("error", error)
+                .with_param("cleanup", cleanup_error)),
             }
         }
     }
@@ -730,7 +792,7 @@ pub(crate) fn create_repository_backup(
 pub(crate) fn record_repository_backup_run(
     root: &Path,
     report: &RepositoryBackupReport,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let connection = storage::open_repository(root)?;
     let created_ms = storage::now_ms()?;
     connection
@@ -743,11 +805,11 @@ pub(crate) fn record_repository_backup_run(
                 storage::new_id(),
                 report.backup_path,
                 report.repository_path,
-                i64::try_from(report.file_count).map_err(|_| "备份文件数超出范围")?,
-                i64::try_from(report.total_bytes).map_err(|_| "备份总字节数超出范围")?,
-                i64::try_from(report.history_nodes).map_err(|_| "历史节点数超出范围")?,
-                i64::try_from(report.final_artifacts).map_err(|_| "成品数超出范围")?,
-                i64::try_from(report.certification_records).map_err(|_| "认证记录数超出范围")?,
+                i64::try_from(report.file_count).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::RECORD_REPOSITORY_BACKUP_RUN))?,
+                i64::try_from(report.total_bytes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_2))?,
+                i64::try_from(report.history_nodes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_3))?,
+                i64::try_from(report.final_artifacts).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_4))?,
+                i64::try_from(report.certification_records).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_5))?,
                 created_ms,
             ],
         )
@@ -757,7 +819,7 @@ pub(crate) fn record_repository_backup_run(
 
 pub(crate) fn last_repository_backup_run(
     root: &Path,
-) -> Result<Option<RepositoryBackupRun>, String> {
+) -> Result<Option<RepositoryBackupRun>, AppError> {
     let connection = storage::open_repository(root)?;
     connection
         .query_row(
@@ -784,31 +846,41 @@ pub(crate) fn last_repository_backup_run(
         .map_err(storage::database_error)
 }
 
-fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), String> {
+fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), AppError> {
     if !destination_parent.is_absolute() {
-        return Err("备份保存目录必须使用绝对路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::backup::repository_backup::VALIDATE_DESTINATION,
+        ));
     }
     if !destination_parent.is_dir() {
-        return Err("备份保存目录不存在或不是目录".into());
+        return Err(AppError::not_found(
+            keys::errors::backup::repository_backup::validate_destination::MSG_2,
+        ));
     }
     storage::ensure_outside_repository(root, destination_parent, "备份保存目录")
 }
 
-fn checkpoint_repository(root: &Path) -> Result<(), String> {
+fn checkpoint_repository(root: &Path) -> Result<(), AppError> {
     checkpoint_database(&storage::database_path(root))?;
     if storage::is_split_repository(root)? {
         // 只处理仓库目录内的作品库：外置作品的作品库在用户的盘上，由勾选后的外置
         // 流程在自己的作品根锁内逐个 checkpoint（对副本调用时更会写到源库）。
         for artwork_id in crate::library::repository_artwork_ids(root)? {
             checkpoint_database(&storage::artwork_database_path(root, &artwork_id)?).map_err(
-                |error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"),
+                |error| {
+                    AppError::internal(
+                        keys::errors::backup::repository_backup::CHECKPOINT_REPOSITORY,
+                    )
+                    .with_param("artworkId", artwork_id)
+                    .with_param("error", error)
+                },
             )?;
         }
     }
     Ok(())
 }
 
-fn checkpoint_database(database: &Path) -> Result<(), String> {
+fn checkpoint_database(database: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(database)?;
     let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -816,15 +888,20 @@ fn checkpoint_database(database: &Path) -> Result<(), String> {
         })
         .map_err(storage::database_error)?;
     if busy != 0 {
-        return Err("数据库仍有活动连接，无法建立一致性备份".into());
+        return Err(AppError::internal(
+            keys::errors::backup::repository_backup::CHECKPOINT_DATABASE,
+        ));
     }
     Ok(())
 }
 
 /// checkpoint 一个外置作品的作品库；调用方必须已持有该作品根锁。
-fn checkpoint_external_artwork(artwork_root: &Path, artwork_id: &str) -> Result<(), String> {
-    checkpoint_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME))
-        .map_err(|error| format!("作品 {artwork_id} 的作品库无法 checkpoint，已停止备份：{error}"))
+fn checkpoint_external_artwork(artwork_root: &Path, artwork_id: &str) -> Result<(), AppError> {
+    checkpoint_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME)).map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::CHECKPOINT_REPOSITORY)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+    })
 }
 
 /// 校验复制进备份包的外置作品库：完整性与身份都要对得上，版本以根库为准。
@@ -832,44 +909,69 @@ fn verify_external_artwork_copy(
     artwork_copy: &Path,
     artwork_id: &str,
     expected_version: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let database = artwork_copy.join(storage::ARTWORK_DATABASE_NAME);
-    let connection = storage::open_database(&database)
-        .map_err(|error| format!("作品 {artwork_id} 的备份作品库无法打开，已停止备份：{error}"))?;
+    let connection = storage::open_database(&database).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+    })?;
     let check: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .map_err(|error| format!("作品 {artwork_id} 的备份作品库校验失败：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(
+                keys::errors::backup::repository_backup::verify_external_artwork_copy::MSG_2,
+            )
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+        })?;
     if check != "ok" {
-        return Err(format!("作品 {artwork_id} 的备份作品库校验失败：{check}"));
+        return Err(AppError::internal(
+            keys::errors::backup::repository_backup::verify_external_artwork_copy::MSG_3,
+        )
+        .with_param("artworkId", artwork_id)
+        .with_param("check", check));
     }
     storage::verify_artwork_database(&connection, artwork_id, Some(expected_version)).map_err(
-        |error| match error.class() {
-            storage::ErrorClass::Conflict => {
-                format!("作品 {artwork_id} 的备份作品库身份不符，已停止备份：{error}")
-            }
-            storage::ErrorClass::RepositoryInvalid => {
-                format!("作品 {artwork_id} 的备份作品库版本不符，已停止备份：{error}")
-            }
-            _ => format!("作品 {artwork_id} 的备份作品库无法核对，已停止备份：{error}"),
+        |error| {
+            let key = if error.code() == ErrorCode::Conflict {
+                keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY_IDENTITY
+            } else if error.code() == ErrorCode::RepositoryInvalid {
+                keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY_VERSION
+            } else {
+                keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY_UNVERIFIABLE
+            };
+            let detail = error.to_string();
+            error
+                .with_key(key)
+                .with_param("artworkId", artwork_id)
+                .with_param("error", detail)
         },
     )
 }
 
-fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, String> {
+fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, AppError> {
     files.iter().try_fold(0_u64, |total, path| {
         let bytes = path
             .metadata()
-            .map_err(|error| format!("无法读取{label}大小：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::backup::repository_backup::TOTAL_FILE_BYTES)
+                    .with_param("label", label)
+                    .with_param("error", error)
+            })?
             .len();
-        total
-            .checked_add(bytes)
-            .ok_or_else(|| format!("{label}总大小超出支持范围"))
+        total.checked_add(bytes).ok_or_else(|| {
+            AppError::invalid_input(
+                keys::errors::backup::repository_backup::total_file_bytes::MSG_2,
+            )
+            .with_param("label", label)
+        })
     })
 }
 
 /// 外置作品参与备份的文件：除 `temp/` 外的受管条目。`temp/` 是写入过程中的暂存
 /// 目录，不需要带走；`.tmp*` 与预览文件一并跳过。
-fn collect_artwork_managed_files(artwork_root: &Path) -> Result<Vec<PathBuf>, String> {
+fn collect_artwork_managed_files(artwork_root: &Path) -> Result<Vec<PathBuf>, AppError> {
     storage::managed_payload_files(artwork_root)
 }
 
@@ -877,10 +979,12 @@ fn collect_artwork_managed_files(artwork_root: &Path) -> Result<Vec<PathBuf>, St
 ///
 /// 只在复制阶段（锁内）调用。锁释放后再打开外置作品库，既失去互斥，又可能因
 /// 另一个仓库占用而让已经复制完的整次备份作废。
-fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Result<bool, String> {
+fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Result<bool, AppError> {
     let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
     let connection = storage::open_database(&database).map_err(|error| {
-        format!("作品 {artwork_id} 的作品库无法读取待投影变更，已停止备份：{error}")
+        AppError::io(keys::errors::backup::repository_backup::ARTWORK_HAS_PENDING_PROJECTION)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
     })?;
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
@@ -901,7 +1005,7 @@ fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Resu
 fn pending_projection_artworks(
     root: &Path,
     mut pending: Vec<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
@@ -912,29 +1016,31 @@ fn pending_projection_artworks(
         if handle.is_external() {
             continue;
         }
-        let connection = handle
-            .open()
-            .map_err(|error| format!("作品 {artwork_id} 的作品库不可用，无法备份：{error}"))?;
+        let connection = handle.open().map_err(|error| {
+            AppError::internal(keys::errors::backup::repository_backup::PENDING_PROJECTION_ARTWORKS)
+                .with_param("artworkId", &artwork_id)
+                .with_param("error", error)
+        })?;
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
                 row.get(0)
             })
             .map_err(storage::database_error)?;
         if count > 0 {
-            pending.push(artwork_id);
+            pending.push(artwork_id.clone());
         }
     }
     Ok(pending)
 }
 
-fn collect_repository_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+fn collect_repository_files(root: &Path) -> Result<Vec<PathBuf>, AppError> {
     let mut files = Vec::new();
     collect_files(root, root, &mut files)?;
     files.sort();
     Ok(files)
 }
 
-fn publish_staging_directory(staging: &Path, final_path: &Path) -> Result<(), String> {
+fn publish_staging_directory(staging: &Path, final_path: &Path) -> Result<(), AppError> {
     publish_staging_directory_with(
         staging,
         final_path,
@@ -948,7 +1054,7 @@ fn publish_staging_directory_with(
     final_path: &Path,
     retry_delay: std::time::Duration,
     mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     const MAX_ATTEMPTS: u8 = 5;
     for attempt in 1..=MAX_ATTEMPTS {
         match rename(staging, final_path) {
@@ -964,11 +1070,12 @@ fn publish_staging_directory_with(
                 let retryable = error.kind() == std::io::ErrorKind::PermissionDenied
                     || matches!(error.raw_os_error(), Some(5 | 32));
                 if !retryable || attempt == MAX_ATTEMPTS {
-                    return Err(format!(
-                        "无法发布备份（staging={}, final={}）：{error}",
-                        display_path(staging),
-                        display_path(final_path)
-                    ));
+                    return Err(AppError::internal(
+                        keys::errors::backup::repository_backup::PUBLISH_STAGING_DIRECTORY_WITH,
+                    )
+                    .with_param("value", display_path(staging))
+                    .with_param("value2", display_path(final_path))
+                    .with_param("error", error));
                 }
                 std::thread::sleep(retry_delay);
             }
@@ -977,24 +1084,32 @@ fn publish_staging_directory_with(
     unreachable!("publish attempts always return or succeed")
 }
 
-fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), AppError> {
     let mut entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取仓库目录：{error}"))?
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::COLLECT_FILES)
+                .with_param("error", error)
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("无法读取仓库目录项：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_2)
+                .with_param("error", error)
+        })?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("无法读取仓库目录项属性：{error}"))?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_3)
+                .with_param("error", error)
+        })?;
         // 符号链接（含 junction：`symlink_metadata` 对它同样报 `is_symlink`）都不
         // 跟随：备份要么复制“本来就在仓库里的字节”，要么明确失败，不能把目标目录
         // 的内容收进备份包。
         if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "仓库包含不受支持的符号链接：{}",
-                display_path(&path)
-            ));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::collect_files::MSG_4,
+            )
+            .with_param("value", display_path(&path)));
         }
         if metadata.is_dir() {
             let directory_name = path.file_name().and_then(|name| name.to_str());
@@ -1010,9 +1125,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
             }
             collect_files(root, &path, files)?;
         } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| "无法计算仓库目录项相对路径")?;
+            let relative = path.strip_prefix(root).map_err(|_| {
+                AppError::internal(keys::errors::backup::repository_backup::collect_files::MSG_5)
+            })?;
             // 锁库、锁日志与 owner 元数据是进程级运行时文件，不属于仓库数据；
             // 灾备副本不应携带它们（心跳也会让副本在复制期间不稳定）。
             let file_name = path
@@ -1027,10 +1142,10 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
                 files.push(path);
             }
         } else {
-            return Err(format!(
-                "仓库包含不受支持的文件类型：{}",
-                display_path(&path)
-            ));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::collect_files::MSG_6,
+            )
+            .with_param("value", display_path(&path)));
         }
     }
     Ok(())
@@ -1049,7 +1164,7 @@ fn is_database_sidecar(relative: &Path) -> bool {
 ///
 /// 复制只按白名单写文件，多出来的目录或文件说明复制写错了位置。这一遍独立于清单
 /// 本身，清单自己写错时也能被它挡住。
-fn collect_artwork_copy_strays(copy_root: &Path) -> Result<Vec<PathBuf>, String> {
+fn collect_artwork_copy_strays(copy_root: &Path) -> Result<Vec<PathBuf>, AppError> {
     let mut strays = Vec::new();
     collect_artwork_copy_stray_entries(copy_root, copy_root, &mut strays)?;
     Ok(strays)
@@ -1059,11 +1174,21 @@ fn collect_artwork_copy_stray_entries(
     copy_root: &Path,
     directory: &Path,
     strays: &mut Vec<PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取外置作品副本目录：{error}"))?
+        .map_err(|error| {
+            AppError::io(
+                keys::errors::backup::repository_backup::COLLECT_ARTWORK_COPY_STRAY_ENTRIES,
+            )
+            .with_param("error", error)
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("无法读取外置作品副本目录项：{error}"))?;
+        .map_err(|error| {
+            AppError::io(
+                keys::errors::backup::repository_backup::collect_artwork_copy_stray_entries::MSG_2,
+            )
+            .with_param("error", error)
+        })?;
     for entry in entries {
         let path = entry.path();
         let Ok(metadata) = fs::symlink_metadata(&path) else {
@@ -1124,45 +1249,58 @@ fn copy_file_stable(
     target: &Path,
     cancel: &CancelToken,
     mut on_progress: impl FnMut(u64),
-) -> Result<FileDigests, String> {
-    let before = source
-        .metadata()
-        .map_err(|error| format!("无法读取仓库文件属性：{error}"))?;
-    let mut input = File::open(source).map_err(|error| format!("无法读取仓库文件：{error}"))?;
+) -> Result<FileDigests, AppError> {
+    let before = source.metadata().map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::COPY_FILE_STABLE)
+            .with_param("error", error)
+    })?;
+    let mut input = File::open(source).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_2)
+            .with_param("error", error)
+    })?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
-        .map_err(|error| format!("无法创建备份文件：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_3)
+                .with_param("error", error)
+        })?;
     let mut buffer = vec![0_u8; copy_buffer_size()];
     let mut digests = digest::SamplingDigest::new();
     let mut copied = 0_u64;
     loop {
         ensure_not_cancelled(cancel)?;
-        let read = input
-            .read(&mut buffer)
-            .map_err(|error| format!("无法读取仓库文件：{error}"))?;
+        let read = input.read(&mut buffer).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_2)
+                .with_param("error", error)
+        })?;
         if read == 0 {
             break;
         }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|error| format!("无法写入备份文件：{error}"))?;
+        output.write_all(&buffer[..read]).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_4)
+                .with_param("error", error)
+        })?;
         digests.update(&buffer[..read]);
         copied = copied.saturating_add(read as u64);
         on_progress(read as u64);
     }
-    output
-        .sync_all()
-        .map_err(|error| format!("无法同步备份文件：{error}"))?;
-    let after = source
-        .metadata()
-        .map_err(|error| format!("无法复核仓库文件属性：{error}"))?;
+    output.sync_all().map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::copy_file_stable::MSG_5)
+            .with_param("error", error)
+    })?;
+    let after = source.metadata().map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::copy_file_stable::MSG_6)
+            .with_param("error", error)
+    })?;
     if before.len() != copied
         || before.len() != after.len()
         || before.modified().ok() != after.modified().ok()
     {
-        return Err("仓库文件在备份期间发生变化，本次操作已取消".into());
+        return Err(AppError::cancelled(
+            keys::errors::backup::repository_backup::copy_file_stable::MSG_7,
+        ));
     }
     let (sha256, sample_sha256) = digests.finish(copied);
     Ok(FileDigests {
@@ -1172,7 +1310,7 @@ fn copy_file_stable(
     })
 }
 
-fn remove_database_sidecars(root: &Path) -> Result<(), String> {
+fn remove_database_sidecars(root: &Path) -> Result<(), AppError> {
     let mut databases = vec![storage::database_path(root)];
     if storage::is_split_repository(root)? {
         // 副本里只有仓库目录内的作品库；按外置作品的绝对路径清理会删到用户的源库。
@@ -1185,48 +1323,75 @@ fn remove_database_sidecars(root: &Path) -> Result<(), String> {
         // 新增后缀不会漏掉。
         for path in storage::database_files(&database).into_iter().skip(1) {
             if path.exists() {
-                fs::remove_file(&path)
-                    .map_err(|error| format!("无法清理备份数据库临时文件：{error}"))?;
+                fs::remove_file(&path).map_err(|error| {
+                    AppError::internal(
+                        keys::errors::backup::repository_backup::REMOVE_DATABASE_SIDECARS,
+                    )
+                    .with_param("error", error)
+                })?;
             }
         }
     }
     Ok(())
 }
 
-fn sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("无法读取备份文件：{error}"))?;
+fn sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, AppError> {
+    let mut file = File::open(path).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::COMPUTE).with_param("error", error)
+    })?;
     digest::sha256_reader(&mut file, || cancel.is_cancelled()).map_err(|error| match error {
-        digest::DigestError::Io(error) => format!("无法校验备份文件：{error}"),
-        digest::DigestError::Cancelled => "备份操作已取消".into(),
+        digest::DigestError::Io(error) => {
+            AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
+                .with_param("error", error)
+        }
+        digest::DigestError::Cancelled => {
+            AppError::cancelled(keys::errors::common::OPERATION_CANCELLED)
+        }
     })
 }
 
 /// 只重读首尾各 64 KiB 的抽样摘要，口径与复制阶段的 [`digest::SamplingDigest`] 一致。
-fn sample_sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, String> {
+fn sample_sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, AppError> {
     ensure_not_cancelled(cancel)?;
     let bytes = path
         .metadata()
-        .map_err(|error| format!("无法读取备份文件属性：{error}"))?
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::SAMPLE_SHA256_FILE)
+                .with_param("error", error)
+        })?
         .len();
-    let mut file = File::open(path).map_err(|error| format!("无法读取备份文件：{error}"))?;
-    let (head, tail) = digest::read_sample(&mut file, bytes)
-        .map_err(|error| format!("无法校验备份文件：{error}"))?;
+    let mut file = File::open(path).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::COMPUTE).with_param("error", error)
+    })?;
+    let (head, tail) = digest::read_sample(&mut file, bytes).map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
+            .with_param("error", error)
+    })?;
     ensure_not_cancelled(cancel)?;
     Ok(digest::sample_sha256(&head, &tail))
 }
 
-fn write_manifest(bundle: &Path, manifest: &RepositoryBackupManifest) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(manifest)
-        .map_err(|error| format!("无法生成备份校验清单：{error}"))?;
+fn write_manifest(bundle: &Path, manifest: &RepositoryBackupManifest) -> Result<(), AppError> {
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::WRITE_MANIFEST)
+            .with_param("error", error)
+    })?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(bundle.join(MANIFEST_NAME))
-        .map_err(|error| format!("无法创建备份校验清单：{error}"))?;
-    file.write_all(&bytes)
-        .map_err(|error| format!("无法写入备份校验清单：{error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("无法同步备份校验清单：{error}"))
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::write_manifest::MSG_2)
+                .with_param("error", error)
+        })?;
+    file.write_all(&bytes).map_err(|error| {
+        AppError::io(keys::errors::backup::repository_backup::write_manifest::MSG_3)
+            .with_param("error", error)
+    })?;
+    file.sync_all().map_err(|error| {
+        AppError::internal(keys::errors::backup::repository_backup::write_manifest::MSG_4)
+            .with_param("error", error)
+    })
 }
 
 fn verify_backup_bundle(
@@ -1234,12 +1399,16 @@ fn verify_backup_bundle(
     cancel: &CancelToken,
     mode: BackupVerificationMode,
     mut progress: impl FnMut(u64, u64),
-) -> Result<(), String> {
-    let manifest: RepositoryBackupManifest = serde_json::from_slice(
-        &fs::read(bundle.join(MANIFEST_NAME))
-            .map_err(|error| format!("无法读取备份校验清单：{error}"))?,
-    )
-    .map_err(|error| format!("无法解析备份校验清单：{error}"))?;
+) -> Result<(), AppError> {
+    let manifest: RepositoryBackupManifest =
+        serde_json::from_slice(&fs::read(bundle.join(MANIFEST_NAME)).map_err(|error| {
+            AppError::io(keys::errors::backup::repository_backup::VERIFY_BACKUP_BUNDLE)
+                .with_param("error", error)
+        })?)
+        .map_err(|error| {
+            AppError::internal(keys::errors::backup::repository_backup::verify_backup_bundle::MSG_2)
+                .with_param("error", error)
+        })?;
     if manifest.format != BACKUP_FORMAT
         || !matches!(
             manifest.format_version,
@@ -1247,7 +1416,9 @@ fn verify_backup_bundle(
         )
         || manifest.repository_directory != REPOSITORY_DIRECTORY
     {
-        return Err("备份校验清单格式不受支持".into());
+        return Err(AppError::internal(
+            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_3,
+        ));
     }
     let repository = bundle.join(REPOSITORY_DIRECTORY);
     let actual_files = collect_repository_files(&repository)?;
@@ -1261,7 +1432,9 @@ fn verify_backup_bundle(
         .map(|file| file.path.clone())
         .collect::<HashSet<_>>();
     if actual_paths != expected_paths {
-        return Err("备份文件集合与校验清单不匹配".into());
+        return Err(AppError::conflict(
+            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_4,
+        ));
     }
     let mut total_bytes = 0_u64;
     let mut total_files = manifest.files.len() as u64;
@@ -1280,15 +1453,21 @@ fn verify_backup_bundle(
             .filter(|entry| !entry.included)
             .count() as u64;
         if excluded != manifest.excluded_external_artwork_count {
-            return Err("备份校验清单的外置作品统计不一致".into());
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_5,
+            ));
         }
     } else if !manifest.external_artworks.is_empty() {
-        return Err("备份校验清单格式不受支持".into());
+        return Err(AppError::internal(
+            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_3,
+        ));
     }
     // 清单记的总文件数必须与逐文件统计一致：只判“不小于”会让被篡改或损坏的
     // 偏大计数通过校验，界面随后显示错误的文件数。
     if manifest.file_count != total_files {
-        return Err("备份校验清单的文件总数不一致".into());
+        return Err(AppError::internal(
+            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_6,
+        ));
     }
     progress(0, total_files);
     for (index, entry) in manifest.files.iter().enumerate() {
@@ -1296,7 +1475,10 @@ fn verify_backup_bundle(
         let path = storage::resolve_path(&repository, &entry.path)?;
         let bytes = path
             .metadata()
-            .map_err(|error| format!("无法读取备份文件属性：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::backup::repository_backup::SAMPLE_SHA256_FILE)
+                    .with_param("error", error)
+            })?
             .len();
         let digest_matches = match mode {
             BackupVerificationMode::Sample => {
@@ -1307,11 +1489,16 @@ fn verify_backup_bundle(
             }
         };
         if bytes != entry.bytes || !digest_matches {
-            return Err(format!("备份文件校验失败：{}", entry.path));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_7,
+            )
+            .with_param("value", &entry.path));
         }
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+        total_bytes = total_bytes.checked_add(bytes).ok_or_else(|| {
+            AppError::invalid_input(
+                keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+            )
+        })?;
         progress(index as u64 + 1, total_files);
     }
 
@@ -1324,19 +1511,24 @@ fn verify_backup_bundle(
         ensure_not_cancelled(cancel)?;
         if !external.included {
             if external.backup_directory.is_some() || !external.files.is_empty() {
-                return Err("备份校验清单的外置作品记录不一致".into());
+                return Err(AppError::internal(
+                    keys::errors::backup::repository_backup::verify_backup_bundle::MSG_8,
+                ));
             }
             continue;
         }
         let Some(directory) = external.backup_directory.as_deref() else {
-            return Err(format!(
-                "备份校验清单缺少外置作品 {} 的目录记录",
-                external.artwork_id
-            ));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_9,
+            )
+            .with_param("value", &external.artwork_id));
         };
         let artwork_copy = storage::resolve_path(bundle, directory)?;
         if !artwork_copy.is_dir() {
-            return Err(format!("备份缺少外置作品 {} 的副本", external.artwork_id));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_10,
+            )
+            .with_param("value", &external.artwork_id));
         }
         // 作品根走自己的受管白名单（与复制阶段同一份），不套仓库目录那套全量遍历；
         // 清单之外的条目由下面的白名单兜底单独复核。
@@ -1353,17 +1545,17 @@ fn verify_backup_bundle(
             .map(|file| file.path.clone())
             .collect::<HashSet<_>>();
         if actual_paths != expected_paths || external.file_count != external.files.len() as u64 {
-            return Err(format!(
-                "备份的外置作品 {} 文件集合与校验清单不匹配",
-                external.artwork_id
-            ));
+            return Err(AppError::conflict(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_11,
+            )
+            .with_param("value", &external.artwork_id));
         }
         if let Some(stray) = collect_artwork_copy_strays(&artwork_copy)?.first() {
-            return Err(format!(
-                "备份的外置作品 {} 含清单之外的条目：{}",
-                external.artwork_id,
-                display_path(stray)
-            ));
+            return Err(AppError::internal(
+                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_12,
+            )
+            .with_param("value", &external.artwork_id)
+            .with_param("value2", display_path(stray)));
         }
         verify_external_artwork_copy(
             &artwork_copy,
@@ -1375,7 +1567,10 @@ fn verify_backup_bundle(
             let path = storage::resolve_path(&artwork_copy, &entry.path)?;
             let bytes = path
                 .metadata()
-                .map_err(|error| format!("无法读取备份文件属性：{error}"))?
+                .map_err(|error| {
+                    AppError::io(keys::errors::backup::repository_backup::SAMPLE_SHA256_FILE)
+                        .with_param("error", error)
+                })?
                 .len();
             let digest_matches = match mode {
                 BackupVerificationMode::Sample => {
@@ -1386,27 +1581,34 @@ fn verify_backup_bundle(
                 }
             };
             if bytes != entry.bytes || !digest_matches {
-                return Err(format!(
-                    "备份的外置作品 {} 校验失败：{}",
-                    external.artwork_id, entry.path
-                ));
+                return Err(AppError::internal(
+                    keys::errors::backup::repository_backup::verify_backup_bundle::MSG_13,
+                )
+                .with_param("value", &external.artwork_id)
+                .with_param("value2", &entry.path));
             }
-            total_bytes = total_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| "备份文件总大小超出支持范围".to_owned())?;
+            total_bytes = total_bytes.checked_add(bytes).ok_or_else(|| {
+                AppError::invalid_input(
+                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                )
+            })?;
             verified = verified.saturating_add(1);
             progress(verified, total_files);
         }
     }
     if verified != total_files || total_bytes != manifest.total_bytes {
-        return Err("备份文件总大小与校验清单不匹配".into());
+        return Err(AppError::conflict(
+            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_14,
+        ));
     }
     Ok(())
 }
 
-fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), String> {
+fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), AppError> {
     if cancel.is_cancelled() {
-        Err("备份操作已取消".into())
+        Err(AppError::cancelled(
+            keys::errors::app::usecases::backup::BACKUP_ERROR,
+        ))
     } else {
         Ok(())
     }
@@ -1478,9 +1680,9 @@ mod tests {
 
         let error = collect_repository_files(temp.path()).unwrap_err();
 
-        assert!(error.contains("符号链接"), "{error}");
+        assert!(error.to_string().contains("符号链接"), "{error}");
         assert!(
-            error.contains("linked"),
+            error.to_string().contains("linked"),
             "拒绝时必须点名是哪个条目：{error}"
         );
     }
@@ -1537,8 +1739,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(attempts, 5);
         assert!(staging.is_dir());
-        assert!(error.contains("staging="));
-        assert!(error.contains("final="));
+        assert!(error.to_string().contains("staging="));
+        assert!(error.to_string().contains("final="));
     }
 
     use super::*;
@@ -1547,7 +1749,7 @@ mod tests {
         root: &Path,
         destination: &Path,
         cancel: &CancelToken,
-    ) -> Result<RepositoryBackupReport, String> {
+    ) -> Result<RepositoryBackupReport, AppError> {
         create_repository_backup(
             root,
             destination,
@@ -1621,8 +1823,11 @@ mod tests {
         let options = RepositoryBackupOptions::with_external_artworks(Some(vec![artwork_id]));
         let error = resolve_external_selection(&fixture.root, &options).unwrap_err();
         // 不可用的原因要落到具体那一档，用户才知道该插盘还是该重新定位。
-        assert!(error.contains("作品文件夹不在"), "{error}");
-        assert!(error.contains("取消勾选"), "要给出可行动的选择：{error}");
+        assert!(error.to_string().contains("作品文件夹不在"), "{error}");
+        assert!(
+            error.to_string().contains("取消勾选"),
+            "要给出可行动的选择：{error}"
+        );
     }
 
     /// “文件夹还在、作品库没了”同样不可达：不能被默认勾选，否则复制受管条目
@@ -1747,7 +1952,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.contains("清单之外的条目"), "{error}");
+        assert!(error.to_string().contains("清单之外的条目"), "{error}");
     }
 
     fn read_manifest(bundle: &Path) -> RepositoryBackupManifest {
@@ -1889,7 +2094,10 @@ mod tests {
 
         let error = backup_to(&root, &destination, &CancelToken::standalone()).unwrap_err();
 
-        assert!(error.contains("不能位于作品仓库内部"), "{error}");
+        assert!(
+            error.to_string().contains("不能位于作品仓库内部"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1938,8 +2146,8 @@ mod tests {
         });
         let error = backup_to(&root, &destination, &cancel).unwrap_err();
 
-        assert!(error.contains("已取消"), "{error}");
-        assert!(error.contains("临时备份已清理"), "{error}");
+        assert!(error.to_string().contains("已取消"), "{error}");
+        assert!(error.to_string().contains("临时备份已清理"), "{error}");
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     }
 
@@ -1968,7 +2176,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("校验失败"), "{error}");
+        assert!(error.to_string().contains("校验失败"), "{error}");
     }
 
     /// 清单记的文件总数是界面显示的值；只判“不小于”会让偏大的损坏或被篡改计数
@@ -2001,7 +2209,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("文件总数不一致"), "{error}");
+        assert!(error.to_string().contains("文件总数不一致"), "{error}");
     }
 
     fn staging_directory(parent: &Path) -> PathBuf {
@@ -2145,7 +2353,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.contains("校验失败"), "{error}");
+        assert!(error.to_string().contains("校验失败"), "{error}");
 
         // 改首字节：抽样复核必须发现。
         bytes[0] ^= 0xff;
@@ -2157,7 +2365,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.contains("校验失败"), "{error}");
+        assert!(error.to_string().contains("校验失败"), "{error}");
     }
 
     struct MockIntegrityProvider;
@@ -2168,7 +2376,7 @@ mod tests {
             _root: &Path,
             _cancel: &CancelToken,
             progress: &mut dyn FnMut(&str, u64, u64),
-        ) -> Result<crate::contracts::BackupIntegrityReport, String> {
+        ) -> Result<crate::contracts::BackupIntegrityReport, AppError> {
             progress("mock verify", 1, 1);
             Ok(crate::contracts::BackupIntegrityReport {
                 history_nodes: 7,

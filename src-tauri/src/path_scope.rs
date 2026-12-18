@@ -13,6 +13,7 @@
 
 use std::path::Path;
 
+use crate::error::{keys, AppError};
 use tauri_plugin_fs::FsExt;
 
 /// 路径授权来源。
@@ -31,9 +32,12 @@ pub(crate) fn ensure_authorized(
     scope: &impl PathAuthorization,
     path: &Path,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if path.as_os_str().is_empty() || !scope.is_path_authorized(path) {
-        return Err(format!("{label}未由文件选择器授权，请重新选择"));
+        return Err(
+            AppError::internal(keys::errors::path_scope::ENSURE_AUTHORIZED)
+                .with_param("label", label),
+        );
     }
     Ok(())
 }
@@ -42,11 +46,10 @@ pub(crate) fn ensure_authorized(
 ///
 /// 用于用户显式触发、但路径来源不是文件选择器的入口（剪贴板里的文件路径），使后续
 /// 命令仍走同一条「必须已被授权」的检查，而不是另开一条绕过检查的通道。
-pub(crate) fn authorize_path(window: &tauri::WebviewWindow, path: &Path) -> Result<(), String> {
-    window
-        .fs_scope()
-        .allow_file(path)
-        .map_err(|error| format!("无法授权该路径：{error}"))
+pub(crate) fn authorize_path(window: &tauri::WebviewWindow, path: &Path) -> Result<(), AppError> {
+    window.fs_scope().allow_file(path).map_err(|error| {
+        AppError::internal(keys::errors::path_scope::AUTHORIZE_PATH).with_param("error", error)
+    })
 }
 
 #[cfg(test)]

@@ -1,17 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
 
-/** 结构化命令错误的可选字段。v1 的 Tauri 命令仍以字符串错误拒绝；字段只在
- * 已知的结构化错误形态出现时挂到 Error 上，字符串错误保持原样，避免用户文案
- * 多出 `Error:` 前缀。 */
+/** 后端结构化文本的线上形态：keyed 对象或旧持久值/旧文案字符串。 */
+export type UiText = string | { key: string; params?: Record<string, string> };
+
+/** 结构化命令错误的可选字段。命令出口统一返回 `CommandError` 后，前端把
+ * `code` / `kind` / `retryable` / `operationId` / `text` 挂到 Error 上；
+ * 旧字符串错误保持原样，避免用户文案多出 `Error:` 前缀。 */
 export interface CommandErrorFields {
   code?: string;
   kind?: string;
   retryable?: boolean;
   operationId?: string;
+  text?: UiText;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isUiText(value: unknown): value is UiText {
+  if (typeof value === "string") return true;
+  if (!isRecord(value) || typeof value.key !== "string") return false;
+  if (value.params === undefined) return true;
+  return (
+    isRecord(value.params) &&
+    Object.values(value.params).every((entry) => typeof entry === "string")
+  );
 }
 
 function normalizeCommandError(error: unknown): unknown {
@@ -21,6 +35,7 @@ function normalizeCommandError(error: unknown): unknown {
   if (typeof error.kind === "string") normalized.kind = error.kind;
   if (typeof error.retryable === "boolean") normalized.retryable = error.retryable;
   if (typeof error.operationId === "string") normalized.operationId = error.operationId;
+  if (isUiText(error.text)) normalized.text = error.text;
   return normalized;
 }
 

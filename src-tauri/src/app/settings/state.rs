@@ -15,6 +15,7 @@ use std::{
 use serde::Serialize;
 
 use crate::app::diagnostics::{self, DiagnosticsState};
+use crate::error::{keys, AppError};
 
 use super::model::AppSettings;
 use super::service::SettingsService;
@@ -146,23 +147,26 @@ impl AppState {
         )
     }
 
-    pub(crate) fn repository_path(&self) -> Result<Option<PathBuf>, String> {
+    pub(crate) fn repository_path(&self) -> Result<Option<PathBuf>, AppError> {
         self.settings.read_with(|settings| {
             let value = settings.repository_path.trim();
             (!value.is_empty()).then(|| PathBuf::from(value))
         })
     }
 
-    pub(crate) fn ready_repository_path(&self) -> Result<PathBuf, String> {
+    pub(crate) fn ready_repository_path(&self) -> Result<PathBuf, AppError> {
         let started = std::time::Instant::now();
-        let root = self.repository_path()?.ok_or("尚未配置作品仓库")?;
+        let root = self.repository_path()?.ok_or_else(|| {
+            AppError::repository_not_configured(
+                keys::errors::app::settings::state::READY_REPOSITORY_PATH,
+            )
+        })?;
         // 升级期间（或上次升级中断留下过期租约）拒绝打开仓库；读命令也走这里。
         crate::repository_lock::ensure_no_maintenance(&root)?;
         {
-            let mut validated = self
-                .validated_repository
-                .lock()
-                .map_err(|_| "仓库校验状态已损坏")?;
+            let mut validated = self.validated_repository.lock().map_err(|_| {
+                AppError::internal(keys::errors::app::settings::state::ready_repository_path::MSG_2)
+            })?;
             if validated.as_deref() == Some(root.as_path()) {
                 if let Err(error) = crate::library::check_existing(&root) {
                     *validated = None;
@@ -208,33 +212,31 @@ impl AppState {
 
     pub(crate) fn with_ready_repository<T>(
         &self,
-        operation: impl FnOnce(&Path) -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.with_ready_repository_typed(operation)
     }
 
     /// [`Self::with_ready_repository`] 的 typed 版本：锁与仓库校验失败经 `E: From<String>`
     /// 转成调用方的错误类型，业务闭包保留自己的 typed error。`OperationCoordinator` 用它
     /// 维持固定锁序（运行分类 → 仓库 lease → 仓库操作锁）。
-    pub(crate) fn with_ready_repository_typed<T, E: From<String>>(
+    pub(crate) fn with_ready_repository_typed<T>(
         &self,
-        operation: impl FnOnce(&Path) -> Result<T, E>,
-    ) -> Result<T, E> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let wait_started = std::time::Instant::now();
-        let _lease = self
-            .repository_lease
-            .read()
-            .map_err(|_| E::from("仓库租约已损坏".to_owned()))?;
-        let _operation = self
-            .repository_operation
-            .lock()
-            .map_err(|_| E::from("仓库操作锁已损坏".to_owned()))?;
+        let _lease = self.repository_lease.read().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_LEASE)
+        })?;
+        let _operation = self.repository_operation.lock().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_OPERATION)
+        })?;
         // 只在真的等待时才记录：用于判断前端卡死是否伴随仓库锁争用。
         let waited_ms = wait_started.elapsed().as_millis();
         if waited_ms > LOCK_WAIT_WARN_MS {
             log::warn!("[slow] repository mutation lock waited {waited_ms} ms");
         }
-        let root = self.ready_repository_path().map_err(E::from)?;
+        let root = self.ready_repository_path()?;
         let held_started = std::time::Instant::now();
         let result = operation(&root);
         let held_ms = held_started.elapsed().as_millis();
@@ -249,37 +251,37 @@ impl AppState {
     /// 与 [`Self::with_ready_repository_typed`] 的区别只有锁作用域：同一作品仍然
     /// 串行，不同作品可以并行。调用方必须已经取得作品写入闸门与跨作品屏障的共享
     /// 权；这里只保证仓库 lease、作品操作锁与仓库就绪校验。
-    pub(crate) fn with_artwork_repository_typed<T, E: From<String>>(
+    pub(crate) fn with_artwork_repository_typed<T>(
         &self,
         artwork_id: &str,
-        operation: impl FnOnce(&Path) -> Result<T, E>,
-    ) -> Result<T, E> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         if artwork_id.trim().is_empty() {
-            return Err(E::from("作品 ID 不能为空".to_owned()));
+            return Err(AppError::invalid_input(
+                keys::errors::app::settings::state::EMPTY_ARTWORK_ID,
+            ));
         }
         let wait_started = std::time::Instant::now();
-        let _lease = self
-            .repository_lease
-            .read()
-            .map_err(|_| E::from("仓库租约已损坏".to_owned()))?;
+        let _lease = self.repository_lease.read().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_LEASE)
+        })?;
         let artwork_lock = {
-            let mut locks = self
-                .artwork_operations
-                .lock()
-                .map_err(|_| E::from("作品操作锁已损坏".to_owned()))?;
+            let mut locks = self.artwork_operations.lock().map_err(|_| {
+                AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_ARTWORK)
+            })?;
             locks
                 .entry(artwork_id.to_owned())
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .clone()
         };
-        let _operation = artwork_lock
-            .lock()
-            .map_err(|_| E::from("作品操作锁已损坏".to_owned()))?;
+        let _operation = artwork_lock.lock().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_ARTWORK)
+        })?;
         let waited_ms = wait_started.elapsed().as_millis();
         if waited_ms > LOCK_WAIT_WARN_MS {
             log::warn!("[slow] artwork mutation lock waited {waited_ms} ms (artwork={artwork_id})");
         }
-        let root = self.ready_repository_path().map_err(E::from)?;
+        let root = self.ready_repository_path()?;
         let held_started = std::time::Instant::now();
         let result = operation(&root);
         let held_ms = held_started.elapsed().as_millis();
@@ -298,8 +300,8 @@ impl AppState {
     /// 看到一致状态。
     pub(crate) fn with_repository_read<T>(
         &self,
-        operation: impl FnOnce(&Path) -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.with_repository_read_labeled("", operation)
     }
 
@@ -311,17 +313,17 @@ impl AppState {
     pub(crate) fn with_repository_read_labeled<T>(
         &self,
         label: &str,
-        operation: impl FnOnce(&Path) -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.with_repository_read_labeled_typed(label, operation)
     }
 
     /// [`Self::with_repository_read_labeled`] 的 typed 版本。
-    pub(crate) fn with_repository_read_labeled_typed<T, E: From<String>>(
+    pub(crate) fn with_repository_read_labeled_typed<T>(
         &self,
         label: &str,
-        operation: impl FnOnce(&Path) -> Result<T, E>,
-    ) -> Result<T, E> {
+        operation: impl FnOnce(&Path) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         // 空标签不打印括号，避免日志里出现无意义的 `()`。
         let suffix = if label.is_empty() {
             String::new()
@@ -329,15 +331,14 @@ impl AppState {
             format!(" [{label}]")
         };
         let wait_started = std::time::Instant::now();
-        let _lease = self
-            .repository_lease
-            .read()
-            .map_err(|_| E::from("仓库租约已损坏".to_owned()))?;
+        let _lease = self.repository_lease.read().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_LEASE)
+        })?;
         let waited_ms = wait_started.elapsed().as_millis();
         if waited_ms > LOCK_WAIT_WARN_MS {
             log::warn!("[slow] repository read lease waited {waited_ms} ms{suffix}");
         }
-        let root = self.ready_repository_path().map_err(E::from)?;
+        let root = self.ready_repository_path()?;
         let ran_started = std::time::Instant::now();
         let result = operation(&root);
         let ran_ms = ran_started.elapsed().as_millis();
@@ -350,26 +351,24 @@ impl AppState {
     #[cfg(test)]
     fn with_repository_switch<T>(
         &self,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.with_repository_switch_typed(operation)
     }
 
     /// 设置保存专用的 typed 版本：在同一临界区里替换仓库路径并写设置；协调器先取得
     /// 运行分类锁，再进入这里取写租约。非 typed 的 `with_repository_switch` 只供测试
     /// 使用（`#[cfg(test)]`）。
-    pub(crate) fn with_repository_switch_typed<T, E: From<String>>(
+    pub(crate) fn with_repository_switch_typed<T>(
         &self,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
-        let _lease = self
-            .repository_lease
-            .write()
-            .map_err(|_| E::from("仓库租约已损坏".to_owned()))?;
-        let _operation = self
-            .repository_operation
-            .lock()
-            .map_err(|_| E::from("仓库操作锁已损坏".to_owned()))?;
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let _lease = self.repository_lease.write().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_LEASE)
+        })?;
+        let _operation = self.repository_operation.lock().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::LOCK_POISONED_OPERATION)
+        })?;
         operation()
     }
 
@@ -385,16 +384,19 @@ impl AppState {
         self.settings.path()
     }
 
-    pub(crate) fn clear_warning(&self) -> Result<(), String> {
-        *self.warning.write().map_err(|_| "设置警告状态已损坏")? = None;
+    pub(crate) fn clear_warning(&self) -> Result<(), AppError> {
+        *self
+            .warning
+            .write()
+            .map_err(|_| AppError::internal(keys::errors::app::settings::state::CLEAR_WARNING))? =
+            None;
         Ok(())
     }
 
-    pub(crate) fn set_validated_repository(&self, root: Option<PathBuf>) -> Result<(), String> {
-        *self
-            .validated_repository
-            .lock()
-            .map_err(|_| "仓库校验状态已损坏")? = root;
+    pub(crate) fn set_validated_repository(&self, root: Option<PathBuf>) -> Result<(), AppError> {
+        *self.validated_repository.lock().map_err(|_| {
+            AppError::internal(keys::errors::app::settings::state::ready_repository_path::MSG_2)
+        })? = root;
         Ok(())
     }
 
@@ -521,15 +523,18 @@ pub(crate) struct SettingsSnapshot {
 
 /// 只读取设置文件与进程状态，不触碰仓库；仓库派生的两个计数留空，由调用方在
 /// 仓库读租约内补齐。
-pub(crate) fn snapshot_without_repository(state: &AppState) -> Result<SettingsSnapshot, String> {
+pub(crate) fn snapshot_without_repository(state: &AppState) -> Result<SettingsSnapshot, AppError> {
     Ok(SettingsSnapshot {
-        settings: state.settings.read().map_err(|_| "设置状态已损坏")?,
+        settings: state
+            .settings
+            .read()
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))?,
         settings_path: state.settings_path().to_string_lossy().into_owned(),
         log_directory: state.log_directory.to_string_lossy().into_owned(),
         warning: state
             .warning
             .read()
-            .map_err(|_| "设置警告状态已损坏")?
+            .map_err(|_| AppError::internal(keys::errors::app::settings::state::CLEAR_WARNING))?
             .clone(),
         automatic_backup_file_count: None,
         idle_integrity_pending_count: None,
@@ -548,7 +553,7 @@ pub(crate) fn repository_counts(root: &Path) -> (Option<usize>, Option<usize>) {
 ///
 /// 只给已在仓库切换写租约内的设置保存使用——那里不能再取一次读租约；命令层的设置
 /// 读取走 `usecases::settings::snapshot_for_command` 的读租约路径。
-pub(crate) fn snapshot(state: &AppState) -> Result<SettingsSnapshot, String> {
+pub(crate) fn snapshot(state: &AppState) -> Result<SettingsSnapshot, AppError> {
     let mut snapshot = snapshot_without_repository(state)?;
     // 两个计数共用一次仓库就绪校验：`ready_repository_path` 每次都做一遍轻量
     // format/version 检查，同一份快照里没必要跑两遍。
@@ -603,7 +608,7 @@ mod tests {
             )
             .unwrap();
         let error = state.ready_repository_path().unwrap_err();
-        assert!(error.contains("更新版本"), "{error}");
+        assert!(error.to_string().contains("更新版本"), "{error}");
         assert_eq!(crate::library::take_integrity_check_count(), 0);
 
         crate::storage::open_repository(&root)
@@ -624,7 +629,10 @@ mod tests {
             )
             .unwrap();
         let error = state.ready_repository_path().unwrap_err();
-        assert!(error.contains("不是 Lilith Artworks 仓库"), "{error}");
+        assert!(
+            error.to_string().contains("不是 Lilith Artworks 仓库"),
+            "{error}"
+        );
         assert_eq!(crate::library::take_integrity_check_count(), 0);
     }
 
@@ -657,7 +665,7 @@ mod tests {
                     first_entered.send("a").unwrap();
                     release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                     first_done.send(()).unwrap();
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 })
                 .unwrap();
         });
@@ -672,7 +680,7 @@ mod tests {
             second
                 .with_artwork_repository_typed("artwork-b", |_| {
                     second_entered.send("b").unwrap();
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 })
                 .unwrap();
         });
@@ -690,7 +698,7 @@ mod tests {
             third
                 .with_artwork_repository_typed("artwork-a", |_| {
                     same_entered_tx.send(()).unwrap();
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 })
                 .unwrap();
         });

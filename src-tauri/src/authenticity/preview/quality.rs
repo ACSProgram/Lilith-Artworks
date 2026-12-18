@@ -2,13 +2,14 @@
 //!
 //! 参数的归一化、缓存令牌与渲染本身与签名发布共用 `rendition`；本模块只补充预览
 //! 需要的基础缩略图（原图 PNG、导出图 JPEG）和返回结构。
+use crate::error::AppError;
 
 use std::{fs, path::Path};
 
 use image::GenericImageView;
 
 use super::super::{
-    error::{AuthenticityError, AuthenticityResult},
+    error::AuthenticityResult,
     file_ops::canonical_existing_file,
     image_resource,
     model::{PublicationPreview, PublicationPreviewRequest},
@@ -24,15 +25,22 @@ pub(crate) fn preview(
     root: &Path,
     state: &AuthenticityState,
     operation: &AuthenticityOperation,
+    request: PublicationPreviewRequest,
+) -> Result<PublicationPreview, AppError> {
+    preview_inner(root, state, operation, request).map_err(AppError::from)
+}
+
+fn preview_inner(
+    root: &Path,
+    state: &AuthenticityState,
+    operation: &AuthenticityOperation,
     mut request: PublicationPreviewRequest,
 ) -> AuthenticityResult<PublicationPreview> {
     ensure_not_cancelled(operation)?;
     normalize_config(&mut request.config, &request.branch_id);
     validate_publication_config(&request.config)?;
-    let handle =
-        ArtworkHandle::new(root, request.artwork_id.trim()).map_err(AuthenticityError::message)?;
-    let target = publication_repository::publication_target(&handle, &request.branch_id)
-        .map_err(AuthenticityError::Task)?;
+    let handle = ArtworkHandle::new(root, request.artwork_id.trim())?;
+    let target = publication_repository::publication_target(&handle, &request.branch_id)?;
     let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
     let identity = rendition_identity(&target, &request.config, request.watermark_id.as_deref())?;
     let source = image_resource::open(&input)?;

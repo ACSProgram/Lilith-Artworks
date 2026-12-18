@@ -14,6 +14,7 @@
 | 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`（含根库每作品调度摘要 `schedule_summary.rs`）、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
 | 文件清理账本与两库清理队列（待清理条目、垃圾扫描、确认清理） | `docs/modules/history-and-backup.md` 的「上下文入口」与「模块边界」 | `src-tauri/src/cleanup.rs`（含根库 `cleanup_dirty` 标记） |
 | 命令执行底座：协调器锁序、长任务配额、定向取消、typed 错误分类 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/app/command_runtime/` |
+| 错误契约、i18n 文案表与生成 key 索引 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/error.rs`、`src-tauri/src/i18n/`、`src-tauri/src/app/command_runtime/error.rs`、`locales/`、`tools/ci/gen-i18n-keys.mjs`、`tools/ci/check-i18n.mjs` |
 | 跨模块中立契约：引用清单与灾备完整性 provider | `docs/architecture/overview.md` 的跨模块旁路说明 | `src-tauri/src/contracts/` |
 | 无界面命令行入口（headless，仅压力测试调用真实可执行文件） | `docs/architecture/overview.md` 的无界面入口段、`docs/guides/validation.md` 的「压力测试」 | `src-tauri/src/headless.rs` |
 | 发布、成品、C2PA、TrustMark、识别 | `docs/modules/authenticity.md` | `src/modules/authenticity/`、`src-tauri/src/authenticity/` |
@@ -44,6 +45,8 @@
 - Tauri 命令是薄适配器：仓库入口统一经 `OperationCoordinator` 与 `CommandContext`，业务入口
   放在 `src-tauri/src/app/usecases/`，GUI 与 headless 共享；跨领域流程由 `app/workflows.rs`
   编排。分层见 `docs/architecture/overview.md` 的「命令执行底座」。
+- 跨模块公开函数返回 `AppError`，Tauri 命令边界返回 `CommandError`；错误文案只写入
+  `locales/` 并引用生成的 `keys::*` 常量，不在错误通道里按中文文案分类或拼接用户文案。
 - `api.ts` 的调用方：读取、mutation 与运行状态由各自 controller 负责；素材板的窗口全屏、
   导出目录选择与渲染器纹理读写是直接调用它的无状态路径。controller 的请求代次、busy/错误上报
   与事件订阅分别来自 `useRequestEpoch.ts`、`useAsyncOperation.ts` 与

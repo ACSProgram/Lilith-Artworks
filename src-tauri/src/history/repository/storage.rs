@@ -7,6 +7,7 @@ use std::{fs, path::PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -34,7 +35,7 @@ pub(super) const STORAGE_METADATA_SET: &str = "delta_path = (SELECT edge.delta_p
 pub(crate) fn load_thumbnail(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<Option<(Vec<u8>, i64)>, String> {
+) -> Result<Option<(Vec<u8>, i64)>, AppError> {
     let stored: Option<(Option<Vec<u8>>, Option<i64>)> = handle
         .open_data()?
         .query_row(
@@ -59,7 +60,7 @@ pub(crate) fn store_thumbnail(
     history_id: &str,
     bytes: &[u8],
     version: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let changed = handle
         .open_data()?
         .execute(
@@ -68,7 +69,10 @@ pub(crate) fn store_thumbnail(
         )
         .map_err(storage::database_error)?;
     if changed == 0 {
-        return Err(format!("找不到历史节点 {history_id}"));
+        return Err(AppError::not_found(
+            keys::errors::history::repository::storage::STORE_THUMBNAIL,
+        )
+        .with_param("historyId", history_id));
     }
     Ok(())
 }
@@ -87,7 +91,7 @@ pub(crate) fn store_thumbnail(
 pub(super) fn refresh_storage_metadata(
     connection: &Connection,
     history_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     connection
         .execute(
             &format!(
@@ -119,7 +123,7 @@ pub(crate) fn set_snapshot(
     relative_path: &str,
     file_size: u64,
     checkpoint: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let previous: Option<(Option<String>, String)> = transaction
@@ -131,7 +135,9 @@ pub(crate) fn set_snapshot(
         .optional()
         .map_err(storage::database_error)?;
     let Some((previous, artwork_id)) = previous else {
-        return Err("找不到历史节点".into());
+        return Err(AppError::not_found(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+        ));
     };
     let changed = transaction
         .execute(
@@ -141,13 +147,17 @@ pub(crate) fn set_snapshot(
             params![
                 history_id,
                 relative_path,
-                i64::try_from(file_size).map_err(|_| "checkpoint 文件大小超出范围")?,
+                i64::try_from(file_size).map_err(|_| AppError::invalid_input(
+                    keys::errors::history::repository::storage::SET_SNAPSHOT
+                ))?,
                 i64::from(checkpoint)
             ],
         )
         .map_err(storage::database_error)?;
     if changed == 0 {
-        return Err("找不到历史节点".into());
+        return Err(AppError::not_found(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+        ));
     }
     // snapshot 替换改变了该节点的物化起点，按作品粗粒度让校验状态失效。
     clear_artwork_verification(&transaction, &artwork_id)?;
@@ -182,11 +192,13 @@ pub(crate) fn artwork_directory(handle: &ArtworkHandle) -> PathBuf {
 ///
 /// 目录清单从 [`storage::ARTWORK_MANAGED_DIRECTORIES`] 派生：新增一个受管目录时这里
 /// 自动跟上，不再漏建。作品库主文件不是目录，不在这一份清单里。
-pub(crate) fn ensure_directories(handle: &ArtworkHandle) -> Result<(), String> {
+pub(crate) fn ensure_directories(handle: &ArtworkHandle) -> Result<(), AppError> {
     let directory = artwork_directory(handle);
     for name in storage::ARTWORK_MANAGED_DIRECTORIES {
-        fs::create_dir_all(directory.join(name))
-            .map_err(|error| format!("无法创建 Artwork 存储目录：{error}"))?;
+        fs::create_dir_all(directory.join(name)).map_err(|error| {
+            AppError::io(keys::errors::history::repository::storage::ENSURE_DIRECTORIES)
+                .with_param("error", error)
+        })?;
     }
     Ok(())
 }

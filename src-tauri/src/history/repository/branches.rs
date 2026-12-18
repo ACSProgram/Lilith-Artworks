@@ -7,6 +7,7 @@ use std::path::Path;
 
 use rusqlite::{params, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::history::{
     classify_verify_failure, ArtworkBranch, ArtworkHistory, BranchRecord, CheckMode, HistoryNode,
     NodeVerifyIssue,
@@ -15,7 +16,7 @@ use crate::storage::{self, ArtworkHandle};
 
 use super::super::verification_repository::{derive_branch_verification, node_verification_states};
 
-pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, String> {
+pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, AppError> {
     let artwork_id = handle.artwork_id();
     // 作品标题属于作品树（根级数据），与历史图分开读取：拆库后前者留在根库，
     // 后者进作品库。
@@ -28,7 +29,9 @@ pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, String> {
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or("找不到 Artwork")?;
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::history::deletion_repository::RESET_ARTWORK_HISTORY)
+        })?;
     let connection = handle.open_data()?;
     let mut branch_statement = connection
         .prepare(
@@ -144,7 +147,7 @@ pub(crate) fn create_branch(
     title: &str,
     source_path: &Path,
     backup_quick_enabled: bool,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     storage::validate_title(title, "分支标题")?;
     let artwork_id = handle.artwork_id();
     let (source_display, source_key) =
@@ -162,7 +165,9 @@ pub(crate) fn create_branch(
         )
         .map_err(storage::database_error)?;
     if !origin_matches {
-        return Err("fork 起点不存在或属于其他 Artwork".into());
+        return Err(AppError::not_found(
+            keys::errors::history::repository::branches::CREATE_BRANCH,
+        ));
     }
     let id = storage::new_id();
     let now = storage::now_ms()?;
@@ -188,7 +193,9 @@ pub(crate) fn create_branch(
                 .to_string()
                 .contains("branches.artwork_id, branches.source_path_key")
             {
-                "同一 Artwork 的每个分支必须使用不同的工作文件路径".into()
+                AppError::conflict(
+                    keys::errors::history::repository::branches::DUPLICATE_SOURCE_PATH,
+                )
             } else {
                 storage::database_error(error)
             }
@@ -213,10 +220,12 @@ pub(crate) fn update_branch(
     interval_minutes: u32,
     quick_enabled: bool,
     source_path: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     storage::validate_title(title, "分支标题")?;
     if !(1..=10_080).contains(&interval_minutes) {
-        return Err("自动备份间隔必须在 1 到 10080 分钟之间".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::repository::branches::UPDATE_BRANCH,
+        ));
     }
     // `Some("")` 清除工作文件路径（界面上的“清除工作文件路径”按钮），`None` 表示本次不改路径。
     let normalized_source = match source_path {
@@ -238,7 +247,9 @@ pub(crate) fn update_branch(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "找不到分支".to_owned())?;
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::authenticity::repository::DEFAULT_CONFIG)
+        })?;
     let (artwork_id, current_source) = branch;
     let effective_source = normalized_source
         .as_ref()
@@ -255,7 +266,9 @@ pub(crate) fn update_branch(
             )
             .map_err(storage::database_error)?;
         if conflicting {
-            return Err("同一 Artwork 只能有一个分支不设置工作文件".into());
+            return Err(AppError::internal(
+                keys::errors::history::repository::branches::update_branch::MSG_2,
+            ));
         }
     }
     // 没有工作文件就没有可读取的源，自动备份必须保持关闭：前端置灰只是提示，
@@ -299,13 +312,17 @@ pub(crate) fn update_branch(
                 .to_string()
                 .contains("branches.artwork_id, branches.source_path_key")
             {
-                "同一 Artwork 的每个分支必须使用不同的工作文件路径".into()
+                AppError::conflict(
+                    keys::errors::history::repository::branches::DUPLICATE_SOURCE_PATH,
+                )
             } else {
                 storage::database_error(error)
             }
         })?;
     if changed == 0 {
-        Err("找不到分支".into())
+        Err(AppError::not_found(
+            keys::errors::authenticity::repository::DEFAULT_CONFIG,
+        ))
     } else {
         transaction.commit().map_err(storage::database_error)?;
         crate::projection::apply_after_write(handle);
@@ -313,7 +330,10 @@ pub(crate) fn update_branch(
     }
 }
 
-pub(crate) fn load_branch(handle: &ArtworkHandle, branch_id: &str) -> Result<BranchRecord, String> {
+pub(crate) fn load_branch(
+    handle: &ArtworkHandle,
+    branch_id: &str,
+) -> Result<BranchRecord, AppError> {
     let connection = handle.open_data()?;
     connection
         .query_row(
@@ -329,7 +349,7 @@ pub(crate) fn load_branch(handle: &ArtworkHandle, branch_id: &str) -> Result<Bra
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "找不到分支".into())
+        .ok_or_else(|| AppError::not_found(keys::errors::authenticity::repository::DEFAULT_CONFIG))
 }
 
 #[cfg(test)]
@@ -494,7 +514,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("数据库操作失败"), "{error}");
+        assert!(error.to_string().contains("数据库操作失败"), "{error}");
         let connection = storage::open_repository(&fixture.root).unwrap();
         let branch_count: i64 = connection
             .query_row(

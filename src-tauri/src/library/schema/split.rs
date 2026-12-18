@@ -25,6 +25,7 @@ use std::{
 
 use rusqlite::{params, Connection, TransactionBehavior};
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::{
@@ -55,7 +56,7 @@ pub(crate) struct SplitReport {
 pub(crate) fn split_v6_repository(
     source_database: &Path,
     target: &Path,
-) -> Result<SplitReport, String> {
+) -> Result<SplitReport, AppError> {
     split_v6_repository_with_progress(source_database, target, |_, _, _| Ok(()))
 }
 
@@ -66,27 +67,36 @@ pub(crate) fn split_v6_repository(
 pub(crate) fn split_v6_repository_with_progress(
     source_database: &Path,
     target: &Path,
-    mut before_artwork: impl FnMut(usize, usize, &str) -> Result<(), String>,
-) -> Result<SplitReport, String> {
+    mut before_artwork: impl FnMut(usize, usize, &str) -> Result<(), AppError>,
+) -> Result<SplitReport, AppError> {
     if !source_database.is_file() {
-        return Err(format!(
-            "拆库迁移的源数据库不存在：{}",
-            crate::platform::path::display_path(source_database)
+        return Err(AppError::not_found(
+            keys::errors::library::schema::split::SPLIT_V6_REPOSITORY_WITH_PROGRESS,
+        )
+        .with_param(
+            "value",
+            crate::platform::path::display_path(source_database),
         ));
     }
     if storage::database_path(target) == source_database {
-        return Err("拆库迁移的目标目录不能就是源仓库".into());
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_2,
+        ));
     }
-    fs::create_dir_all(target.join("artworks"))
-        .map_err(|error| format!("无法创建升级暂存目录：{error}"))?;
+    fs::create_dir_all(target.join("artworks")).map_err(|error| {
+        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_3)
+            .with_param("error", error)
+    })?;
 
     let mut root = open_target_root(target)?;
     attach_source(&root, source_database)?;
     let version = source_version(&root)?;
     if version != SCHEMA_VERSION {
-        return Err(format!(
-            "拆库迁移只接受 v{SCHEMA_VERSION} 源库，实际为 v{version}"
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_4,
+        )
+        .with_param("SCHEMA_VERSION", SCHEMA_VERSION)
+        .with_param("version", version));
     }
     copy_root_tables(&mut root)?;
 
@@ -101,6 +111,7 @@ pub(crate) fn split_v6_repository_with_progress(
                 report.migrated.push(artwork_id);
             }
             Err(reason) => {
+                let reason = reason.to_string();
                 mark_artwork_failed(&root, &artwork_id, &reason)?;
                 report
                     .failed
@@ -118,11 +129,14 @@ pub(crate) fn split_v6_repository_with_progress(
 ///
 /// 运行期打开仓库只用这一步；作品库按需在选中作品时打开并校验，单个作品库损坏
 /// 不会让整个仓库不可用。首次打开后的自检仍用 [`validate_v7_repository`] 逐库检查。
-pub(crate) fn validate_v7_root(root: &Path) -> Result<(), String> {
+pub(crate) fn validate_v7_root(root: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(&storage::database_path(root))?;
     validate_database(&connection, "根库")?;
     if repository_version(&connection)? != V7_SCHEMA_VERSION {
-        return Err(format!("拆库后的根库不是 v{V7_SCHEMA_VERSION}，检查失败"));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::VALIDATE_V7_ROOT)
+                .with_param("V7_SCHEMA_VERSION", V7_SCHEMA_VERSION),
+        );
     }
     // 作品根的语义校验：绝对路径、不在仓库内、不是盘根、互不等价也不互相嵌套。
     // v7 冻结不加唯一索引，改坏的仓库由这里在打开时挡住。
@@ -137,11 +151,14 @@ pub(crate) fn validate_v7_root(root: &Path) -> Result<(), String> {
 /// `pending_file_cleanup` 的实际状态校准根库的两份作品标记（清理队列见
 /// `cleanup::reconcile_cleanup_dirty_after_scan`）；外置作品不在本次扫描范围，
 /// 保留原标记。
-pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
+pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(&storage::database_path(root))?;
     validate_database(&connection, "根库")?;
     if repository_version(&connection)? != V7_SCHEMA_VERSION {
-        return Err(format!("拆库后的根库不是 v{V7_SCHEMA_VERSION}，检查失败"));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::VALIDATE_V7_ROOT)
+                .with_param("V7_SCHEMA_VERSION", V7_SCHEMA_VERSION),
+        );
     }
     drop(connection);
 
@@ -151,14 +168,18 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
     let mut cleanup_marks = Vec::new();
     for artwork_id in crate::library::repository_artwork_ids(root)? {
         let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
-        let artwork = handle
-            .open()
-            .map_err(|error| format!("作品 {artwork_id} 的作品库无法打开：{error}"))?;
+        let artwork = handle.open().map_err(|error| {
+            AppError::io(keys::errors::library::schema::split::VALIDATE_V7_REPOSITORY)
+                .with_param("artworkId", &artwork_id)
+                .with_param("error", error)
+        })?;
         validate_database(&artwork, &format!("作品 {artwork_id} 的作品库"))?;
         if artwork_version(&artwork)? != V7_SCHEMA_VERSION {
-            return Err(format!(
-                "作品 {artwork_id} 的作品库版本不是 v{V7_SCHEMA_VERSION}"
-            ));
+            return Err(AppError::internal(
+                keys::errors::library::schema::split::validate_v7_repository::MSG_2,
+            )
+            .with_param("artworkId", artwork_id)
+            .with_param("V7_SCHEMA_VERSION", V7_SCHEMA_VERSION));
         }
         let pending: i64 = artwork
             .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
@@ -180,7 +201,7 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn artwork_version(connection: &Connection) -> Result<i64, String> {
+fn artwork_version(connection: &Connection) -> Result<i64, AppError> {
     connection
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM artwork_meta WHERE key = 'schema_version'",
@@ -190,7 +211,7 @@ fn artwork_version(connection: &Connection) -> Result<i64, String> {
         .map_err(storage::database_error)
 }
 
-fn open_target_root(target: &Path) -> Result<Connection, String> {
+fn open_target_root(target: &Path) -> Result<Connection, AppError> {
     let path = storage::database_path(target);
     storage::remove_database_files(&path, "升级暂存文件")?;
     let connection = storage::create_database(&path)?;
@@ -198,16 +219,19 @@ fn open_target_root(target: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
-fn attach_source(root: &Connection, source_database: &Path) -> Result<(), String> {
+fn attach_source(root: &Connection, source_database: &Path) -> Result<(), AppError> {
     root.execute(
         "ATTACH DATABASE ?1 AS source_db",
         [crate::platform::path::display_path(source_database)],
     )
-    .map_err(|error| format!("无法挂接升级源库：{error}"))?;
+    .map_err(|error| {
+        AppError::internal(keys::errors::library::schema::split::ATTACH_SOURCE)
+            .with_param("error", error)
+    })?;
     Ok(())
 }
 
-fn source_version(root: &Connection) -> Result<i64, String> {
+fn source_version(root: &Connection) -> Result<i64, AppError> {
     let format: Option<String> = root
         .query_row(
             "SELECT value FROM source_db.repository_meta WHERE key = 'format'",
@@ -216,7 +240,9 @@ fn source_version(root: &Connection) -> Result<i64, String> {
         )
         .ok();
     if format.as_deref() != Some(super::REPOSITORY_FORMAT) {
-        return Err("拆库迁移的源库不是 Lilith Artworks 仓库".into());
+        return Err(AppError::repository_invalid(
+            keys::errors::library::schema::split::SOURCE_VERSION,
+        ));
     }
     root.query_row(
         "SELECT CAST(value AS INTEGER) FROM source_db.repository_meta
@@ -224,10 +250,13 @@ fn source_version(root: &Connection) -> Result<i64, String> {
         [],
         |row| row.get(0),
     )
-    .map_err(|error| format!("无法读取源库版本：{error}"))
+    .map_err(|error| {
+        AppError::io(keys::errors::library::schema::split::source_version::MSG_2)
+            .with_param("error", error)
+    })
 }
 
-fn source_artwork_ids(root: &Connection) -> Result<Vec<String>, String> {
+fn source_artwork_ids(root: &Connection) -> Result<Vec<String>, AppError> {
     let mut statement = root
         .prepare("SELECT id FROM source_db.artworks ORDER BY id")
         .map_err(storage::database_error)?;
@@ -240,10 +269,10 @@ fn source_artwork_ids(root: &Connection) -> Result<Vec<String>, String> {
 }
 
 /// 复制根库权威数据：作品树、作品身份与整仓备份记录。
-fn copy_root_tables(root: &mut Connection) -> Result<(), String> {
+fn copy_root_tables(root: &mut Connection) -> Result<(), AppError> {
     root.execute_batch("PRAGMA foreign_keys = OFF;")
         .map_err(storage::database_error)?;
-    let migration = (|| -> Result<(), String> {
+    let migration = (|| -> Result<(), AppError> {
         let transaction = root
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage::database_error)?;
@@ -266,13 +295,18 @@ fn copy_root_tables(root: &mut Connection) -> Result<(), String> {
                         history_nodes, final_artifacts, certification_records, created_ms
                    FROM source_db.repository_backup_runs;",
             )
-            .map_err(|error| format!("无法复制根库目录数据：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::split::COPY_ROOT_TABLES)
+                    .with_param("error", error)
+            })?;
         {
             let mut foreign_keys = transaction
                 .prepare("PRAGMA foreign_key_check")
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
-                return Err("根库复制后的外键完整性检查失败".into());
+                return Err(AppError::internal(
+                    keys::errors::library::schema::split::copy_root_tables::MSG_2,
+                ));
             }
         }
         transaction.commit().map_err(storage::database_error)
@@ -284,7 +318,11 @@ fn copy_root_tables(root: &mut Connection) -> Result<(), String> {
 }
 
 /// 为一个作品建目标库并搬运它的全部领域数据。
-fn migrate_artwork(source_database: &Path, target: &Path, artwork_id: &str) -> Result<(), String> {
+fn migrate_artwork(
+    source_database: &Path,
+    target: &Path,
+    artwork_id: &str,
+) -> Result<(), AppError> {
     // 身份不合法的作品在创建文件前就失败，避免留下空库。
     storage::validate_uuid(artwork_id, "作品 ID")?;
     let database = staging_artwork_database(target, artwork_id);
@@ -319,9 +357,9 @@ fn copy_artwork_data(
     connection: &Connection,
     source_database: &Path,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     attach_artwork_source(connection, source_database)?;
-    let migration = (|| -> Result<(), String> {
+    let migration = (|| -> Result<(), AppError> {
         connection
             .execute_batch("PRAGMA foreign_keys = OFF;")
             .map_err(storage::database_error)?;
@@ -331,7 +369,11 @@ fn copy_artwork_data(
         for statement in ARTWORK_COPY_STATEMENTS {
             transaction
                 .execute(statement, [artwork_id])
-                .map_err(|error| format!("无法搬运作品 {artwork_id} 的数据：{error}"))?;
+                .map_err(|error| {
+                    AppError::internal(keys::errors::library::schema::split::COPY_ARTWORK_DATA)
+                        .with_param("artworkId", artwork_id)
+                        .with_param("error", error)
+                })?;
         }
         transaction.commit().map_err(storage::database_error)
     })();
@@ -344,13 +386,16 @@ fn copy_artwork_data(
     migration.and(restored).and(detached)
 }
 
-fn attach_artwork_source(connection: &Connection, source_database: &Path) -> Result<(), String> {
+fn attach_artwork_source(connection: &Connection, source_database: &Path) -> Result<(), AppError> {
     connection
         .execute(
             "ATTACH DATABASE ?1 AS source_db",
             [crate::platform::path::display_path(source_database)],
         )
-        .map_err(|error| format!("无法挂接升级源库：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::split::ATTACH_SOURCE)
+                .with_param("error", error)
+        })?;
     Ok(())
 }
 
@@ -359,14 +404,14 @@ fn validate_artwork_database(
     connection: &Connection,
     source_database: &Path,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     validate_database(connection, &format!("作品 {artwork_id} 的作品库"))?;
     // 目标版本由建库语句固定，这里只核对身份；版本在根库与作品库的迁移结果里
     // 各自读回比对。
     storage::verify_artwork_database(connection, artwork_id, None)?;
 
     attach_artwork_source(connection, source_database)?;
-    let counts = (|| -> Result<(), String> {
+    let counts = (|| -> Result<(), AppError> {
         for (source_sql, target_table) in ARTWORK_COUNT_CHECKS {
             let source: i64 = connection
                 .query_row(source_sql, [artwork_id], |row| row.get(0))
@@ -377,9 +422,13 @@ fn validate_artwork_database(
                 })
                 .map_err(storage::database_error)?;
             if source != target {
-                return Err(format!(
-                    "作品 {artwork_id} 的 {target_table} 行数不一致：源 {source}，新库 {target}"
-                ));
+                return Err(AppError::internal(
+                    keys::errors::library::schema::split::VALIDATE_ARTWORK_DATABASE,
+                )
+                .with_param("artworkId", artwork_id)
+                .with_param("targetTable", target_table)
+                .with_param("source", source)
+                .with_param("target", target));
             }
         }
         Ok(())
@@ -390,7 +439,7 @@ fn validate_artwork_database(
     counts.and(detached)
 }
 
-fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), String> {
+fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), AppError> {
     let transaction = root
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage::database_error)?;
@@ -416,7 +465,11 @@ fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), Str
                FROM source_db.branches branch WHERE branch.artwork_id = ?1",
             [artwork_id],
         )
-        .map_err(|error| format!("无法为作品 {artwork_id} 建立分支投影：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::split::INSERT_PROJECTIONS)
+                .with_param("artworkId", artwork_id)
+                .with_param("error", error)
+        })?;
     transaction
         .execute(
             "INSERT INTO certification_index
@@ -430,16 +483,24 @@ fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), Str
               WHERE branch.artwork_id = ?1",
             [artwork_id],
         )
-        .map_err(|error| format!("无法为作品 {artwork_id} 建立认证投影：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::split::insert_projections::MSG_2)
+                .with_param("artworkId", artwork_id)
+                .with_param("error", error)
+        })?;
     transaction.commit().map_err(storage::database_error)
 }
 
-fn mark_artwork_failed(root: &Connection, artwork_id: &str, reason: &str) -> Result<(), String> {
+fn mark_artwork_failed(root: &Connection, artwork_id: &str, reason: &str) -> Result<(), AppError> {
     root.execute(
         "UPDATE artworks SET migration_failed_reason = ?2 WHERE id = ?1",
         params![artwork_id, reason],
     )
-    .map_err(|error| format!("无法记录作品 {artwork_id} 的迁移失败原因：{error}"))?;
+    .map_err(|error| {
+        AppError::internal(keys::errors::library::schema::split::MARK_ARTWORK_FAILED)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+    })?;
     Ok(())
 }
 
@@ -449,7 +510,7 @@ fn route_cleanup_queue(
     root: &mut Connection,
     target: &Path,
     report: &SplitReport,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let migrated: std::collections::HashSet<&str> =
         report.migrated.iter().map(String::as_str).collect();
     let mut statement = root
@@ -522,7 +583,7 @@ fn insert_cleanup_row(
     transaction: &rusqlite::Transaction<'_>,
     row: &CleanupRow,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "INSERT INTO pending_file_cleanup
@@ -540,7 +601,11 @@ fn insert_cleanup_row(
                 row.last_error
             ],
         )
-        .map_err(|error| format!("无法写入{label}：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::library::schema::split::INSERT_CLEANUP_ROW)
+                .with_param("label", label)
+                .with_param("error", error)
+        })?;
     Ok(())
 }
 
@@ -556,7 +621,7 @@ struct CleanupRow {
 }
 
 /// 根库最终校验：完整性、版本、投影行数与清理队列总量。
-fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Result<(), String> {
+fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Result<(), AppError> {
     validate_database(root, "拆库后的根库")?;
     if root
         .query_row(
@@ -567,7 +632,9 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
         .map_err(storage::database_error)?
         != V7_SCHEMA_VERSION
     {
-        return Err("拆库后的根库版本不是 v7".into());
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::VALIDATE_ROOT,
+        ));
     }
     let expected_branches: i64 = report.migrated.iter().try_fold(0i64, |total, id| {
         let count = root
@@ -577,7 +644,7 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
                 |row| row.get::<_, i64>(0),
             )
             .map_err(storage::database_error)?;
-        Ok::<i64, String>(total + count)
+        Ok::<i64, AppError>(total + count)
     })?;
     let branch_index: i64 = root
         .query_row("SELECT COUNT(*) FROM branch_index", [], |row| {
@@ -585,9 +652,11 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
         })
         .map_err(storage::database_error)?;
     if branch_index != expected_branches {
-        return Err(format!(
-            "根库分支投影行数不一致：期望 {expected_branches}，实际 {branch_index}"
-        ));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_2)
+                .with_param("expectedBranches", expected_branches)
+                .with_param("branchIndex", branch_index),
+        );
     }
     let expected_certifications: i64 = report.migrated.iter().try_fold(0i64, |total, id| {
         let count = root
@@ -599,7 +668,7 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
                 |row| row.get::<_, i64>(0),
             )
             .map_err(storage::database_error)?;
-        Ok::<i64, String>(total + count)
+        Ok::<i64, AppError>(total + count)
     })?;
     let certification_index: i64 = root
         .query_row("SELECT COUNT(*) FROM certification_index", [], |row| {
@@ -607,9 +676,11 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
         })
         .map_err(storage::database_error)?;
     if certification_index != expected_certifications {
-        return Err(format!(
-            "根库认证投影行数不一致：期望 {expected_certifications}，实际 {certification_index}"
-        ));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_3)
+                .with_param("expectedCertifications", expected_certifications)
+                .with_param("certificationIndex", certification_index),
+        );
     }
 
     // 清理队列分流后总量必须守恒，且外部文件条目始终留在根库。
@@ -650,14 +721,18 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
             .map_err(storage::database_error)?;
     }
     if target_cleanup != source_cleanup {
-        return Err(format!(
-            "清理队列条目数量不一致：源 {source_cleanup}，新库合计 {target_cleanup}"
-        ));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_4)
+                .with_param("sourceCleanup", source_cleanup)
+                .with_param("targetCleanup", target_cleanup),
+        );
     }
     if root_external != source_external {
-        return Err(format!(
-            "根库外部文件清理条目数量不一致：期望 {source_external}，实际 {root_external}"
-        ));
+        return Err(
+            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_5)
+                .with_param("sourceExternal", source_external)
+                .with_param("rootExternal", root_external),
+        );
     }
 
     for failure in &report.failed {
@@ -669,27 +744,38 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
             )
             .map_err(storage::database_error)?;
         if marker.as_deref() != Some(failure.reason.as_str()) {
-            return Err(format!(
-                "作品 {} 的迁移失败标记缺失或不一致",
-                failure.artwork_id
-            ));
+            return Err(AppError::internal(
+                keys::errors::library::schema::split::validate_root::MSG_6,
+            )
+            .with_param("value", &failure.artwork_id));
         }
     }
     Ok(())
 }
 
-fn validate_database(connection: &Connection, label: &str) -> Result<(), String> {
+fn validate_database(connection: &Connection, label: &str) -> Result<(), AppError> {
     let integrity: String = connection
         .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
-        .map_err(|error| format!("无法检查{label}完整性：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::split::VALIDATE_DATABASE)
+                .with_param("label", label)
+                .with_param("error", error)
+        })?;
     if integrity != "ok" {
-        return Err(format!("{label}完整性检查失败：{integrity}"));
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_database::MSG_2,
+        )
+        .with_param("label", label)
+        .with_param("integrity", integrity));
     }
     let mut foreign_keys = connection
         .prepare("PRAGMA foreign_key_check")
         .map_err(storage::database_error)?;
     if foreign_keys.exists([]).map_err(storage::database_error)? {
-        return Err(format!("{label}外键完整性检查失败"));
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_database::MSG_3,
+        )
+        .with_param("label", label));
     }
     Ok(())
 }
@@ -1359,7 +1445,7 @@ mod tests {
         let target = seeded.directory.path().join("target");
         let error =
             split_v6_repository(&storage::database_path(&seeded.root), &target).unwrap_err();
-        assert!(error.contains("只接受 v6"), "{error}");
+        assert!(error.to_string().contains("只接受 v6"), "{error}");
     }
 
     #[test]
@@ -1380,7 +1466,7 @@ mod tests {
         let target = seeded.directory.path().join("target");
         let error =
             split_v6_repository(&storage::database_path(&seeded.root), &target).unwrap_err();
-        assert!(error.contains("外键"), "{error}");
+        assert!(error.to_string().contains("外键"), "{error}");
     }
 
     fn promote_to_final_layout(target: &std::path::Path) {
@@ -1420,6 +1506,6 @@ mod tests {
             .join("artwork.sqlite3");
         fs::write(&artwork_database, b"not a database").unwrap();
         let error = validate_v7_repository(&target).unwrap_err();
-        assert!(!error.is_empty());
+        assert!(!error.to_string().is_empty());
     }
 }

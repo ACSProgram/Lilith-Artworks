@@ -1,0 +1,76 @@
+{
+  "locales": {
+    "zh-CN": {
+      "errors.vector.greeting": "你好，{name}",
+      "errors.vector.count": "{count} 个作品",
+      "errors.vector.only-zh": "只有中文"
+    },
+    "en-US": {
+      "errors.vector.greeting": "Hello, {name}",
+      "errors.vector.count_one": "{count} artwork",
+      "errors.vector.count_other": "{count} artworks"
+    }
+  },
+  "cases": [
+    {
+      "locale": "zh-CN",
+      "key": "errors.vector.greeting",
+      "params": { "name": "Lilith" },
+      "expected": "你好，Lilith"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.greeting",
+      "params": { "name": "Lilith" },
+      "expected": "Hello, Lilith"
+    },
+    {
+      "locale": "zh-CN",
+      "key": "errors.vector.greeting",
+      "params": {},
+      "expected": "你好，{name}"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.greeting",
+      "params": {},
+      "expected": "Hello, {name}"
+    },
+    {
+      "locale": "zh-CN",
+      "key": "errors.vector.count",
+      "params": { "count": "1" },
+      "expected": "1 个作品"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.count",
+      "params": { "count": "1" },
+      "expected": "1 artwork"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.count",
+      "params": { "count": "5" },
+      "expected": "5 artworks"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.count",
+      "params": {},
+      "expected": "{count} artworks"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.only-zh",
+      "params": {},
+      "expected": "只有中文"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.missing",
+      "params": {},
+      "expected": "errors.vector.missing"
+    }
+  ]
+}

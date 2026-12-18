@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::error::{keys, AppError};
 use crate::{pin_board::dds, storage};
 
 use super::repository::{board_relative_path, is_dds_name, BOARD_DIRECTORY};
@@ -39,7 +40,7 @@ pub(crate) fn scrub_board_dds(
     root: &Path,
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
-) -> Result<BoardDdsReport, String> {
+) -> Result<BoardDdsReport, AppError> {
     let split = storage::is_split_repository(root)?;
     let mut records = Vec::new();
     let mut skipped_artworks = HashSet::new();
@@ -80,7 +81,9 @@ pub(crate) fn scrub_board_dds(
     let mut referenced = HashSet::new();
     for (artwork_id, board_id, image_id, file_path, width, height) in &records {
         if cancelled() {
-            return Err("画板 DDS 完整性检查已取消".into());
+            return Err(AppError::cancelled(
+                keys::errors::pin_board::scrub::SCRUB_BOARD_DDS,
+            ));
         }
         report.bitmaps += 1;
         let relative = board_dds_relative_path(artwork_id, *board_id, *image_id);
@@ -109,7 +112,9 @@ pub(crate) fn scrub_board_dds(
     }
     for relative in disk {
         if cancelled() {
-            return Err("画板 DDS 完整性检查已取消".into());
+            return Err(AppError::cancelled(
+                keys::errors::pin_board::scrub::SCRUB_BOARD_DDS,
+            ));
         }
         if storage::artwork_id_in_relative_path(&relative)
             .is_some_and(|owner| skipped_artworks.contains(owner))
@@ -130,7 +135,7 @@ pub(crate) fn scrub_board_dds(
 /// 一个作品库里的画板位图记录清单。
 fn load_board_records(
     connection: &rusqlite::Connection,
-) -> Result<Vec<(String, i64, i64, String, i64, i64)>, String> {
+) -> Result<Vec<(String, i64, i64, String, i64, i64)>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT b.artwork_id, i.board_id, i.id, bm.file_path, bm.width, bm.height
@@ -200,7 +205,7 @@ fn resolve_board_path(
     artwork_roots: &HashMap<String, PathBuf>,
     artwork_id: &str,
     relative: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     match artwork_roots.get(artwork_id) {
         Some(artwork_root) => {
             storage::resolve_artwork_logical_path(artwork_root, artwork_id, relative)
@@ -210,19 +215,30 @@ fn resolve_board_path(
 }
 
 /// 收集库内与库外全部作品画板 DDS 的逻辑路径（`/` 分隔）。目录缺失按空处理。
-fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), String> {
+fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), AppError> {
     for (artwork_id, artwork_root) in storage::artwork_root_entries(root)? {
         let boards = artwork_root.join(BOARD_DIRECTORY);
         let board_entries = match fs::read_dir(&boards) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("无法读取画板目录：{error}")),
+            Err(error) => {
+                return Err(
+                    AppError::io(keys::errors::pin_board::contracts::SCAN_CANDIDATES)
+                        .with_param("error", error),
+                )
+            }
         };
         for board in board_entries {
-            let board = board.map_err(|error| format!("无法读取画板目录项：{error}"))?;
+            let board = board.map_err(|error| {
+                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_2)
+                    .with_param("error", error)
+            })?;
             if !board
                 .file_type()
-                .map_err(|error| format!("无法读取画板目录项类型：{error}"))?
+                .map_err(|error| {
+                    AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_3)
+                        .with_param("error", error)
+                })?
                 .is_dir()
             {
                 continue;
@@ -238,14 +254,23 @@ fn collect_dds_in_directory(
     artwork_id: &str,
     directory: &Path,
     files: &mut Vec<String>,
-) -> Result<(), String> {
-    let entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取画板图片目录 {}：{error}", directory.display()))?;
+) -> Result<(), AppError> {
+    let entries = fs::read_dir(directory).map_err(|error| {
+        AppError::io(keys::errors::pin_board::scrub::COLLECT_DDS_IN_DIRECTORY)
+            .with_param("value", directory.display())
+            .with_param("error", error)
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取画板图片目录项：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::MSG_2)
+                .with_param("error", error)
+        })?;
         if !entry
             .file_type()
-            .map_err(|error| format!("无法读取画板图片目录项类型：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::MSG_3)
+                    .with_param("error", error)
+            })?
             .is_file()
         {
             continue;

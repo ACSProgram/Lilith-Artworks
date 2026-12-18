@@ -8,6 +8,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::{newer_version_error, repository_version, SCHEMA_VERSION};
@@ -20,32 +21,40 @@ thread_local! {
     static INTEGRITY_CHECK_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(in crate::library) fn validate(connection: &Connection) -> Result<(), String> {
+pub(in crate::library) fn validate(connection: &Connection) -> Result<(), AppError> {
     #[cfg(test)]
     INTEGRITY_CHECK_COUNT.with(|count| count.set(count.get() + 1));
 
     let integrity: String = connection
         .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
-        .map_err(|error| format!("无法检查作品数据库完整性：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::validate::VALIDATE)
+                .with_param("error", error)
+        })?;
     if integrity != "ok" {
-        return Err(format!("作品数据库完整性检查失败：{integrity}"));
+        return Err(
+            AppError::internal(keys::errors::library::schema::validate::validate::MSG_2)
+                .with_param("integrity", integrity),
+        );
     }
     validate_current_version(repository_version(connection)?)
 }
 
-pub(in crate::library) fn validate_current(connection: &Connection) -> Result<(), String> {
+pub(in crate::library) fn validate_current(connection: &Connection) -> Result<(), AppError> {
     validate_current_version(repository_version(connection)?)
 }
 
 pub(in crate::library) fn validate_repository_semantics(
     connection: &Connection,
     root: &Path,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let mut foreign_keys = connection
         .prepare("PRAGMA foreign_key_check")
         .map_err(storage::database_error)?;
     if foreign_keys.exists([]).map_err(storage::database_error)? {
-        return Err("作品数据库外键完整性检查失败".into());
+        return Err(AppError::internal(
+            keys::errors::library::schema::validate::VALIDATE_REPOSITORY_SEMANTICS,
+        ));
     }
     drop(foreign_keys);
 
@@ -101,8 +110,13 @@ pub(in crate::library) fn validate_repository_semantics(
         .map_err(storage::database_error)?;
     for row in path_rows {
         let (label, path) = row.map_err(storage::database_error)?;
-        storage::validate_repository_relative_path(&path)
-            .map_err(|error| format!("{label} 无效：{error}"))?;
+        storage::validate_repository_relative_path(&path).map_err(|error| {
+            AppError::invalid_input(
+                keys::errors::library::schema::validate::validate_repository_semantics::MSG_2,
+            )
+            .with_param("label", label)
+            .with_param("error", error)
+        })?;
     }
     drop(paths);
 
@@ -144,17 +158,26 @@ pub(in crate::library) fn validate_repository_semantics(
         .map_err(storage::database_error)?;
     for row in hash_rows {
         let (label, hash) = row.map_err(storage::database_error)?;
-        storage::validate_sha256(&hash).map_err(|error| format!("{label} 无效：{error}"))?;
+        storage::validate_sha256(&hash).map_err(|error| {
+            AppError::invalid_input(
+                keys::errors::library::schema::validate::validate_repository_semantics::MSG_2,
+            )
+            .with_param("label", label)
+            .with_param("error", error)
+        })?;
     }
     Ok(())
 }
 
-fn validate_current_version(version: i64) -> Result<(), String> {
+fn validate_current_version(version: i64) -> Result<(), AppError> {
     if version > SCHEMA_VERSION {
         return Err(newer_version_error(version));
     }
     if version != SCHEMA_VERSION {
-        return Err(format!("作品仓库版本不受支持：{version}"));
+        return Err(
+            AppError::repository_invalid(keys::errors::library::schema::migrate::MIGRATE)
+                .with_param("version", version),
+        );
     }
     Ok(())
 }

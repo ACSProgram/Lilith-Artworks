@@ -14,6 +14,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use crate::error::{keys, AppError};
 use serde::{Deserialize, Serialize};
 
 /// 根库文件的指纹：主文件与 `-wal` 的存在性、大小与修改时间。
@@ -29,14 +30,21 @@ pub(crate) struct DatabaseFingerprint {
 impl DatabaseFingerprint {
     /// 读取数据库主文件与 `-wal` 的元数据。主文件不存在时返回错误；`-wal` 不存在
     /// 是合法状态。`-shm` 不参与：它只是共享内存索引，读取会产生噪声。
-    pub(crate) fn capture(database: &Path) -> Result<Self, String> {
-        let metadata =
-            fs::metadata(database).map_err(|error| format!("无法读取仓库数据库元数据：{error}"))?;
+    pub(crate) fn capture(database: &Path) -> Result<Self, AppError> {
+        let metadata = fs::metadata(database).map_err(|error| {
+            AppError::io(keys::errors::library::upgrade::fingerprint::CAPTURE)
+                .with_param("error", error)
+        })?;
         let wal = sidecar(database, "-wal");
         let (wal_bytes, wal_modified_ms) = match fs::metadata(&wal) {
             Ok(metadata) => (Some(metadata.len()), modified_ms(&metadata)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-            Err(error) => return Err(format!("无法读取仓库 WAL 元数据：{error}")),
+            Err(error) => {
+                return Err(AppError::io(
+                    keys::errors::library::upgrade::fingerprint::capture::MSG_2,
+                )
+                .with_param("error", error))
+            }
         };
         Ok(Self {
             database_bytes: metadata.len(),
@@ -65,19 +73,25 @@ pub(crate) struct PayloadFingerprint {
 }
 
 impl PayloadFingerprint {
-    pub(crate) fn capture(root: &Path) -> Result<Self, String> {
+    pub(crate) fn capture(root: &Path) -> Result<Self, AppError> {
         let directory = root.join("artworks");
         if !directory.is_dir() {
             return Ok(Self::default());
         }
         let mut artworks = BTreeMap::new();
-        let entries =
-            fs::read_dir(&directory).map_err(|error| format!("无法读取作品目录清单：{error}"))?;
+        let entries = fs::read_dir(&directory).map_err(|error| {
+            AppError::io(keys::errors::library::upgrade::fingerprint::capture::MSG_3)
+                .with_param("error", error)
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|error| format!("无法读取作品目录项：{error}"))?;
-            let file_type = entry
-                .file_type()
-                .map_err(|error| format!("无法读取作品目录项类型：{error}"))?;
+            let entry = entry.map_err(|error| {
+                AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+                    .with_param("error", error)
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                AppError::io(keys::errors::cleanup::collect_scan_files::MSG_3)
+                    .with_param("error", error)
+            })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if file_type.is_dir() {
                 let mut fingerprint = ArtworkPayloadFingerprint::default();
@@ -85,9 +99,10 @@ impl PayloadFingerprint {
                 artworks.insert(name, fingerprint);
             } else if file_type.is_file() && !is_database_file(&name) {
                 add_file(
-                    entry
-                        .metadata()
-                        .map_err(|error| format!("无法读取作品目录项元数据：{error}"))?,
+                    entry.metadata().map_err(|error| {
+                        AppError::io(keys::errors::library::upgrade::fingerprint::capture::MSG_4)
+                            .with_param("error", error)
+                    })?,
                     artworks.entry(String::new()).or_default(),
                 );
             }
@@ -118,14 +133,20 @@ impl PayloadFingerprint {
 fn scan_payload_directory(
     directory: &Path,
     fingerprint: &mut ArtworkPayloadFingerprint,
-) -> Result<(), String> {
-    let entries =
-        fs::read_dir(directory).map_err(|error| format!("无法读取作品载荷目录：{error}"))?;
+) -> Result<(), AppError> {
+    let entries = fs::read_dir(directory).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::fingerprint::SCAN_PAYLOAD_DIRECTORY)
+            .with_param("error", error)
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取作品载荷目录项：{error}"))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("无法读取作品载荷目录项类型：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_2)
+                .with_param("error", error)
+        })?;
+        let file_type = entry.file_type().map_err(|error| {
+            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_3)
+                .with_param("error", error)
+        })?;
         if file_type.is_dir() {
             scan_payload_directory(&entry.path(), fingerprint)?;
         } else if file_type.is_file() {
@@ -134,7 +155,7 @@ fn scan_payload_directory(
                 add_file(
                     entry
                         .metadata()
-                        .map_err(|error| format!("无法读取作品载荷元数据：{error}"))?,
+                        .map_err(|error| AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_4).with_param("error", error))?,
                     fingerprint,
                 );
             }

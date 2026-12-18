@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::error::{keys, AppError};
 use crate::{
     app::{
-        command_runtime::{CommandContext, CommandError, RepositorySwitchMode},
+        command_runtime::{CommandContext, RepositorySwitchMode},
         contracts::RepositoryScrubProvider,
         settings::AppState,
     },
@@ -115,7 +116,7 @@ pub(crate) struct StartupSelfCheck {
 }
 
 /// 读取设置里的仓库地址并只读探测。没有地址时返回 `NoAddress`。
-pub(crate) fn state(context: &CommandContext) -> Result<StartupState, CommandError> {
+pub(crate) fn state(context: &CommandContext) -> Result<StartupState, AppError> {
     let path = context.app_state().repository_path()?;
     Ok(match path {
         // 设置里的仓库就是本进程正在用的仓库：后台写可能正持 owner lock，
@@ -140,7 +141,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     let inspection = match library::inspect_path(root) {
         Ok(value) => value,
         Err(error) => {
-            state.error = Some(error);
+            state.error = Some(error.to_string());
             return state;
         }
     };
@@ -188,7 +189,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     if check_owner_lock {
         if let Err(error) = repository_lock::probe(root) {
             state.status = StartupStatus::RepositoryBusy;
-            state.error = Some(error);
+            state.error = Some(error.to_string());
             return state;
         }
     }
@@ -196,7 +197,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     let version = match storage::repository_schema_version(root) {
         Ok(version) => version,
         Err(error) => {
-            state.error = Some(error);
+            state.error = Some(error.to_string());
             return state;
         }
     };
@@ -230,18 +231,19 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
 pub(crate) fn create_repository(
     context: &CommandContext,
     path: &str,
-) -> Result<StartupState, CommandError> {
+) -> Result<StartupState, AppError> {
     let root = candidate_path(path)?;
     // owner lock 的锁库要落在目标目录里；目录不存在时先建出来，再由
     // `initialize_v7` 拒绝非空目录并建立 v7 结构。
-    std::fs::create_dir_all(&root)
-        .map_err(|error| CommandError::from(format!("无法创建作品仓库目录：{error}")))?;
+    std::fs::create_dir_all(&root).map_err(|error| {
+        AppError::io(keys::errors::app::usecases::settings::save::MSG_2).with_param("error", error)
+    })?;
     context.run_repository_switch(
         RepositorySwitchMode::LiveRepository,
         Some(&root),
         true,
         || {
-            library::initialize_v7(&root).map_err(CommandError::from)?;
+            library::initialize_v7(&root)?;
             persist_repository_path(context.app_state(), &root, true)?;
             Ok(())
         },
@@ -253,28 +255,28 @@ pub(crate) fn create_repository(
 pub(crate) fn adopt_repository(
     context: &CommandContext,
     path: &str,
-) -> Result<StartupState, CommandError> {
+) -> Result<StartupState, AppError> {
     let root = candidate_path(path)?;
     context.run_repository_switch(
         RepositorySwitchMode::LiveRepository,
         Some(&root),
         true,
         || {
-            let version = storage::repository_schema_version(&root).map_err(CommandError::from)?;
+            let version = storage::repository_schema_version(&root)?;
             if version < TARGET_SCHEMA_VERSION {
-                return Err(CommandError::new(
-                    crate::app::command_runtime::CommandErrorKind::Conflict,
-                    "repository_needs_upgrade",
-                    format!("作品仓库是 v{version}，需要先升级到 v{TARGET_SCHEMA_VERSION}"),
-                    false,
-                ));
+                return Err(AppError::repository_needs_upgrade(
+                    keys::errors::app::usecases::startup::REPOSITORY_NEEDS_UPGRADE,
+                )
+                .with_param("version", version)
+                .with_param("target", TARGET_SCHEMA_VERSION));
             }
             if version > TARGET_SCHEMA_VERSION {
-                return Err(CommandError::from(format!(
-                    "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}），已拒绝打开"
-                )));
+                return Err(AppError::repository_invalid(
+                    keys::errors::app::usecases::startup::ADOPT_REPOSITORY,
+                )
+                .with_param("version", version));
             }
-            library::open_existing(&root).map_err(CommandError::from)?;
+            library::open_existing(&root)?;
             persist_repository_path(context.app_state(), &root, true)?;
             Ok(())
         },
@@ -289,10 +291,12 @@ pub(crate) fn run_upgrade(
     action: library::upgrade::UpgradeAction,
     delete_old_version: bool,
     take_over_expired_lease: bool,
-) -> Result<library::upgrade::UpgradeReport, CommandError> {
+) -> Result<library::upgrade::UpgradeReport, AppError> {
     let root = candidate_path(path)?;
     if !root.is_dir() {
-        return Err(CommandError::invalid_input("作品仓库目录不存在"));
+        return Err(AppError::not_found(
+            keys::errors::app::usecases::startup::RUN_UPGRADE,
+        ));
     }
     let request = library::upgrade::UpgradeRequest {
         action,
@@ -320,24 +324,24 @@ pub(crate) fn run_upgrade(
                 &|label, current, total| context.report_progress(label, current, total),
                 context.cancel(),
             )
-            .map_err(CommandError::from)
         },
     )?;
     Ok(report)
 }
 
 /// 首次打开升级后的仓库时运行自检；通过后由正常退出清理旧根库。
-pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, CommandError> {
-    let root = context
-        .app_state()
-        .repository_path()?
-        .ok_or_else(|| CommandError::from("尚未配置作品仓库"))?;
+pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, AppError> {
+    let root = context.app_state().repository_path()?.ok_or_else(|| {
+        AppError::repository_not_configured(
+            keys::errors::app::settings::state::READY_REPOSITORY_PATH,
+        )
+    })?;
     let old_root_kept = library::upgrade::status(&root)
         .map(|report| report.old_root_kept)
         .unwrap_or(false);
     let result =
         context.run_repository_switch(RepositorySwitchMode::MaintenanceAllowed, None, true, || {
-            library::upgrade::self_check(&root).map_err(CommandError::from)
+            library::upgrade::self_check(&root)
         });
     let report = match result {
         Ok(()) => {
@@ -350,7 +354,7 @@ pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, C
         }
         Err(error) => StartupSelfCheck {
             passed: false,
-            error: Some(error.message),
+            error: Some(error.to_string()),
             old_root_kept,
         },
     };
@@ -361,10 +365,10 @@ pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, C
 pub(crate) fn clear_stale_maintenance(
     context: &CommandContext,
     path: &str,
-) -> Result<StartupState, CommandError> {
+) -> Result<StartupState, AppError> {
     let root = candidate_path(path)?;
     context.run_repository_switch(RepositorySwitchMode::MaintenanceAllowed, None, true, || {
-        repository_lock::clear_expired_maintenance(&root).map_err(CommandError::from)
+        repository_lock::clear_expired_maintenance(&root)
     })?;
     Ok(probe_with_owner_check(&root, false))
 }
@@ -374,10 +378,12 @@ pub(crate) fn backup_repository(
     context: &CommandContext,
     path: &str,
     destination_parent: &Path,
-) -> Result<backup::RepositoryBackupReport, CommandError> {
+) -> Result<backup::RepositoryBackupReport, AppError> {
     let root = candidate_path(path)?;
     if !root.is_dir() {
-        return Err(CommandError::invalid_input("作品仓库目录不存在"));
+        return Err(AppError::not_found(
+            keys::errors::app::usecases::startup::RUN_UPGRADE,
+        ));
     }
     context.run_foreground_task_on(
         &root,
@@ -392,8 +398,7 @@ pub(crate) fn backup_repository(
                 BackupVerificationMode::Sample,
                 &backup::RepositoryBackupOptions::default(),
                 |label, current, total| context.report_progress(label, current, total),
-            )
-            .map_err(CommandError::from)?;
+            )?;
             if let Err(error) = backup::record_repository_backup_run(&root, &report) {
                 log::warn!("仓库升级前的备份结果未能写入记录：{error}");
             }
@@ -403,40 +408,35 @@ pub(crate) fn backup_repository(
 }
 
 /// 解析并校验候选路径：必须是绝对路径，且不是磁盘/文件系统根目录。
-fn candidate_path(raw: &str) -> Result<PathBuf, CommandError> {
+fn candidate_path(raw: &str) -> Result<PathBuf, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(CommandError::invalid_input("作品仓库路径为空"));
+        return Err(AppError::invalid_input(
+            keys::errors::app::usecases::startup::CANDIDATE_PATH,
+        ));
     }
     let path = Path::new(trimmed);
     if !path.is_absolute() {
-        return Err(CommandError::invalid_input("作品仓库必须使用绝对目录路径"));
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_9,
+        ));
     }
     if path.parent().is_none() || path.file_name().is_none() {
-        return Err(CommandError::invalid_input(
-            "不能把磁盘或文件系统根目录用作作品仓库",
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_10,
         ));
     }
     Ok(path.to_path_buf())
 }
 
 /// 把仓库地址写入设置，并按需要更新/清除就绪缓存。
-fn persist_repository_path(
-    state: &AppState,
-    root: &Path,
-    validated: bool,
-) -> Result<(), CommandError> {
+fn persist_repository_path(state: &AppState, root: &Path, validated: bool) -> Result<(), AppError> {
     let value = root.to_string_lossy().into_owned();
-    state
-        .settings()
-        .update(None, |settings| {
-            settings.repository_path = value;
-            Ok(())
-        })
-        .map_err(CommandError::from)?;
-    state
-        .set_validated_repository(validated.then(|| root.to_path_buf()))
-        .map_err(CommandError::from)
+    state.settings().update(None, |settings| {
+        settings.repository_path = value;
+        Ok(())
+    })?;
+    state.set_validated_repository(validated.then(|| root.to_path_buf()))
 }
 
 #[cfg(test)]

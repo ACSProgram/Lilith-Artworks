@@ -10,13 +10,14 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use tauri::State;
 use tauri_plugin_fs::FsExt;
 
+use crate::app::command_runtime::CommandError;
+use crate::error::{keys, AppError};
 use crate::{
     app::{command_runtime::OperationDomain, usecases, OperationCoordinator},
     platform::path::display_path,
 };
 
 use super::{
-    error::{AuthenticityError, AuthenticityResult},
     model::{
         BranchPublication, CertificationRecordSummary, DecodeRequest, DecodeResult,
         EstimateRequest, ExportCertificationRecordRequest, FileSizeEstimate, PreviewImage,
@@ -33,7 +34,7 @@ pub(crate) async fn get_branch_publication(
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
     authenticity_state: State<'_, AuthenticityState>,
-) -> Result<BranchPublication, String> {
+) -> Result<BranchPublication, CommandError> {
     let state = authenticity_state.inner().clone();
     let coordinator = coordinator.inner().clone();
     coordinator
@@ -41,7 +42,6 @@ pub(crate) async fn get_branch_publication(
             usecases::authenticity::publication(context, &state, artwork_id, branch_id)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -50,12 +50,13 @@ pub(crate) async fn decode_authenticity(
     coordinator: State<'_, OperationCoordinator>,
     authenticity_state: State<'_, AuthenticityState>,
     window: tauri::WebviewWindow,
-) -> Result<DecodeResult, AuthenticityError> {
+) -> Result<DecodeResult, CommandError> {
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.input_path.trim()),
         "待识别图片",
-    )?;
+    )
+    .map_err(CommandError::from)?;
     let state = authenticity_state.inner().clone();
     let coordinator = coordinator.inner().clone();
     coordinator
@@ -63,17 +64,18 @@ pub(crate) async fn decode_authenticity(
             usecases::authenticity::decode(context, &state, request)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
 pub(crate) async fn search_certification_records(
     query: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<Vec<CertificationRecordSummary>, String> {
+) -> Result<Vec<CertificationRecordSummary>, CommandError> {
     let query = query.trim().to_owned();
     if query.chars().count() > 160 {
-        return Err("记录搜索内容不能超过 160 个字符".into());
+        return Err(CommandError::from(AppError::invalid_input(
+            keys::errors::authenticity::commands::SEARCH_CERTIFICATION_RECORDS,
+        )));
     }
     if query.is_empty() {
         return Ok(Vec::new());
@@ -84,7 +86,6 @@ pub(crate) async fn search_certification_records(
             usecases::authenticity::search_records(context, query)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 手动重建根库认证索引：纯投影修复，不改作品库。长任务、可取消、有进度；
@@ -92,14 +93,13 @@ pub(crate) async fn search_certification_records(
 #[tauri::command]
 pub(crate) async fn rebuild_certification_index(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<crate::projection::CertificationIndexRebuildReport, String> {
+) -> Result<crate::projection::CertificationIndexRebuildReport, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::rebuild_certification_index(context)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -107,15 +107,15 @@ pub(crate) async fn preview_authenticity_image(
     path: String,
     coordinator: State<'_, OperationCoordinator>,
     window: tauri::WebviewWindow,
-) -> AuthenticityResult<PreviewImage> {
-    ensure_dialog_authorized(&window.fs_scope(), Path::new(path.trim()), "预览图片")?;
+) -> Result<PreviewImage, CommandError> {
+    ensure_dialog_authorized(&window.fs_scope(), Path::new(path.trim()), "预览图片")
+        .map_err(CommandError::from)?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::preview_external_image(context, path)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 /// 拖放导入的待识别图片：前端读取原始字节后由本命令落到进程临时目录并授权。
@@ -130,7 +130,7 @@ pub(crate) async fn preview_authenticity_image(
 pub(crate) async fn stage_authenticity_input(
     request: StageImportRequest,
     window: tauri::WebviewWindow,
-) -> AuthenticityResult<String> {
+) -> Result<String, CommandError> {
     const MAX_DROP_BYTES: usize = 256 * 1024 * 1024;
     let extension = Path::new(request.file_name.trim())
         .extension()
@@ -138,24 +138,41 @@ pub(crate) async fn stage_authenticity_input(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     if !rendition::supports_image_extension(&extension) {
-        return Err(AuthenticityError::InvalidInput(
-            "拖入的图片必须是 PNG、JPEG、WebP 或 TIFF".into(),
-        ));
+        return Err(CommandError::from(AppError::invalid_input(
+            keys::errors::authenticity::commands::STAGE_AUTHENTICITY_INPUT,
+        )));
     }
     let bytes = STANDARD
         .decode(request.data_base64.as_bytes())
-        .map_err(|_| AuthenticityError::InvalidInput("拖入的图片数据无效".into()))?;
+        .map_err(|_| {
+            CommandError::from(AppError::invalid_input(
+                keys::errors::authenticity::commands::stage_authenticity_input::MSG_2,
+            ))
+        })?;
     if bytes.is_empty() {
-        return Err(AuthenticityError::InvalidInput("拖入的图片为空".into()));
+        return Err(CommandError::from(AppError::invalid_input(
+            keys::errors::authenticity::commands::stage_authenticity_input::MSG_3,
+        )));
     }
     if bytes.len() > MAX_DROP_BYTES {
-        return Err(AuthenticityError::InvalidInput("拖入的图片过大".into()));
+        return Err(CommandError::from(AppError::invalid_input(
+            keys::errors::authenticity::commands::stage_authenticity_input::MSG_4,
+        )));
     }
-    let path = super::drop_stage::write_staged_image(&bytes, &extension)?;
-    window
-        .fs_scope()
-        .allow_file(&path)
-        .map_err(|error| AuthenticityError::Task(format!("无法授权拖入的图片：{error}")))?;
+    let path = super::drop_stage::write_staged_image(&bytes, &extension).map_err(|error| {
+        CommandError::from(
+            AppError::io(keys::errors::authenticity::commands::stage_authenticity_input::MSG_5)
+                .with_param("error", error),
+        )
+    })?;
+    window.fs_scope().allow_file(&path).map_err(|error| {
+        CommandError::from(
+            AppError::internal(
+                keys::errors::authenticity::commands::stage_authenticity_input::MSG_5,
+            )
+            .with_param("error", error),
+        )
+    })?;
     Ok(display_path(&path))
 }
 
@@ -164,14 +181,13 @@ pub(crate) async fn preview_branch_artifact(
     artwork_id: String,
     branch_id: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> AuthenticityResult<PreviewImage> {
+) -> Result<PreviewImage, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::preview_branch_artifact(context, artwork_id, branch_id)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
@@ -180,12 +196,13 @@ pub(crate) async fn preview_branch_artifact_output(
     coordinator: State<'_, OperationCoordinator>,
     authenticity_state: State<'_, AuthenticityState>,
     window: tauri::WebviewWindow,
-) -> AuthenticityResult<PublicationPreview> {
+) -> Result<PublicationPreview, CommandError> {
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.config.certificate_path.trim()),
         "证书链",
-    )?;
+    )
+    .map_err(CommandError::from)?;
     let state = authenticity_state.inner().clone();
     let coordinator = coordinator.inner().clone();
     coordinator
@@ -193,14 +210,15 @@ pub(crate) async fn preview_branch_artifact_output(
             usecases::authenticity::preview_output(context, &state, request)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
 pub(crate) fn cancel_authenticity_operation(
     authenticity_state: State<'_, AuthenticityState>,
-) -> AuthenticityResult<bool> {
-    authenticity_state.request_cancel()
+) -> Result<bool, CommandError> {
+    authenticity_state
+        .request_cancel()
+        .map_err(CommandError::from)
 }
 
 /// 高清局部：从缓存的无签名 JPEG、分支最终成品或已授权的外部图片裁剪一块源分辨率
@@ -217,15 +235,20 @@ pub(crate) async fn preview_authenticity_tile(
     request: PreviewTileRequest,
     coordinator: State<'_, OperationCoordinator>,
     window: tauri::WebviewWindow,
-) -> AuthenticityResult<PreviewImage> {
+) -> Result<PreviewImage, CommandError> {
     if request.source == PreviewTileSource::External {
         let path = request
             .path
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| AuthenticityError::InvalidInput("缺少待识别图片路径".into()))?;
-        ensure_dialog_authorized(&window.fs_scope(), Path::new(path), "待识别图片")?;
+            .ok_or_else(|| {
+                CommandError::from(AppError::invalid_input(
+                    keys::errors::authenticity::commands::PREVIEW_AUTHENTICITY_TILE,
+                ))
+            })?;
+        ensure_dialog_authorized(&window.fs_scope(), Path::new(path), "待识别图片")
+            .map_err(CommandError::from)?;
     }
     let coordinator = coordinator.inner().clone();
     coordinator
@@ -233,7 +256,6 @@ pub(crate) async fn preview_authenticity_tile(
             usecases::authenticity::preview_tile(context, request)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
@@ -241,14 +263,13 @@ pub(crate) async fn preview_certification_record(
     artwork_id: String,
     record_id: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> AuthenticityResult<PreviewImage> {
+) -> Result<PreviewImage, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::preview_certification_record(context, artwork_id, record_id)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
@@ -256,33 +277,32 @@ pub(crate) async fn export_certification_record(
     request: ExportCertificationRecordRequest,
     coordinator: State<'_, OperationCoordinator>,
     window: tauri::WebviewWindow,
-) -> AuthenticityResult<()> {
+) -> Result<(), CommandError> {
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.output_path.trim()),
         "再次导出路径",
-    )?;
+    )
+    .map_err(CommandError::from)?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::export_record(context, request)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 #[tauri::command]
 pub(crate) async fn estimate_authenticity_output_size(
     request: EstimateRequest,
     coordinator: State<'_, OperationCoordinator>,
-) -> AuthenticityResult<FileSizeEstimate> {
+) -> Result<FileSizeEstimate, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
             usecases::authenticity::estimate_output(context, request)
         })
         .await
-        .map_err(|error| AuthenticityError::Task(error.message))
 }
 
 /// 路径授权来源。
@@ -299,9 +319,8 @@ pub(crate) fn ensure_dialog_authorized(
     scope: &impl PathAuthorization,
     path: &Path,
     label: &str,
-) -> AuthenticityResult<()> {
+) -> Result<(), AppError> {
     crate::path_scope::ensure_authorized(scope, path, label)
-        .map_err(AuthenticityError::InvalidInput)
 }
 
 #[cfg(test)]

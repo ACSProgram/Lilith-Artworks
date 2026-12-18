@@ -5,6 +5,10 @@
 
 use std::{fs, path::Path};
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
+
+use super::error::AuthenticityError;
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -21,34 +25,44 @@ pub(crate) fn store_final_artifact(
     branch_id: &str,
     history_id: &str,
     source_value: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let root = handle.repository_root();
     let source = Path::new(source_value.trim());
     if !source.is_file() {
-        return Err("最终成品不存在或不是普通文件".into());
+        return Err(AppError::not_found(
+            keys::errors::authenticity::artifact::STORE_FINAL_ARTIFACT,
+        ));
     }
-    let source = source
-        .canonicalize()
-        .map_err(|error| format!("无法访问最终成品：{error}"))?;
+    let source = source.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::MSG_2)
+            .with_param("error", error)
+    })?;
     storage::ensure_outside_repository(root, &source, "最终成品")?;
     let extension = source
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let media_type = image_media_type(&extension)
-        .ok_or_else(|| "最终成品仅支持 PNG、JPEG、WebP 或 TIFF".to_owned())?;
+    let media_type = image_media_type(&extension).ok_or_else(|| {
+        AppError::internal(keys::errors::authenticity::artifact::store_final_artifact::MSG_3)
+    })?;
     let artifact_id = storage::new_id();
     let (artwork_id, _) = publication_repository::branch_head(handle, branch_id)?;
     if artwork_id != handle.artwork_id() {
-        return Err("分支不属于当前作品，请重新加载发布页".into());
+        return Err(AppError::internal(
+            keys::errors::authenticity::artifact::store_final_artifact::MSG_4,
+        ));
     }
     let artifact_directory = publication_repository::final_artifact_directory(handle, branch_id);
-    fs::create_dir_all(&artifact_directory)
-        .map_err(|error| format!("无法创建成品目录：{error}"))?;
+    fs::create_dir_all(&artifact_directory).map_err(|error| {
+        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::MSG_5)
+            .with_param("error", error)
+    })?;
     let final_path = artifact_directory.join(format!("{artifact_id}.{extension}"));
-    let staged = stage_copy_with_sha256(&source, &artifact_directory)
-        .map_err(|error| format!("无法保存最终成品：{error}"))?;
+    let staged = stage_copy_with_sha256(&source, &artifact_directory).map_err(|error| {
+        AppError::internal(keys::errors::authenticity::artifact::store_final_artifact::MSG_6)
+            .with_param("error", error)
+    })?;
     let source_sha256 = staged.sha256.clone();
     let byte_size = staged.bytes;
     let stored_path = handle.logical_path(&final_path)?;
@@ -76,7 +90,7 @@ pub(crate) fn store_final_artifact(
                 error, cleanup_error
             ),
         };
-        return Err(message);
+        return Err(AuthenticityError::Task(UiText::legacy(message)).into());
     }
     let artifact = NewFinalArtifact {
         id: &artifact_id,
@@ -91,7 +105,14 @@ pub(crate) fn store_final_artifact(
     if let Err(error) =
         publication_repository::insert_final_artifact(handle, &artifact, &cleanup_id)
     {
-        return Err(recover_failed_artifact(root, &cleanup_id, error));
+        return Err(
+            AuthenticityError::Task(UiText::legacy(recover_failed_artifact(
+                root,
+                &cleanup_id,
+                error.to_string(),
+            )))
+            .into(),
+        );
     }
     Ok(())
 }

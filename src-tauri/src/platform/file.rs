@@ -4,6 +4,7 @@
 //! 开始前要判断目标卷是否放得下新库、工作副本与旧根库备份。两者都是平台差异，
 //! 业务代码只调用这里。
 
+use crate::error::{keys, AppError};
 use std::path::Path;
 
 /// 用 `replacement` 原子替换 `target`，并把原来的 `target` 移到 `backup`。
@@ -22,7 +23,7 @@ pub(crate) fn replace_file_with_backup(
     target: &Path,
     replacement: &Path,
     backup: &Path,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     #[cfg(target_os = "windows")]
     {
         replace_file_with_backup_windows(target, replacement, backup)
@@ -38,7 +39,7 @@ fn replace_file_with_backup_windows(
     target: &Path,
     replacement: &Path,
     backup: &Path,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     use std::os::windows::ffi::OsStrExt;
 
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
@@ -53,7 +54,9 @@ fn replace_file_with_backup_windows(
     // 上一次提交失败可能已经留下同名备份；它只是旧根库的副本，删掉后再替换。
     if let Err(error) = std::fs::remove_file(backup) {
         if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("无法清理旧根库备份：{error}"));
+            return Err(
+                AppError::internal(keys::errors::platform::file::WIDE).with_param("error", error)
+            );
         }
     }
 
@@ -73,10 +76,10 @@ fn replace_file_with_backup_windows(
         )
     };
     if succeeded == 0 {
-        return Err(format!(
-            "无法替换仓库数据库：{}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(
+            AppError::internal(keys::errors::platform::file::wide::MSG_2)
+                .with_param("value", std::io::Error::last_os_error()),
+        );
     }
     Ok(())
 }
@@ -86,13 +89,18 @@ fn replace_file_with_backup_fallback(
     target: &Path,
     replacement: &Path,
     backup: &Path,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if let Err(error) = std::fs::remove_file(backup) {
         if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("无法清理旧根库备份：{error}"));
+            return Err(
+                AppError::internal(keys::errors::platform::file::WIDE).with_param("error", error)
+            );
         }
     }
-    std::fs::rename(target, backup).map_err(|error| format!("无法保留旧根库：{error}"))?;
+    std::fs::rename(target, backup).map_err(|error| {
+        AppError::internal(keys::errors::platform::file::REPLACE_FILE_WITH_BACKUP_FALLBACK)
+            .with_param("error", error)
+    })?;
     if let Err(error) = std::fs::rename(replacement, target) {
         // 尽量把旧文件放回原位；即使放回失败，错误里也要说清两个事实。
         let restore = std::fs::rename(backup, target);

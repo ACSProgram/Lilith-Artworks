@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::app::command_runtime::CommandError;
 use crate::{app::command_runtime::OperationDomain, cleanup};
 
 use super::{usecases, OperationCoordinator};
@@ -8,14 +9,13 @@ use super::{usecases, OperationCoordinator};
 pub(crate) async fn retry_pending_file_cleanup(
     ids: Vec<String>,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<cleanup::CleanupReport, String> {
+) -> Result<cleanup::CleanupReport, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Cleanup, move |context| {
             usecases::cleanup::retry_pending(context, &ids)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 列出待清理队列（路径、原因、上次失败信息），供设置页展示与重试。
@@ -25,14 +25,13 @@ pub(crate) async fn retry_pending_file_cleanup(
 #[tauri::command]
 pub(crate) async fn list_pending_file_cleanup(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<Vec<cleanup::PendingCleanupEntry>, String> {
+) -> Result<Vec<cleanup::PendingCleanupEntry>, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Cleanup, |context| {
             usecases::cleanup::list_pending(context)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 扫描仓库内未被引用的历史文件（崩溃孤儿等），只报告、不删除。
@@ -42,14 +41,13 @@ pub(crate) async fn list_pending_file_cleanup(
 #[tauri::command]
 pub(crate) async fn scan_repository_unreferenced(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<Vec<cleanup::ScanCandidate>, String> {
+) -> Result<Vec<cleanup::ScanCandidate>, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Cleanup, |context| {
             usecases::cleanup::scan_unreferenced(context)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 把用户在设置页确认的扫描候选批量入队并单遍重放删除。
@@ -57,12 +55,11 @@ pub(crate) async fn scan_repository_unreferenced(
 pub(crate) async fn cleanup_repository_unreferenced(
     paths: Vec<String>,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<cleanup::CleanupReport, String> {
+) -> Result<cleanup::CleanupReport, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Cleanup, move |context| {
             usecases::cleanup::cleanup_unreferenced(context, &paths)
         })
         .await
-        .map_err(String::from)
 }

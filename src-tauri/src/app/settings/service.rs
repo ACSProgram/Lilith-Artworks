@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
-use crate::app::command_runtime::CommandError;
+use crate::error::{keys, AppError};
 
 use super::model::{write_json_atomic, AppSettings};
 
@@ -44,50 +44,56 @@ impl SettingsService {
         &self.inner.path
     }
 
-    pub(super) fn read(&self) -> Result<AppSettings, String> {
+    pub(super) fn read(&self) -> Result<AppSettings, AppError> {
         self.inner
             .current
             .read()
             .map(|settings| settings.clone())
-            .map_err(|_| "设置状态已损坏".to_owned())
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))
     }
 
-    pub(super) fn read_with<T>(&self, reader: impl FnOnce(&AppSettings) -> T) -> Result<T, String> {
+    pub(super) fn read_with<T>(
+        &self,
+        reader: impl FnOnce(&AppSettings) -> T,
+    ) -> Result<T, AppError> {
         self.inner
             .current
             .read()
             .map(|settings| reader(&settings))
-            .map_err(|_| "设置状态已损坏".to_owned())
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))
     }
 
     pub(crate) fn update(
         &self,
         expected_revision: Option<u64>,
-        patch: impl FnOnce(&mut AppSettings) -> Result<(), CommandError>,
-    ) -> Result<AppSettings, CommandError> {
+        patch: impl FnOnce(&mut AppSettings) -> Result<(), AppError>,
+    ) -> Result<AppSettings, AppError> {
         let _writing = self
             .inner
             .write
             .lock()
-            .map_err(|_| CommandError::internal("设置写入锁已损坏"))?;
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::UPDATE))?;
         let current = self
             .inner
             .current
             .read()
             .map(|settings| settings.clone())
-            .map_err(|_| CommandError::internal("设置状态已损坏"))?;
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))?;
         if expected_revision.is_some_and(|expected| expected != current.revision) {
-            return Err(CommandError::settings_conflict());
+            return Err(AppError::settings_conflict(
+                keys::errors::app::settings::service::SETTINGS_CONFLICT,
+            ));
         }
         let mut next = current.clone();
         patch(&mut next)?;
         next.revision = current.revision.saturating_add(1);
-        write_json_atomic(&self.inner.path, &next).map_err(CommandError::from)?;
+        write_json_atomic(&self.inner.path, &next)?;
         *self
             .inner
             .current
             .write()
-            .map_err(|_| CommandError::internal("设置状态已损坏"))? = next.clone();
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))? =
+            next.clone();
         Ok(next)
     }
 }
@@ -98,6 +104,7 @@ mod tests {
 
     use super::*;
     use crate::app::settings::model::load_settings;
+    use crate::error::ErrorCode;
 
     #[test]
     fn settings_updates_use_revision_cas_and_bump_the_counter() {
@@ -122,8 +129,8 @@ mod tests {
                 Ok(())
             })
             .unwrap_err();
-        assert_eq!(conflict.code, "settings_conflict");
-        assert!(conflict.retryable);
+        assert_eq!(conflict.code(), ErrorCode::SettingsConflict);
+        assert!(conflict.retryable());
 
         // 冲突不得覆盖文件或内存中的较新设置。
         let (loaded, warning) = load_settings(&path);
@@ -168,7 +175,7 @@ mod tests {
             .iter()
             .find_map(|result| result.as_ref().err())
             .expect("另一个写入者必须得到冲突");
-        assert_eq!(conflict.code, "settings_conflict");
+        assert_eq!(conflict.code(), ErrorCode::SettingsConflict);
 
         let (loaded, warning) = load_settings(&path);
         assert!(warning.is_none());
@@ -203,7 +210,7 @@ mod tests {
                 Ok(())
             })
             .unwrap_err();
-        assert_eq!(conflict.code, "settings_conflict");
+        assert_eq!(conflict.code(), ErrorCode::SettingsConflict);
     }
 
     #[test]
@@ -217,10 +224,12 @@ mod tests {
 
         let error = service
             .update(Some(0), |_| {
-                Err(CommandError::invalid_input("主题设置无效"))
+                Err(AppError::invalid_input(
+                    keys::errors::app::settings::service::INVALID_THEME,
+                ))
             })
             .unwrap_err();
-        assert_eq!(error.code, "invalid_input");
+        assert_eq!(error.code(), ErrorCode::InvalidInput);
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(service.read().unwrap().revision, 0);
     }

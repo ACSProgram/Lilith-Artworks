@@ -11,11 +11,12 @@ use std::{
 
 use tauri::{AppHandle, Manager};
 
+use crate::error::{keys, AppError};
 use crate::{
     app::{
         command_runtime::{
-            AppEvent, AppEventKind, CommandError, CommandErrorSummary, OperationDomain,
-            OperationOutcome, SharedEventSink,
+            AppEvent, AppEventKind, CommandErrorSummary, OperationDomain, OperationOutcome,
+            SharedEventSink,
         },
         scheduling::TaskKind,
         AppState,
@@ -32,7 +33,7 @@ use crate::{
 
 use super::chunk_file::ChunkWriteOptions;
 
-use super::{runtime::ExclusiveRunError, worker, BackupCommitResult, BackupState, BackupTaskKind};
+use super::{worker, BackupCommitResult, BackupState, BackupTaskKind};
 
 mod idle;
 mod policy;
@@ -133,14 +134,12 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                 continue;
             };
             let result = app_state.with_artwork_repository_typed(&branch.artwork_id, |root| {
-                let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)
-                    .map_err(|error| error.to_string())?;
+                let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)?;
                 history::record_branch_failure(
                     &handle,
                     &branch.id,
                     history::BranchFailure::Ineligible { reason: &reason },
                 )
-                .map_err(|error| error.to_string())
             });
             if let Err(error) = result {
                 log::warn!(
@@ -301,17 +300,14 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                             &cancel,
                         )
                     };
-                    let result = match artwork_id.as_deref() {
-                        Some(artwork_id) => {
-                            app_state.with_artwork_repository_typed(artwork_id, run)
-                        }
+                    match artwork_id.as_deref() {
+                        Some(artwork_id) => app_state
+                            .with_artwork_repository_typed(artwork_id, |root| {
+                                run(root).map_err(AppError::from)
+                            }),
                         None => app_state
-                            .with_ready_repository(|root| {
-                                run(root).map_err(|error| error.to_string())
-                            })
-                            .map_err(AutomaticBackupError::Infrastructure),
-                    };
-                    result
+                            .with_ready_repository(|root| run(root).map_err(AppError::from)),
+                    }
                 },
             );
             drop(backup_owner);
@@ -329,29 +325,41 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                         None,
                     );
                 }
-                Err(ExclusiveRunError::Operation(
-                    AutomaticBackupError::NotScheduled
-                    | AutomaticBackupError::Skipped
-                    | AutomaticBackupError::Deferred
-                    | AutomaticBackupError::ForegroundWaiting
-                    | AutomaticBackupError::UserActive,
-                )) => {}
-                Err(ExclusiveRunError::Operation(AutomaticBackupError::Cancelled)) => {
+                Err(error) if error.code() == crate::error::ErrorCode::ShuttingDown => {
+                    break;
+                }
+                Err(error)
+                    if matches!(
+                        error.text().key(),
+                        Some(k) if k == keys::errors::backup::scheduler::NOT_SCHEDULED.as_str()
+                            || k == keys::errors::backup::scheduler::SKIPPED.as_str()
+                            || k == keys::errors::backup::scheduler::DEFERRED.as_str()
+                            || k == keys::errors::backup::scheduler::FOREGROUND_WAITING.as_str()
+                            || k == keys::errors::backup::scheduler::USER_ACTIVE.as_str()
+                    ) => {}
+                Err(error)
+                    if error
+                        .text()
+                        .has_key(keys::errors::backup::scheduler::CANCELLED)
+                        || error
+                            .text()
+                            .has_key(keys::errors::common::OPERATION_CANCELLED)
+                        || error
+                            .text()
+                            .has_key(keys::errors::common::LONG_TASK_QUOTA_TIMEOUT) =>
+                {
                     if !state.wait_scheduler(CANCEL_RETRY) {
                         break;
                     }
                 }
                 // 单分支失败已经按该分支写入 retry_at；立即回到循环顶部处理其它
                 // 到期分支，不把整支队列固定停 60 秒。
-                Err(ExclusiveRunError::Operation(AutomaticBackupError::Failed {
-                    error,
-                    disabled,
-                })) => {
-                    if disabled {
-                        log::error!("automatic backup disabled after repeated failures for branch {branch_id}: {error}");
-                    } else {
-                        log::error!("automatic backup failed for branch {branch_id}: {error}");
-                    }
+                Err(error)
+                    if error
+                        .text()
+                        .has_key(keys::errors::backup::scheduler::AUTOMATIC_BACKUP_FAILED) =>
+                {
+                    log::error!("automatic backup failed for branch {branch_id}: {error}");
                     emit_background_completion(
                         &events,
                         &app_state,
@@ -359,11 +367,10 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                         artwork_id.as_deref(),
                         false,
                         OperationOutcome::Failed,
-                        Some(CommandError::from_legacy(error).summary()),
+                        Some(CommandErrorSummary::from(&error)),
                     );
                 }
-                Err(ExclusiveRunError::Operation(AutomaticBackupError::Infrastructure(error)))
-                | Err(ExclusiveRunError::State(error)) => {
+                Err(error) => {
                     log::error!(
                         "automatic backup scheduler failed for branch {branch_id}: {error}"
                     );
@@ -371,12 +378,6 @@ pub(crate) fn run(state: BackupState, app: AppHandle, events: SharedEventSink) {
                         break;
                     }
                 }
-                Err(ExclusiveRunError::Cancelled | ExclusiveRunError::TimedOut) => {
-                    if !state.wait_scheduler(CANCEL_RETRY) {
-                        break;
-                    }
-                }
-                Err(ExclusiveRunError::ShuttingDown) => break,
             }
             continue;
         }
@@ -460,29 +461,70 @@ enum AutomaticBackupError {
     UserActive,
     Cancelled,
     Failed {
-        error: String,
+        error: AppError,
         disabled: bool,
     },
-    Infrastructure(String),
+    Infrastructure(AppError),
 }
 
-impl From<String> for AutomaticBackupError {
-    fn from(error: String) -> Self {
+impl From<AppError> for AutomaticBackupError {
+    fn from(error: AppError) -> Self {
         Self::Infrastructure(error)
+    }
+}
+
+impl From<AutomaticBackupError> for AppError {
+    fn from(error: AutomaticBackupError) -> Self {
+        match error {
+            AutomaticBackupError::NotScheduled => {
+                AppError::cancelled(keys::errors::backup::scheduler::NOT_SCHEDULED)
+            }
+            AutomaticBackupError::Skipped => {
+                AppError::cancelled(keys::errors::backup::scheduler::SKIPPED)
+            }
+            AutomaticBackupError::Deferred => {
+                AppError::cancelled(keys::errors::backup::scheduler::DEFERRED)
+            }
+            AutomaticBackupError::ForegroundWaiting => {
+                AppError::cancelled(keys::errors::backup::scheduler::FOREGROUND_WAITING)
+            }
+            AutomaticBackupError::UserActive => {
+                AppError::cancelled(keys::errors::backup::scheduler::USER_ACTIVE)
+            }
+            AutomaticBackupError::Cancelled => {
+                AppError::cancelled(keys::errors::backup::scheduler::CANCELLED)
+            }
+            AutomaticBackupError::Failed { error, disabled } => {
+                if disabled {
+                    log::error!("automatic backup disabled after repeated failures: {error}");
+                }
+                AppError::with_text(
+                    crate::error::ErrorCode::OperationFailed,
+                    crate::i18n::UiText::keyed(
+                        keys::errors::backup::scheduler::AUTOMATIC_BACKUP_FAILED,
+                    )
+                    .with_param("error", error.to_string()),
+                )
+            }
+            AutomaticBackupError::Infrastructure(error) => error,
+        }
     }
 }
 
 impl std::fmt::Display for AutomaticBackupError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotScheduled => formatter.write_str("分支不再满足自动备份条件"),
-            Self::Skipped => formatter.write_str("分支工作文件不参与自动备份"),
-            Self::Deferred => formatter.write_str("分支有待处理的手动提交，自动备份已延后"),
-            Self::ForegroundWaiting => formatter.write_str("有前台命令在等待，自动备份已让位"),
-            Self::UserActive => formatter.write_str("用户刚操作完仓库，自动备份已延后"),
-            Self::Cancelled => formatter.write_str("自动备份已取消"),
-            Self::Failed { error, .. } | Self::Infrastructure(error) => error.fmt(formatter),
-        }
+        let key = match self {
+            Self::NotScheduled => Some(keys::errors::backup::scheduler::NOT_SCHEDULED),
+            Self::Skipped => Some(keys::errors::backup::scheduler::SKIPPED),
+            Self::Deferred => Some(keys::errors::backup::scheduler::DEFERRED),
+            Self::ForegroundWaiting => Some(keys::errors::backup::scheduler::FOREGROUND_WAITING),
+            Self::UserActive => Some(keys::errors::backup::scheduler::USER_ACTIVE),
+            Self::Cancelled => Some(keys::errors::backup::scheduler::CANCELLED),
+            Self::Failed { error, .. } | Self::Infrastructure(error) => {
+                return error.fmt(formatter);
+            }
+        };
+        formatter.write_str(&crate::i18n::UiText::keyed(key.unwrap()).to_string())
     }
 }
 
@@ -495,12 +537,10 @@ fn run_scheduled_backup(
     options: ChunkWriteOptions,
     task_cancel: &CancelToken,
 ) -> Result<BackupCommitResult, AutomaticBackupError> {
-    let now = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
-    let branch = history::load_scheduled(root, branch_id)
-        .map_err(AutomaticBackupError::Infrastructure)?
-        .ok_or(AutomaticBackupError::NotScheduled)?;
-    let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)
-        .map_err(AutomaticBackupError::Infrastructure)?;
+    let now = storage::now_ms()?;
+    let branch =
+        history::load_scheduled(root, branch_id)?.ok_or(AutomaticBackupError::NotScheduled)?;
+    let handle = storage::ArtworkHandle::new(root, &branch.artwork_id)?;
     // 无人值守流程的路径资格复查：候选筛选之后、取得运行锁之前分支工作文件可能被
     // 改成网络位置（或仓库由他人构造）。这里再判一次，命中就跳过且不计入失败——
     // 自动备份不应当因为一条路径资格判定而被关闭。
@@ -509,8 +549,7 @@ fn run_scheduled_backup(
             &handle,
             branch_id,
             history::BranchFailure::Ineligible { reason: &reason },
-        )
-        .map_err(AutomaticBackupError::Infrastructure)?;
+        )?;
         return Err(AutomaticBackupError::Skipped);
     }
     if due_at_ms(&branch, now, state) > now {
@@ -562,9 +601,8 @@ fn run_scheduled_backup(
                 }
             })?;
         if outcome == worker::QuickCheckOutcome::Unchanged {
-            let checked_ms = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
-            history::mark_unchanged(&handle, branch_id, checked_ms)
-                .map_err(AutomaticBackupError::Infrastructure)?;
+            let checked_ms = storage::now_ms()?;
+            history::mark_unchanged(&handle, branch_id, checked_ms)?;
             record_check_result(&handle, state, branch_id, checked_started, CheckMode::Quick);
             log::info!("backup quick-unchanged: branch_id={branch_id}");
             return Ok(BackupCommitResult {
@@ -593,7 +631,7 @@ fn run_scheduled_backup(
         }
         Err(worker::BackupRunError::Cancelled) => Err(AutomaticBackupError::Cancelled),
         Err(worker::BackupRunError::Failed(error)) => {
-            let failed_ms = storage::now_ms().map_err(AutomaticBackupError::Infrastructure)?;
+            let failed_ms = storage::now_ms()?;
             let disabled = history::record_branch_failure(
                 &handle,
                 branch_id,
@@ -601,8 +639,12 @@ fn run_scheduled_backup(
                     error: &error,
                     failed_ms,
                 },
-            )
-            .map_err(AutomaticBackupError::Infrastructure)?;
+            )?;
+            if disabled {
+                log::error!(
+                    "automatic backup disabled after repeated failures for branch {branch_id}: {error}"
+                );
+            }
             Err(AutomaticBackupError::Failed { error, disabled })
         }
     }
@@ -723,7 +765,7 @@ fn acquire_owner(
     app_state: &AppState,
     operation: &str,
     artwork_id: Option<&str>,
-) -> Result<OwnerAttempt, String> {
+) -> Result<OwnerAttempt, AppError> {
     let empty = || {
         OwnerAttempt::Owned(OwnerGuard {
             _owner: None,
@@ -749,7 +791,9 @@ fn acquire_owner(
             return Ok(OwnerAttempt::Skipped(root));
         }
         Err(GateError::Reentrant) => {
-            return Err("跨作品屏障不可重入（内部错误，请报告该缺陷）".to_owned());
+            return Err(AppError::internal(
+                keys::errors::backup::scheduler::ACQUIRE_OWNER,
+            ));
         }
     };
     match repository_lock::try_acquire(
@@ -774,7 +818,7 @@ fn acquire_owner(
                         return Ok(OwnerAttempt::Unavailable(root));
                     }
                     // 同一个作品根被另一个仓库持有：这是需要用户知道的冲突，照旧上抛。
-                    Err(error) => return Err(error.user_message()),
+                    Err(error) => return Err(error.into_app_error()),
                 },
                 None => None,
             };
@@ -784,12 +828,12 @@ fn acquire_owner(
             }))
         }
         Err(OwnerLockError::InProcessBusy) => Ok(OwnerAttempt::Skipped(root)),
-        Err(OwnerLockError::Busy(_)) => Err(repository_lock::BUSY_MESSAGE.to_owned()),
+        Err(OwnerLockError::Busy(_)) => Err(AppError::busy(keys::errors::repository_lock::BUSY)),
         Err(OwnerLockError::ArtworkBusy(_)) => {
-            Err(repository_lock::ARTWORK_BUSY_MESSAGE.to_owned())
+            Err(AppError::busy(keys::errors::repository_lock::ARTWORK_BUSY))
         }
         Err(OwnerLockError::ArtworkOffline(_)) => Ok(OwnerAttempt::Unavailable(root)),
-        Err(error) => Err(error.user_message()),
+        Err(error) => Err(error.into_app_error()),
     }
 }
 
@@ -1668,7 +1712,11 @@ mod tests {
         let app_state = app_state_for(&root, directory.path());
         let state = BackupState::default();
         state
-            .run_exclusive(None, BackupTaskKind::UserOperation, || Ok::<_, String>(()))
+            .run_exclusive(
+                None,
+                BackupTaskKind::UserOperation,
+                || Ok::<_, AppError>(()),
+            )
             .unwrap();
         let sink = std::sync::Arc::new(RecordingSink::default());
         let events: SharedEventSink = sink.clone();
@@ -1847,14 +1895,13 @@ mod tests {
                     ChunkWriteOptions::V1,
                     &cancel,
                 )
+                .map_err(AppError::from)
             },
         );
 
         assert!(matches!(
             result,
-            Err(ExclusiveRunError::Operation(
-                AutomaticBackupError::Cancelled
-            ))
+            Err(error) if error.code() == crate::error::ErrorCode::Cancelled
         ));
         let branch = history::list(&handle(&root, &artwork.artwork_id))
             .unwrap()
@@ -2418,7 +2465,7 @@ mod tests {
 
         let error =
             crate::backup::scrub_history(&root, &CancelToken::standalone(), |_, _| {}).unwrap_err();
-        assert!(error.contains(&second_id), "{error}");
+        assert!(error.to_string().contains(&second_id), "{error}");
 
         // 失败节点之后仍会继续扫描，并重写每个节点的状态。
         assert_eq!(pending_verify_count(&root), 0);

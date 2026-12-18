@@ -13,9 +13,10 @@ use super::super::stroke;
 use super::boards::{require_active_board, ArtworkScope};
 use super::paths::{board_directory, is_item_dds_file};
 use super::{
-    EditablePinBoardItem, TextStyle, BOARD_REVISION_CONFLICT, ITEM_KIND_BITMAP, ITEM_KIND_STROKE,
-    ITEM_KIND_TEXT, MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
+    EditablePinBoardItem, TextStyle, ITEM_KIND_BITMAP, ITEM_KIND_STROKE, ITEM_KIND_TEXT,
+    MAX_TEXT_CHARS, MAX_TEXT_MEASURE_DIMENSION,
 };
+use crate::error::{keys, AppError};
 use crate::storage;
 
 /// 画板加载/保存所需的最小上下文：确认画板存在且未在回收站，
@@ -114,19 +115,28 @@ pub(super) fn validate_text_payload(
     align: &str,
     measured_width: f64,
     measured_height: f64,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     if text.trim().is_empty() {
-        return Err("文字内容不能为空".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::VALIDATE_TEXT_PAYLOAD,
+        ));
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!("文字内容不能超过 {MAX_TEXT_CHARS} 个字符"));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_text_payload::MSG_2,
+        )
+        .with_param("MAX_TEXT_CHARS", MAX_TEXT_CHARS));
     }
     if !font_size.is_finite() || font_size <= 0.0 || font_size > 1000.0 {
-        return Err("文字字号无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_text_payload::MSG_3,
+        ));
     }
     let color = stroke::normalise_hex_color(color, "文字")?;
     if !matches!(align, "left" | "center" | "right") {
-        return Err("文字对齐方式无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_text_payload::MSG_4,
+        ));
     }
     if !measured_width.is_finite()
         || !measured_height.is_finite()
@@ -135,7 +145,9 @@ pub(super) fn validate_text_payload(
         || measured_width > MAX_TEXT_MEASURE_DIMENSION
         || measured_height > MAX_TEXT_MEASURE_DIMENSION
     {
-        return Err("文字尺寸超出素材板上限".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_text_payload::MSG_5,
+        ));
     }
     Ok(color)
 }
@@ -166,7 +178,7 @@ pub(crate) fn open_board_context(
     connection: &Connection,
     root: &Path,
     board_id: i64,
-) -> Result<BoardContext, String> {
+) -> Result<BoardContext, AppError> {
     let scope = ArtworkScope::for_board(connection, root, board_id)?;
     require_active_board(connection, &scope, board_id)?;
     let row: Option<(String, String, i64, i64, String)> = connection
@@ -186,7 +198,9 @@ pub(crate) fn open_board_context(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (artwork_id, name, now_step, max_step, revision) = row.ok_or("画板不存在")?;
+    let (artwork_id, name, now_step, max_step, revision) = row.ok_or_else(|| {
+        AppError::not_found(keys::errors::pin_board::repository::boards::FOR_BOARD)
+    })?;
     let artwork_root = storage::artwork_directory(root, &artwork_id)?;
     let directory = board_directory(root, &artwork_id, board_id)?;
     Ok(BoardContext {
@@ -204,9 +218,11 @@ pub(crate) fn open_board_context(
 pub(super) fn ensure_revision(
     context: &BoardContext,
     expected_revision: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if context.revision != expected_revision {
-        return Err(BOARD_REVISION_CONFLICT.into());
+        return Err(AppError::conflict(
+            keys::errors::pin_board::repository::BOARD_REVISION_CONFLICT,
+        ));
     }
     Ok(())
 }
@@ -244,7 +260,7 @@ pub(super) fn current_states(
     connection: &Connection,
     board_id: i64,
     now_step: u64,
-) -> Result<Vec<(i64, ItemState)>, String> {
+) -> Result<Vec<(i64, ItemState)>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT i.id, i.kind, b.file_path,
@@ -308,22 +324,22 @@ pub(super) fn current_states(
                 ..
             } = &row;
             let transform: ImageTransform = serde_json::from_str(transform_json)
-                .map_err(|error| format!("画板条目变换数据无效：{error}"))?;
+                .map_err(|error| AppError::invalid_input(keys::errors::pin_board::repository::view::CURRENT_STATES).with_param("error", error))?;
             let (width, height, text, stroke) = match *kind {
                 ITEM_KIND_BITMAP => {
-                    let width = row.bitmap_width.ok_or("位图条目缺少尺寸记录")?;
-                    let height = row.bitmap_height.ok_or("位图条目缺少尺寸记录")?;
+                    let width = row.bitmap_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_2))?;
+                    let height = row.bitmap_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_2))?;
                     (width, height, None, None)
                 }
                 ITEM_KIND_TEXT => {
-                    let width = row.text_width.ok_or("文字条目缺少度量记录")?;
-                    let height = row.text_height.ok_or("文字条目缺少度量记录")?;
+                    let width = row.text_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_3))?;
+                    let height = row.text_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_3))?;
                     let payload = TextPayload {
-                        text: row.text.clone().ok_or("文字条目缺少内容")?,
-                        font_family: row.font_family.clone().ok_or("文字条目缺少字体")?,
-                        font_size: row.font_size.ok_or("文字条目缺少字号")?,
-                        color: row.text_color.clone().ok_or("文字条目缺少颜色")?,
-                        align: row.align.clone().ok_or("文字条目缺少对齐方式")?,
+                        text: row.text.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_4))?,
+                        font_family: row.font_family.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_5))?,
+                        font_size: row.font_size.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_6))?,
+                        color: row.text_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_7))?,
+                        align: row.align.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_8))?,
                         // 三列自 v7 起 NOT NULL；读到 NULL 只可能来自外部改库，
                         // 按常规体处理而不是让整块画板打不开。
                         style: TextStyle {
@@ -335,23 +351,23 @@ pub(super) fn current_states(
                     (width, height, Some(payload), None)
                 }
                 ITEM_KIND_STROKE => {
-                    let width = row.stroke_box_width.ok_or("笔迹条目缺少包围盒宽度")?;
-                    let height = row.stroke_box_height.ok_or("笔迹条目缺少包围盒高度")?;
+                    let width = row.stroke_box_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_9))?;
+                    let height = row.stroke_box_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_10))?;
                     let tool = row
                         .stroke_tool
                         .and_then(|value| u8::try_from(value).ok())
-                        .ok_or("笔迹条目缺少工具记录")?;
+                        .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_11))?;
                     let payload = StrokePayload {
                         tool,
-                        color: row.stroke_color.clone().ok_or("笔迹条目缺少颜色")?,
-                        stroke_width: row.stroke_width.ok_or("笔迹条目缺少线宽")?,
+                        color: row.stroke_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_12))?,
+                        stroke_width: row.stroke_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_13))?,
                     };
                     (width, height, None, Some(payload))
                 }
-                other => return Err(format!("未知画板条目类型：{other}")),
+                other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9).with_param("other", other)),
             };
             if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-                return Err(format!("画板条目 {item_id} 的尺寸无效"));
+                return Err(AppError::invalid_input(keys::errors::pin_board::repository::view::current_states::MSG_14).with_param("itemId", item_id));
             }
             Ok((
                 *item_id,
@@ -369,7 +385,7 @@ pub(super) fn current_states(
                 },
             ))
         })
-        .collect::<Result<Vec<_>, String>>()
+        .collect::<Result<Vec<_>, AppError>>()
 }
 
 /// 位图条目的 DDS 是否可用。文字与笔迹条目没有实体文件，恒为可用。
@@ -390,7 +406,7 @@ pub(crate) fn load_view(
     connection: &Connection,
     root: &Path,
     board_id: i64,
-) -> Result<PinBoardView, String> {
+) -> Result<PinBoardView, AppError> {
     let context = open_board_context(connection, root, board_id)?;
     let states = current_states(connection, board_id, context.now_step)?;
     let mut items = Vec::with_capacity(states.len());
@@ -398,9 +414,10 @@ pub(crate) fn load_view(
         let available = item_available(&context.directory, item_id, &state);
         let payload = match state.kind {
             ITEM_KIND_TEXT => {
-                let text = state
-                    .text
-                    .ok_or_else(|| format!("文字条目 {item_id} 缺少载荷"))?;
+                let text = state.text.ok_or_else(|| {
+                    AppError::internal(keys::errors::pin_board::repository::view::LOAD_VIEW)
+                        .with_param("itemId", item_id)
+                })?;
                 PinBoardItemPayload::Text {
                     text: text.text,
                     font_family: text.font_family,
@@ -413,9 +430,10 @@ pub(crate) fn load_view(
                 }
             }
             ITEM_KIND_STROKE => {
-                let stroke = state
-                    .stroke
-                    .ok_or_else(|| format!("笔迹条目 {item_id} 缺少载荷"))?;
+                let stroke = state.stroke.ok_or_else(|| {
+                    AppError::internal(keys::errors::pin_board::repository::view::load_view::MSG_2)
+                        .with_param("itemId", item_id)
+                })?;
                 PinBoardItemPayload::Stroke {
                     tool: stroke.tool,
                     color: stroke.color,
@@ -423,7 +441,10 @@ pub(crate) fn load_view(
                 }
             }
             ITEM_KIND_BITMAP => PinBoardItemPayload::Bitmap {},
-            other => return Err(format!("未知画板条目类型：{other}")),
+            other => return Err(AppError::internal(
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9,
+            )
+            .with_param("other", other)),
         };
         items.push(PinBoardItem {
             board_id,
@@ -458,7 +479,7 @@ pub(crate) fn load_view(
     })
 }
 
-pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Result<(), String> {
+pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Result<(), AppError> {
     // 位图与文字共用 0–2 三层；3 只留给笔迹。笔迹的图层由 `effective_layer` 在
     // 写入前强制改写，调用方传 0–2 不会被采纳，传 3（其固化位）也合法；>= 4 拒绝。
     let layer_limit = if kind == ITEM_KIND_STROKE {
@@ -467,7 +488,10 @@ pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Resul
         stroke::STROKE_LAYER - 1
     };
     if item.layer > layer_limit {
-        return Err(format!("条目 {} 的图层无效", item.item_id));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::VALIDATE_EDITABLE,
+        )
+        .with_param("value", item.item_id));
     }
     if item
         .points
@@ -476,13 +500,19 @@ pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Resul
         .flatten()
         .any(|value| !value.is_finite())
     {
-        return Err(format!("条目 {} 包含无效坐标", item.item_id));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_editable::MSG_2,
+        )
+        .with_param("value", item.item_id));
     }
     let edge = |left: [f64; 2], right: [f64; 2]| (right[0] - left[0]).hypot(right[1] - left[1]);
     if edge(item.points[0], item.points[1]) < 0.000_001
         || edge(item.points[0], item.points[3]) < 0.000_001
     {
-        return Err(format!("条目 {} 的尺寸无效", item.item_id));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::view::validate_editable::MSG_3,
+        )
+        .with_param("value", item.item_id));
     }
     Ok(())
 }

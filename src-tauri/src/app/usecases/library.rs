@@ -1,7 +1,8 @@
 use std::path::Path;
 
+use crate::error::AppError;
 use crate::{
-    app::command_runtime::{CommandContext, CommandError},
+    app::command_runtime::CommandContext,
     cleanup,
     library::{
         self, CreateArtworkRequest, LibrarySearchResult, LibraryTrashEntry, LibraryTree,
@@ -9,9 +10,7 @@ use crate::{
     },
 };
 
-pub(crate) fn repository_status(
-    context: &CommandContext,
-) -> Result<RepositoryStatus, CommandError> {
+pub(crate) fn repository_status(context: &CommandContext) -> Result<RepositoryStatus, AppError> {
     let Some(root) = context.repository_path()? else {
         return Ok(RepositoryStatus {
             configured: false,
@@ -39,29 +38,29 @@ pub(crate) fn repository_status(
             ready: false,
             root_path: root.to_string_lossy().into_owned(),
             database_path: database.to_string_lossy().into_owned(),
-            error: Some(error.message),
+            error: Some(error.to_string()),
         }),
     }
 }
 
-pub(crate) fn list_tree(context: &CommandContext) -> Result<LibraryTree, CommandError> {
+pub(crate) fn list_tree(context: &CommandContext) -> Result<LibraryTree, AppError> {
     context.run_read("list_library_tree", |session| {
-        library::list_tree(session.root()).map_err(CommandError::from)
+        library::list_tree(session.root())
     })
 }
 
 pub(crate) fn search(
     context: &CommandContext,
     query: String,
-) -> Result<Vec<LibrarySearchResult>, CommandError> {
+) -> Result<Vec<LibrarySearchResult>, AppError> {
     context.run_read("search_library", |session| {
-        library::search(session.root(), &query).map_err(CommandError::from)
+        library::search(session.root(), &query)
     })
 }
 
-pub(crate) fn list_trash(context: &CommandContext) -> Result<Vec<LibraryTrashEntry>, CommandError> {
+pub(crate) fn list_trash(context: &CommandContext) -> Result<Vec<LibraryTrashEntry>, AppError> {
     context.run_read("list_library_trash", |session| {
-        library::list_trash(session.root()).map_err(CommandError::from)
+        library::list_trash(session.root())
     })
 }
 
@@ -69,9 +68,9 @@ pub(crate) fn list_trash(context: &CommandContext) -> Result<Vec<LibraryTrashEnt
 /// 不打开作品库。
 pub(crate) fn list_trash_external_artworks(
     context: &CommandContext,
-) -> Result<Vec<library::TrashExternalArtwork>, CommandError> {
+) -> Result<Vec<library::TrashExternalArtwork>, AppError> {
     context.run_read("list_trash_external_artworks", |session| {
-        library::list_trash_external_artworks(session.root()).map_err(CommandError::from)
+        library::list_trash_external_artworks(session.root())
     })
 }
 
@@ -79,17 +78,14 @@ pub(crate) fn create_group(
     context: &CommandContext,
     parent_id: Option<String>,
     title: String,
-) -> Result<LibraryTree, CommandError> {
-    context.run_write(|session| {
-        library::create_group(session.root(), parent_id.as_deref(), &title)
-            .map_err(CommandError::from)
-    })
+) -> Result<LibraryTree, AppError> {
+    context.run_write(|session| library::create_group(session.root(), parent_id.as_deref(), &title))
 }
 
 pub(crate) fn create_artwork(
     context: &CommandContext,
     request: CreateArtworkRequest,
-) -> Result<LibraryTree, CommandError> {
+) -> Result<LibraryTree, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     let tree = context.run_write(|session| {
         library::create_artwork_and_list(
@@ -100,7 +96,6 @@ pub(crate) fn create_artwork(
             Path::new(&request.source_path),
             quick_default,
         )
-        .map_err(CommandError::from)
     })?;
     context.backup_state().wake_scheduler();
     Ok(tree)
@@ -111,7 +106,7 @@ pub(crate) fn import_artwork(
     context: &CommandContext,
     parent_id: Option<String>,
     directory: String,
-) -> Result<LibraryTree, CommandError> {
+) -> Result<LibraryTree, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     context.run_write(|session| {
         library::import_artwork_and_list(
@@ -120,7 +115,6 @@ pub(crate) fn import_artwork(
             Path::new(&directory),
             quick_default,
         )
-        .map_err(CommandError::from)
     })
 }
 
@@ -132,7 +126,7 @@ pub(crate) fn create_artwork_created(
     title: &str,
     branch_title: &str,
     source_path: &Path,
-) -> Result<library::CreatedArtwork, CommandError> {
+) -> Result<library::CreatedArtwork, AppError> {
     let quick_default = context.app_state().automatic_backup_quick_default();
     context.run_write(|session| {
         library::create_artwork(
@@ -143,7 +137,6 @@ pub(crate) fn create_artwork_created(
             source_path,
             quick_default,
         )
-        .map_err(CommandError::from)
     })
 }
 
@@ -151,36 +144,26 @@ pub(crate) fn rename_node(
     context: &CommandContext,
     id: String,
     title: String,
-) -> Result<LibraryTree, CommandError> {
-    context.run_write(|session| {
-        library::rename_node(session.root(), &id, &title).map_err(CommandError::from)
-    })
+) -> Result<LibraryTree, AppError> {
+    context.run_write(|session| library::rename_node(session.root(), &id, &title))
 }
 
 pub(crate) fn trash_nodes(
     context: &CommandContext,
     ids: Vec<String>,
-) -> Result<LibraryTree, CommandError> {
-    context
-        .run_write(|session| library::trash_nodes(session.root(), &ids).map_err(CommandError::from))
+) -> Result<LibraryTree, AppError> {
+    context.run_write(|session| library::trash_nodes(session.root(), &ids))
 }
 
-pub(crate) fn restore_trash(
-    context: &CommandContext,
-    id: String,
-) -> Result<LibraryTree, CommandError> {
-    context.run_write(|session| {
-        library::restore_trash(session.root(), &id).map_err(CommandError::from)
-    })
+pub(crate) fn restore_trash(context: &CommandContext, id: String) -> Result<LibraryTree, AppError> {
+    context.run_write(|session| library::restore_trash(session.root(), &id))
 }
 
 pub(crate) fn move_nodes(
     context: &CommandContext,
     request: MoveLibraryNodesRequest,
-) -> Result<LibraryTree, CommandError> {
-    context.run_write(|session| {
-        library::move_nodes(session.root(), request).map_err(CommandError::from)
-    })
+) -> Result<LibraryTree, AppError> {
+    context.run_write(|session| library::move_nodes(session.root(), request))
 }
 
 /// 永久删除回收站项目：元数据先删，文件侧按位置分流。
@@ -191,13 +174,11 @@ pub(crate) fn permanently_delete_trash(
     context: &CommandContext,
     ids: Vec<String>,
     clean_data_artwork_ids: Vec<String>,
-) -> Result<cleanup::CleanupReport, CommandError> {
+) -> Result<cleanup::CleanupReport, AppError> {
     let report = context.run_write(|session| {
         let cleanup_ids =
-            library::permanently_delete_trash(session.root(), &ids, &clean_data_artwork_ids)
-                .map_err(CommandError::from)?;
+            library::permanently_delete_trash(session.root(), &ids, &clean_data_artwork_ids)?;
         cleanup::run_cancellable(session.root(), &cleanup_ids, context.cancel())
-            .map_err(CommandError::from)
     })?;
     context.backup_state().wake_scheduler();
     super::report_cleanup_queue(context);
@@ -207,12 +188,10 @@ pub(crate) fn permanently_delete_trash(
 pub(crate) fn empty_trash(
     context: &CommandContext,
     clean_data_artwork_ids: Vec<String>,
-) -> Result<cleanup::CleanupReport, CommandError> {
+) -> Result<cleanup::CleanupReport, AppError> {
     let report = context.run_write(|session| {
-        let cleanup_ids = library::empty_trash(session.root(), &clean_data_artwork_ids)
-            .map_err(CommandError::from)?;
+        let cleanup_ids = library::empty_trash(session.root(), &clean_data_artwork_ids)?;
         cleanup::run_cancellable(session.root(), &cleanup_ids, context.cancel())
-            .map_err(CommandError::from)
     })?;
     context.backup_state().wake_scheduler();
     super::report_cleanup_queue(context);

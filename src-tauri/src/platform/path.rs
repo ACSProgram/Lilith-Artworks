@@ -4,6 +4,7 @@
 //! 平台差异（`\\?\` 前缀、分隔符方向、大小写敏感性）是实现细节，全部在本模块
 //! 内部消化：函数名不暴露任何平台词。
 
+use crate::error::{keys, AppError};
 use std::path::Path;
 
 /// 展示用路径：剥离 Windows 设备命名空间前缀。
@@ -64,9 +65,12 @@ pub(crate) fn path_namespace(value: &str) -> PathNamespace {
 
 /// 拒绝设备命名空间路径；网络位置照常通过。用于用户在场、可自行判断的手动操作
 /// （手动提交、在文件夹中显示）。
-pub(crate) fn ensure_not_device_path(value: &str, label: &str) -> Result<(), String> {
+pub(crate) fn ensure_not_device_path(value: &str, label: &str) -> Result<(), AppError> {
     if path_namespace(value) == PathNamespace::Device {
-        return Err(format!("{label}不能是设备命名空间路径"));
+        return Err(
+            AppError::internal(keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH)
+                .with_param("label", label),
+        );
     }
     Ok(())
 }
@@ -168,7 +172,7 @@ mod tests {
     fn manual_paths_reject_only_the_device_namespace() {
         ensure_not_device_path(r"\\nas\share\artwork.psd", "工作文件").unwrap();
         let error = ensure_not_device_path(r"\\.\PhysicalDrive0", "工作文件").unwrap_err();
-        assert!(error.contains("设备命名空间"), "{error}");
+        assert!(error.to_string().contains("设备命名空间"), "{error}");
     }
 
     /// 两个 key 的分工：`equivalence_key` 连分隔符一起归一，`source_path_key` 只折叠

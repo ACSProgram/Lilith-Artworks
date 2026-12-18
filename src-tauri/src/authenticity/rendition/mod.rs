@@ -20,6 +20,8 @@ use super::{
     state::{AuthenticityOperation, AuthenticityState},
     trustmark,
 };
+use crate::error::keys;
+use crate::i18n::UiText;
 use cache::load_cached_rendition;
 
 mod cache;
@@ -148,15 +150,27 @@ pub(crate) fn flatten_to_rgb(image: &DynamicImage, background: Rgb<u8>) -> RgbIm
 pub(crate) fn parse_background(value: &str) -> AuthenticityResult<Rgb<u8>> {
     let hex = value.trim().trim_start_matches('#');
     if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AuthenticityError::InvalidInput(
-            "透明背景色必须使用 #RRGGBB 格式".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::rendition::PARSE_BACKGROUND,
+        )));
     }
     let channel = |start| u8::from_str_radix(&hex[start..start + 2], 16);
     Ok(Rgb([
-        channel(0).map_err(|_| AuthenticityError::InvalidInput("背景色无效".into()))?,
-        channel(2).map_err(|_| AuthenticityError::InvalidInput("背景色无效".into()))?,
-        channel(4).map_err(|_| AuthenticityError::InvalidInput("背景色无效".into()))?,
+        channel(0).map_err(|_| {
+            AuthenticityError::InvalidInput(UiText::keyed(
+                keys::errors::authenticity::rendition::parse_background::MSG_2,
+            ))
+        })?,
+        channel(2).map_err(|_| {
+            AuthenticityError::InvalidInput(UiText::keyed(
+                keys::errors::authenticity::rendition::parse_background::MSG_2,
+            ))
+        })?,
+        channel(4).map_err(|_| {
+            AuthenticityError::InvalidInput(UiText::keyed(
+                keys::errors::authenticity::rendition::parse_background::MSG_2,
+            ))
+        })?,
     ]))
 }
 
@@ -192,7 +206,7 @@ pub(crate) fn is_jpeg_extension(extension: &str) -> bool {
 
 pub(crate) fn ensure_not_cancelled(operation: &AuthenticityOperation) -> AuthenticityResult<()> {
     if operation.cancelled() {
-        Err(AuthenticityError::Task("认证任务已取消".into()))
+        Err(AuthenticityError::cancelled())
     } else {
         Ok(())
     }
@@ -211,7 +225,7 @@ pub(crate) fn auth_checkpoint(
 ) -> AuthenticityResult<()> {
     #[cfg(feature = "headless")]
     if crate::headless::auth_checkpoint(stage) {
-        return Err(AuthenticityError::Task("认证任务已取消".into()));
+        return Err(AuthenticityError::cancelled());
     }
     #[cfg(not(feature = "headless"))]
     let _ = stage;

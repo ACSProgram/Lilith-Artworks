@@ -12,6 +12,7 @@ use std::{fs, path::Path};
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::{
     contracts::{
         collect_candidate_files, ManagedFile, ManagedFileOwner, ReferenceInventory,
@@ -39,7 +40,7 @@ pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) struct PinBoardReferenceInventory;
 
 impl ReferenceInventory for PinBoardReferenceInventory {
-    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, String> {
+    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, AppError> {
         let mut statement = connection
             .prepare(
                 "SELECT b.artwork_id, i.board_id, i.id, bm.file_path
@@ -77,18 +78,27 @@ impl ReferenceInventory for PinBoardReferenceInventory {
         &self,
         artwork_directory: &Path,
         files: &mut Vec<ScanCandidateFile>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         let boards = artwork_directory.join(BOARD_DIRECTORY);
         let entries = match fs::read_dir(&boards) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("无法读取画板目录：{error}")),
+            Err(error) => {
+                return Err(
+                    AppError::io(keys::errors::pin_board::contracts::SCAN_CANDIDATES)
+                        .with_param("error", error),
+                )
+            }
         };
         for entry in entries {
-            let entry = entry.map_err(|error| format!("无法读取画板目录项：{error}"))?;
-            let file_type = entry
-                .file_type()
-                .map_err(|error| format!("无法读取画板目录项类型：{error}"))?;
+            let entry = entry.map_err(|error| {
+                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_2)
+                    .with_param("error", error)
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_3)
+                    .with_param("error", error)
+            })?;
             if !file_type.is_dir() {
                 continue;
             }

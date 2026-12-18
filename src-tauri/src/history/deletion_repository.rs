@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use rusqlite::{params, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -22,7 +23,7 @@ pub(crate) fn delete_subtree(
     handle: &ArtworkHandle,
     history_id: &str,
     branch_id: &str,
-) -> Result<HistoryDeletion, String> {
+) -> Result<HistoryDeletion, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -41,7 +42,7 @@ pub(crate) fn delete_subtree_prechecked(
     history_id: &str,
     branch_id: &str,
     preflight: &SubtreeDeletionPreflight,
-) -> Result<HistoryDeletion, String> {
+) -> Result<HistoryDeletion, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -53,9 +54,15 @@ pub(crate) fn delete_subtree_prechecked(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or("找不到历史节点")?;
+        .ok_or_else(|| {
+            AppError::not_found(
+                keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+            )
+        })?;
     if artwork_id != preflight.artwork_id || branch_id != preflight.branch_id {
-        return Err("历史结构在删除前发生变化".into());
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::delete_subtree_prechecked::MSG_2,
+        ));
     }
     let deletion = delete_subtree_rows(&transaction, history_id, branch_id, &artwork_id)?;
     transaction.commit().map_err(storage::database_error)?;
@@ -69,7 +76,7 @@ fn delete_subtree_rows(
     history_id: &str,
     branch_id: &str,
     artwork_id: &str,
-) -> Result<HistoryDeletion, String> {
+) -> Result<HistoryDeletion, AppError> {
     transaction
         .execute_batch("CREATE TEMP TABLE IF NOT EXISTS history_delete (id TEXT PRIMARY KEY);")
         .map_err(storage::database_error)?;
@@ -98,9 +105,10 @@ fn delete_subtree_rows(
         .optional()
         .map_err(storage::database_error)?;
     if let Some(title) = conflict {
-        return Err(format!(
-            "无法删除历史：分支“{title}”仍然指向这段历史，请先删除该分支"
-        ));
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_ROWS,
+        )
+        .with_param("title", title));
     }
     let mut paths = HashSet::new();
     let mut statement = transaction.prepare(
@@ -238,7 +246,7 @@ pub(crate) fn preflight_subtree_deletion(
     handle: &ArtworkHandle,
     history_id: &str,
     branch_id: &str,
-) -> Result<SubtreeDeletionPreflight, String> {
+) -> Result<SubtreeDeletionPreflight, AppError> {
     let connection = handle.open_data()?;
     let artwork_id = ensure_subtree_deletable(&connection, history_id, branch_id)?;
     Ok(SubtreeDeletionPreflight {
@@ -252,7 +260,7 @@ fn ensure_subtree_deletable(
     connection: &rusqlite::Connection,
     history_id: &str,
     branch_id: &str,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let artwork_id: String = connection
         .query_row(
             "SELECT artwork_id FROM history_nodes WHERE id = ?1",
@@ -261,7 +269,11 @@ fn ensure_subtree_deletable(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or("找不到历史节点")?;
+        .ok_or_else(|| {
+            AppError::not_found(
+                keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+            )
+        })?;
     let branch_valid: bool = connection
         .query_row(
             "WITH RECURSIVE ancestors(id, parent_id) AS (
@@ -279,10 +291,14 @@ fn ensure_subtree_deletable(
         )
         .map_err(storage::database_error)?;
     if !branch_valid {
-        return Err("只能从当前分支的历史链删除节点".into());
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::ENSURE_SUBTREE_DELETABLE,
+        ));
     }
     if subtree_contains_publication(&connection, history_id)? {
-        return Err("无法删除历史：这段历史包含已发布节点，发布记录必须保留可恢复基线".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::deletion_repository::ensure_subtree_deletable::MSG_2,
+        ));
     }
     let conflict: Option<String> = connection
         .query_row(
@@ -302,9 +318,10 @@ fn ensure_subtree_deletable(
         .optional()
         .map_err(storage::database_error)?;
     if let Some(title) = conflict {
-        return Err(format!(
-            "无法删除历史：分支“{title}”仍然指向这段历史，请先删除该分支"
-        ));
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_ROWS,
+        )
+        .with_param("title", title));
     }
     Ok(artwork_id)
 }
@@ -312,7 +329,7 @@ fn ensure_subtree_deletable(
 fn subtree_contains_publication(
     connection: &rusqlite::Connection,
     history_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     connection
         .query_row(
             "WITH RECURSIVE descendants(id) AS (
@@ -338,7 +355,7 @@ fn subtree_contains_publication(
 pub(crate) fn delete_branch(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<BranchDeletion, String> {
+) -> Result<BranchDeletion, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -352,12 +369,18 @@ pub(crate) fn delete_branch(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (artwork_id, origin, locked) = branch.ok_or("找不到分支")?;
+    let (artwork_id, origin, locked) = branch.ok_or_else(|| {
+        AppError::not_found(keys::errors::authenticity::repository::DEFAULT_CONFIG)
+    })?;
     if origin.is_none() {
-        return Err("主分支不能删除".into());
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::DELETE_BRANCH,
+        ));
     }
     if locked {
-        return Err("该分支已有最终成品，请先移除成品后再删除分支".into());
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::delete_branch::MSG_2,
+        ));
     }
 
     let mut paths = HashSet::new();
@@ -443,7 +466,7 @@ pub(crate) fn delete_branch(
             )
             .optional()
             .map_err(storage::database_error)?
-            .ok_or("分支仍有共享历史，且找不到可接管这些节点的分支")?;
+            .ok_or_else(|| AppError::not_found(keys::errors::history::deletion_repository::delete_branch::MSG_3))?;
         transaction
             .execute(
                 "UPDATE history_nodes SET created_on_branch_id = ?2 WHERE created_on_branch_id = ?1",
@@ -484,13 +507,15 @@ const RESET_BRANCH_TITLE: &str = "主分支";
 pub(crate) fn reset_artwork_history(
     handle: &ArtworkHandle,
     backup_quick_enabled: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let artwork_id = handle.artwork_id();
     let root = handle.repository_root();
     // 作品是否存在、是否在回收站属于根库事实：v7 作品库里没有 `library_nodes`。
     let facts = crate::library::artwork_facts(root, artwork_id)?;
     if facts.is_none_or(|facts| facts.trashed) {
-        return Err("找不到 Artwork".into());
+        return Err(AppError::not_found(
+            keys::errors::history::deletion_repository::RESET_ARTWORK_HISTORY,
+        ));
     }
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
@@ -507,9 +532,10 @@ pub(crate) fn reset_artwork_history(
         .optional()
         .map_err(storage::database_error)?;
     if let Some(title) = published {
-        return Err(format!(
-            "无法重置历史：分支“{title}”已有最终成品，请先在发布页取消发布并删除本地数据"
-        ));
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::reset_artwork_history::MSG_2,
+        )
+        .with_param("title", title));
     }
     // 认证记录经最终成品级联，正常情况下不会单独存在；显式复查是为了让异常数据
     // 得到可读的拒绝，而不是让 `history_nodes` 的 RESTRICT 外键以一个裸错误中止。
@@ -524,9 +550,10 @@ pub(crate) fn reset_artwork_history(
         .optional()
         .map_err(storage::database_error)?;
     if let Some(title) = recorded {
-        return Err(format!(
-            "无法重置历史：分支“{title}”还有认证记录，请先在发布页取消发布并删除本地数据"
-        ));
+        return Err(AppError::internal(
+            keys::errors::history::deletion_repository::reset_artwork_history::MSG_3,
+        )
+        .with_param("title", title));
     }
 
     let now = storage::now_ms()?;
@@ -770,7 +797,7 @@ mod tests {
 
         let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
 
-        assert!(error.contains("最终成品"), "{error}");
+        assert!(error.to_string().contains("最终成品"), "{error}");
         let nodes: i64 = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM history_nodes", [], |row| row.get(0))
@@ -794,7 +821,7 @@ mod tests {
             .unwrap();
 
         let error = reset_artwork_history(&fixture.handle(), false).unwrap_err();
-        assert!(error.contains("数据库操作失败"), "{error}");
+        assert!(error.to_string().contains("数据库操作失败"), "{error}");
 
         let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection
@@ -885,7 +912,7 @@ mod tests {
             preflight_subtree_deletion(&fixture.handle(), "published", &fixture.main_branch_id)
                 .unwrap_err();
 
-        assert!(error.contains("已发布节点"), "{error}");
+        assert!(error.to_string().contains("已发布节点"), "{error}");
     }
 
     #[test]
@@ -972,6 +999,6 @@ mod tests {
 
         let error = delete_subtree(&fixture.handle(), "cut", &fixture.main_branch_id).unwrap_err();
 
-        assert!(error.contains("数据库操作失败"), "{error}");
+        assert!(error.to_string().contains("数据库操作失败"), "{error}");
     }
 }

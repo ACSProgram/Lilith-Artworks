@@ -174,13 +174,10 @@ const FINALIZE_BUSY_RETRY_DELAY_MS = 300;
 /**
  * 结算失败是否是「仓库正在写入」。
  *
- * 素材板命令仍以字符串错误拒绝，因此同时接受结构化 `code` 与两种用户文案
- * （同进程排队超时 / 另一个进程写入）。
+ * 只认命令错误的结构化 `code`，不再从用户文案里推断。
  */
 function isRepositoryBusy(error: unknown): boolean {
-  if ((error as { code?: unknown } | null)?.code === "repository_busy") return true;
-  const message = errorMessage(error);
-  return message.includes("仓库正在写入") || message.includes("另一个进程写入");
+  return (error as { code?: unknown } | null)?.code === "repository_busy";
 }
 
 type TextureLoadCandidate = {

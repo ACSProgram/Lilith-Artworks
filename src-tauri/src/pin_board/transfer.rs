@@ -10,10 +10,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// 取消命中时的错误文案。前端据自己的取消标记改写成「已取消导入/导出」，这里只保证
-/// 万一没人接住时也读得懂。
-pub(crate) const TRANSFER_CANCELLED: &str = "已取消";
-
 /// 传输取消信号：命令持有 `State`，把 `flag()` 的句柄搬进 `spawn` 的闭包。
 #[derive(Clone, Default)]
 pub(crate) struct PinBoardTransferCancel {

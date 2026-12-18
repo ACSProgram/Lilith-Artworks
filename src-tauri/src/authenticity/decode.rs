@@ -2,6 +2,7 @@
 //!
 //! 模型不可用时只读取 C2PA 清单，不打开整图；两条证据通道各自独立，合并时按记录
 //! ID 去重并保留来源，不把任一候选自动判为可信。
+use crate::error::AppError;
 
 use std::{collections::HashMap, path::Path};
 
@@ -11,7 +12,7 @@ use crate::storage;
 
 use super::{
     c2pa,
-    error::{AuthenticityError, AuthenticityResult},
+    error::AuthenticityResult,
     file_ops::canonical_existing_file,
     image_resource,
     model::{CertificationMatch, DecodeRequest, DecodeResult},
@@ -21,6 +22,14 @@ use super::{
 };
 
 pub(crate) fn decode(
+    root: &Path,
+    state: &AuthenticityState,
+    request: DecodeRequest,
+) -> Result<DecodeResult, AppError> {
+    decode_inner(root, state, request).map_err(AppError::from)
+}
+
+fn decode_inner(
     root: &Path,
     state: &AuthenticityState,
     request: DecodeRequest,
@@ -36,8 +45,7 @@ fn decode_with(
     open_image: impl FnOnce(&Path) -> AuthenticityResult<DynamicImage>,
 ) -> AuthenticityResult<DecodeResult> {
     let input = canonical_existing_file(&request.input_path, "待识别图片")?;
-    storage::ensure_outside_repository(root, &input, "待识别图片")
-        .map_err(AuthenticityError::InvalidInput)?;
+    storage::ensure_outside_repository(root, &input, "待识别图片")?;
     let region = request.region;
     let watermark_id = if state.model_files_ready() {
         let image = open_image(&input)?;
@@ -60,7 +68,7 @@ fn decode_with(
         merge_matches(
             &mut matches,
             &mut match_indexes,
-            repository::records_by_identifier(root, identifier).map_err(AuthenticityError::Task)?,
+            repository::records_by_identifier(root, identifier)?,
             "c2pa",
         );
     }
@@ -68,7 +76,7 @@ fn decode_with(
         merge_matches(
             &mut matches,
             &mut match_indexes,
-            repository::records_by_identifier(root, identifier).map_err(AuthenticityError::Task)?,
+            repository::records_by_identifier(root, identifier)?,
             "trustmark",
         );
     }

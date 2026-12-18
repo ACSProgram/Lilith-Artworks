@@ -11,6 +11,7 @@ use std::{
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::{repository_lock, storage};
 
 use super::{
@@ -18,14 +19,11 @@ use super::{
     StorageCategory, StorageKind, StorageMissingFile, StorageOtherBreakdown,
 };
 
-/// 磁盘扫描被取消时的统一文案；目录遍历与逐文件统计共用。
-const SCAN_CANCELLED: &str = "磁盘占用扫描已取消";
-
 pub(crate) fn scan_disk(
     root: &Path,
     cancelled: impl Fn() -> bool,
     progress: impl Fn(u64, u64),
-) -> Result<RepositoryStorageDiskScan, String> {
+) -> Result<RepositoryStorageDiskScan, AppError> {
     let mut external_artworks = Vec::new();
     let mut unavailable_artworks = Vec::new();
     let plan = if storage::is_split_repository(root)? {
@@ -68,7 +66,7 @@ fn for_each_recorded_path(
     connection: &Connection,
     sql: &str,
     mut visit: impl FnMut(String, String),
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let mut statement = connection.prepare(sql).map_err(storage::database_error)?;
     let rows = statement
         .query_map([], |row| {
@@ -82,7 +80,7 @@ fn for_each_recorded_path(
     Ok(())
 }
 
-fn disk_plan(connection: &Connection) -> Result<DiskPlan, String> {
+fn disk_plan(connection: &Connection) -> Result<DiskPlan, AppError> {
     let mut plan = DiskPlan::default();
     append_disk_plan(&mut plan, connection)?;
     Ok(plan)
@@ -98,7 +96,7 @@ fn split_disk_plan(
     root: &Path,
     external_artworks: &mut Vec<String>,
     unavailable_artworks: &mut Vec<String>,
-) -> Result<DiskPlan, String> {
+) -> Result<DiskPlan, AppError> {
     let mut plan = DiskPlan::default();
     for artwork_id in crate::library::artwork_ids(root)? {
         let handle = match storage::ArtworkHandle::new(root, &artwork_id) {
@@ -127,7 +125,7 @@ fn split_disk_plan(
     Ok(plan)
 }
 
-fn append_disk_plan(plan: &mut DiskPlan, connection: &Connection) -> Result<(), String> {
+fn append_disk_plan(plan: &mut DiskPlan, connection: &Connection) -> Result<(), AppError> {
     for_each_recorded_path(
         connection,
         "SELECT artwork_id, snapshot_path
@@ -240,7 +238,7 @@ fn scan_files(
     plan: &DiskPlan,
     cancelled: &impl Fn() -> bool,
     progress: &impl Fn(u64, u64),
-) -> Result<RepositoryStorageDiskScan, String> {
+) -> Result<RepositoryStorageDiskScan, AppError> {
     let files = collect_repository_files(root, cancelled)?;
     let total = files.len() as u64;
     let mut category_bytes: HashMap<StorageKind, (u64, u64)> = HashMap::new();
@@ -253,7 +251,9 @@ fn scan_files(
 
     for (index, file) in files.iter().enumerate() {
         if cancelled() {
-            return Err(SCAN_CANCELLED.into());
+            return Err(AppError::cancelled(
+                keys::errors::storage_overview::disk::SCAN_CANCELLED,
+            ));
         }
         let relative = storage::relative_path(root, &file.path)?;
         let key = normalize_path_key(&relative);
@@ -398,23 +398,35 @@ fn plan_lookup<'a>(plan: &'a DiskPlan, key: &str) -> Option<(StorageKind, &'a st
 fn collect_repository_files(
     root: &Path,
     cancelled: &impl Fn() -> bool,
-) -> Result<Vec<ScannedFile>, String> {
+) -> Result<Vec<ScannedFile>, AppError> {
     let mut files = Vec::new();
     let mut directories = vec![root.to_path_buf()];
     while let Some(directory) = directories.pop() {
         if cancelled() {
-            return Err(SCAN_CANCELLED.into());
+            return Err(AppError::cancelled(
+                keys::errors::storage_overview::disk::SCAN_CANCELLED,
+            ));
         }
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("无法读取仓库目录 {}：{error}", directory.display())),
+            Err(error) => {
+                return Err(AppError::io(
+                    keys::errors::storage_overview::disk::COLLECT_REPOSITORY_FILES,
+                )
+                .with_param("value", directory.display())
+                .with_param("error", error))
+            }
         };
         for entry in entries {
-            let entry = entry.map_err(|error| format!("无法读取仓库目录项：{error}"))?;
-            let file_type = entry
-                .file_type()
-                .map_err(|error| format!("无法读取仓库目录项类型：{error}"))?;
+            let entry = entry.map_err(|error| {
+                AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_2)
+                    .with_param("error", error)
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                AppError::io(keys::errors::storage_overview::disk::collect_repository_files::MSG_2)
+                    .with_param("error", error)
+            })?;
             if file_type.is_symlink() {
                 continue;
             }
@@ -435,7 +447,12 @@ fn collect_repository_files(
                 Ok(metadata) => metadata.len(),
                 // 列举与取大小之间文件被删除是可能的：跳过它，不让整次扫描失败。
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("无法读取仓库文件信息：{error}")),
+                Err(error) => {
+                    return Err(AppError::io(
+                        keys::errors::storage_overview::disk::collect_repository_files::MSG_3,
+                    )
+                    .with_param("error", error))
+                }
             };
             files.push(ScannedFile { path, size });
         }

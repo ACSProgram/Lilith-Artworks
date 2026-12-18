@@ -20,6 +20,8 @@ src-tauri/src/app/                     配置、窗口和应用生命周期
 src-tauri/src/app/command_runtime/     CommandContext、typed error、AppEvent v1 与 OperationCoordinator
 src-tauri/src/cancel.rs               跨模块 CancelToken（命令运行时与 ChunkFile I/O 共用）
 src-tauri/src/digest.rs               跨模块整文件 SHA-256 与首尾 64 KiB 采样（认证、备份、清理与模型校验共用）
+src-tauri/src/error.rs                领域/用例 typed error：ErrorCode 唯一映射与 AppError
+src-tauri/src/i18n/                   共享 i18n：Locale、UiKey、UiText、内嵌文案表与生成的 keys.rs
 src-tauri/src/app/usecases/            GUI 与 headless 共享的业务入口
 src-tauri/src/app/workflows.rs         跨领域 Tauri 命令适配器
 src-tauri/src/app/command_registry.rs  全部 Tauri 命令的注册表（按领域分组）
@@ -209,14 +211,18 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   use-case 只能通过它取得已加锁的 `RepositorySession`，不再自行读取设置或拼锁。仓库 key 一般
   取自设置里的仓库；目标不是当前设置仓库的命令（升级到探测到的候选仓库）经
   `spawn_for_repository` 按命令传入的路径盖章，前端按同一路径过滤事件。
-- typed `CommandError` 携带稳定 `code`、`kind`、用户文案、`retryable`、operation id 与可选结构化
-  `data`（目前用于升级「需要决策」时随错误返回成功/失败作品清单）。Tauri 适配器
-  仍把错误归一为字符串（保持 0.2 的 `invoke` 失败形态与文案）；结构化字段进入事件和日志。前端
-  `invokeCommand` 识别结构化错误对象时重建为带可选字段的 `Error`，字符串错误原样保留。
-  领域层在明确拒绝点返回 `storage::ClassifiedError`（`ErrorClass` 为 `conflict` /
-  `repository_invalid` / `busy`，旧语义兜底为 `legacy`），命令层按分类直接映射 `kind` / `code`，
-  不再按中文措辞猜；`busy` 由 `rusqlite` 的 `DatabaseBusy` / `DatabaseLocked` 判定，映射到可
-  重试的 `repository_busy`；仍返回字符串的旧通道落到 `Legacy`，继续走 `from_legacy` 的兜底表。
+- 领域与用例的跨模块公开函数统一返回 `AppError`：`ErrorCode` 决定稳定的线上 code、
+  `ErrorKind` 与是否可重试（SQLite 的 `DatabaseBusy` / `DatabaseLocked` 映射到可重试的
+  `repository_busy`），错误文案是 keyed `UiText`。认证模块内部保留模块私有的
+  `AuthenticityError`，在公开边界转为 `AppError`。错误文案集中在 `locales/zh-CN/errors.json`，
+  Rust 只引用由 `gen-i18n-keys.mjs` 生成的 `keys::*` 常量；错误通道不按中文文案分类。
+- 命令边界统一返回 `CommandError`，保留既有 `code`、`kind`、`message`、`retryable`、
+  `operationId` 与可选结构化 `data`（目前用于升级「需要决策」时随错误返回成功/失败作品清单），
+  并追加结构化 `text`（`UiText`）；`message` 始终是 `text` 的 `zh-CN` 渲染结果，继续作日志与
+  兜底。前端 `invokeCommand` 识别结构化错误对象时重建为带可选字段的 `Error`，复制
+  `code` / `kind` / `retryable` / `operationId` / `data` / `text`，字符串错误原样保留；阶段一的
+  `shared/errors.ts` 仍取 `message` 展示中文，阶段三再切到 `text`。素材板后台结算与渲染器的
+  重试/忙碌判定只看 `retryable` 与 `code === "repository_busy"`，不再匹配中文文案。
 - `AppEvent` v1 信封字段（repository key、operation id、domain、phase、current/total、
   cancellable、completion revision）与首批事件（`operationStarted` / `operationProgress` /
   `operationFinished` / `repositoryChanged` / `cleanupQueueChanged`）已冻结；事件消费侧只做订阅

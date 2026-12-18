@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::error::keys;
+use crate::i18n::UiText;
 use c2pa::{
     assertions::SoftBinding, create_signer, Builder, BuilderIntent, ClaimGeneratorInfo, Context,
     Reader, Signer, SigningAlg, ValidationState,
@@ -279,9 +281,9 @@ pub(crate) fn sign_jpeg(
         })
         .to_string(),
         super::rendition::image_media_type_for_path(source_path).ok_or_else(|| {
-            AuthenticityError::InvalidInput(
-                "C2PA ingredient 仅支持 PNG、JPEG、WebP 或 TIFF 原图".into(),
-            )
+            AuthenticityError::InvalidInput(UiText::keyed(
+                keys::errors::authenticity::c2pa::SIGN_JPEG,
+            ))
         })?,
         &mut source_file,
     )?;
@@ -300,16 +302,16 @@ pub(crate) fn sign_jpeg(
         "parameters": { "from": "source artwork", "to": "image/jpeg", "quality": config.jpeg_quality }
     }))?;
     if cancelled.load(Ordering::SeqCst) {
-        return Err(AuthenticityError::Task("认证任务已取消".into()));
+        return Err(AuthenticityError::cancelled());
     }
     if let Err(error) = builder.sign_file(&signer, unsigned_jpeg, signed_jpeg) {
         if cancelled.load(Ordering::SeqCst) {
-            return Err(AuthenticityError::Task("认证任务已取消".into()));
+            return Err(AuthenticityError::cancelled());
         }
         if timestamp_timed_out.load(Ordering::SeqCst) {
-            return Err(AuthenticityError::Task(
-                "时间戳服务在 30 秒内未响应，发布已取消".into(),
-            ));
+            return Err(AuthenticityError::cancelled_with(UiText::keyed(
+                keys::errors::authenticity::c2pa::sign_jpeg::MSG_2,
+            )));
         }
         return Err(error.into());
     }
@@ -319,12 +321,15 @@ pub(crate) fn sign_jpeg(
 pub(super) fn supported_signing_algorithm(value: &str) -> AuthenticityResult<SigningAlg> {
     let normalized = value.trim().to_ascii_lowercase();
     if !matches!(normalized.as_str(), "es256" | "es384" | "ed25519") {
-        return Err(AuthenticityError::InvalidInput(
-            "仅支持 ES256、ES384 或 Ed25519；PS256 因依赖安全公告已禁用".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::c2pa::SUPPORTED_SIGNING_ALGORITHM,
+        )));
     }
-    SigningAlg::from_str(&normalized)
-        .map_err(|_| AuthenticityError::InvalidInput("不支持的 C2PA 签名算法".into()))
+    SigningAlg::from_str(&normalized).map_err(|_| {
+        AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::c2pa::supported_signing_algorithm::MSG_2,
+        ))
+    })
 }
 
 /// 读取清单；严格读取器读不出、或把声明的软绑定判为 `claim.malformed` 时，

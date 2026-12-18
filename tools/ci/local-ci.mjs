@@ -3,8 +3,8 @@
 //
 // 它只覆盖 Windows CI 中「日常检查不会跑」的门槛：两条 npm 审计、RustSec 审计、
 // 发布元数据、平台分支检查、许可证生成与一致性、headless 测试目标编译，以及
-// 默认配置的 Rust 库测试、gate_guard 和九组便宜压力测试。前端测试、格式检查、
-// 构建与 tsc 属于日常分层验证，不在这里重复。
+// 默认配置的 Rust 库测试、gate_guard 和九组便宜压力测试；i18n 生成索引检查、
+// 文案表与错误通道守门及其自测。前端测试、格式检查、构建与 tsc 属于日常分层验证，不在这里重复。
 //
 // 纪律（见 docs/guides/validation.md 的「本地 CI 预检」）：
 // - 所有产物写入 <target>/ci/，默认 src-tauri/target/ci，跟随 CARGO_TARGET_DIR；
@@ -170,6 +170,19 @@ function skip(name, title, reason) {
       reason,
     }),
   );
+}
+
+function runNodeScript(name, title, args) {
+  return runCheck(name, title, () => {
+    const result = spawnSync(process.execPath, args, {
+      cwd: root,
+      encoding: "utf8",
+    });
+    if (result.status !== 0) {
+      throw new Error((result.stderr || result.stdout || `${args.join(" ")} 失败`).trim());
+    }
+    return (result.stdout || "").trim();
+  });
 }
 
 function readWorkflowIgnoreList(file) {
@@ -347,6 +360,12 @@ async function main() {
   });
   runCheck("platform-branches", "平台分支只在 platform/ 内", checkPlatformBranches);
   runCheck("ort-copy-fallback", "ONNX Runtime Windows DLL 回退路径", checkOrtCopyFallback);
+  runNodeScript("i18n-keys", "i18n 生成 key 索引一致", [
+    "tools/ci/gen-i18n-keys.mjs",
+    "--check",
+  ]);
+  runNodeScript("i18n-check", "i18n 文案表与错误通道守门", ["tools/ci/check-i18n.mjs"]);
+  runNodeScript("i18n-self-test", "i18n 守门自测", ["tools/ci/check-i18n.mjs", "--self-test"]);
 
   const npmInstall = runCommand("npm-ci", "npm ci", NPM, npmArgs(["ci"]));
 

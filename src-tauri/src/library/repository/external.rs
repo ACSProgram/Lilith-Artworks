@@ -11,6 +11,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::error::AppError;
 use crate::storage;
 
 /// 回收站里的一个外置作品。
@@ -33,7 +34,7 @@ pub(crate) struct TrashExternalArtwork {
 
 pub(crate) fn list_trash_external_artworks(
     root: &Path,
-) -> Result<Vec<TrashExternalArtwork>, String> {
+) -> Result<Vec<TrashExternalArtwork>, AppError> {
     let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(

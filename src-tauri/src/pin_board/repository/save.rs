@@ -19,6 +19,7 @@ use super::{
     EditablePinBoardItem, EditableTextPayload, ImageTransform, SavePinBoardResult,
     ITEM_KIND_BITMAP, ITEM_KIND_TEXT,
 };
+use crate::error::{keys, AppError};
 use crate::{cleanup, storage};
 
 pub(crate) fn save_board(
@@ -27,9 +28,11 @@ pub(crate) fn save_board(
     board_id: i64,
     items: &[EditablePinBoardItem],
     expected_revision: &str,
-) -> Result<SavePinBoardResult, String> {
+) -> Result<SavePinBoardResult, AppError> {
     if items.len() > MAX_BOARD_ITEMS {
-        return Err("保存的画板条目数量超过限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::save::SAVE_BOARD,
+        ));
     }
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let context = open_board_context(&transaction, root, board_id)?;
@@ -39,7 +42,9 @@ pub(crate) fn save_board(
     let mut requested = HashMap::with_capacity(items.len());
     for item in items {
         if requested.insert(item.item_id, item).is_some() {
-            return Err("保存请求包含重复条目".into());
+            return Err(AppError::internal(
+                keys::errors::pin_board::repository::save::save_board::MSG_2,
+            ));
         }
     }
 
@@ -64,7 +69,10 @@ pub(crate) fn save_board(
             // 文字载荷只属于文字条目：位图/笔迹带载荷说明调用方误解了契约。
             let Some(stored_text) = state.text.as_ref().filter(|_| state.kind == ITEM_KIND_TEXT)
             else {
-                return Err(format!("条目 {item_id} 不是文字条目，不能携带文字载荷"));
+                return Err(AppError::internal(
+                    keys::errors::pin_board::repository::save::save_board::MSG_3,
+                )
+                .with_param("itemId", item_id));
             };
             let color = validate_text_payload(
                 &payload.text,
@@ -90,7 +98,9 @@ pub(crate) fn save_board(
         order_changed |= state.sort_order != editable.order;
     }
     if found != requested.len() {
-        return Err("保存请求包含不属于当前画板的条目".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::save::save_board::MSG_4,
+        ));
     }
     if changed.is_empty() && !order_changed {
         return Ok(SavePinBoardResult {
@@ -103,7 +113,11 @@ pub(crate) fn save_board(
     let next_step = if changed.is_empty() {
         now_step
     } else {
-        now_step.checked_add(1).ok_or("画板历史步骤已达到上限")?
+        now_step.checked_add(1).ok_or_else(|| {
+            AppError::internal(
+                keys::errors::pin_board::repository::create::begin_item_mutation::MSG_2,
+            )
+        })?
     };
 
     // 文字载荷与变换写在同一事务里：一次保存只会推进一个 step、一次 revision。
@@ -131,7 +145,10 @@ pub(crate) fn save_board(
             )
             .map_err(storage::database_error)?;
         if updated != 1 {
-            return Err(format!("文字条目 {item_id} 的载荷记录不存在"));
+            return Err(AppError::not_found(
+                keys::errors::pin_board::repository::save::save_board::MSG_5,
+            )
+            .with_param("itemId", item_id));
         }
     }
 
@@ -164,7 +181,10 @@ pub(crate) fn save_board(
                         points: editable.points,
                         uv: editable.uv,
                     })
-                    .map_err(|error| format!("无法序列化条目变换：{error}"))?,
+                    .map_err(|error| AppError::internal(
+                        keys::errors::pin_board::repository::create::RECORD_INITIAL_STATE
+                    )
+                    .with_param("error", error))?,
                 ],
             )
             .map_err(storage::database_error)?;
@@ -208,7 +228,7 @@ pub(crate) fn finalize_board(
     root: &Path,
     board_id: i64,
     expected_revision: &str,
-) -> Result<(SavePinBoardResult, Vec<String>), String> {
+) -> Result<(SavePinBoardResult, Vec<String>), AppError> {
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let outcome = finalize_board_in_transaction(&transaction, root, board_id, expected_revision)?;
     transaction.commit().map_err(storage::database_error)?;
@@ -220,7 +240,7 @@ fn finalize_board_in_transaction(
     root: &Path,
     board_id: i64,
     expected_revision: &str,
-) -> Result<(SavePinBoardResult, Vec<String>), String> {
+) -> Result<(SavePinBoardResult, Vec<String>), AppError> {
     let context = open_board_context(transaction, root, board_id)?;
     ensure_revision(&context, expected_revision)?;
     let now_step = context.now_step;
@@ -423,7 +443,7 @@ mod tests {
         let revision = board_revision(&connection, board.board_id);
         let error =
             save_board(&mut connection, &root, board.board_id, &invalid, &revision).unwrap_err();
-        assert!(error.contains("图层无效"), "{error}");
+        assert!(error.to_string().contains("图层无效"), "{error}");
     }
 
     #[test]
@@ -481,7 +501,7 @@ mod tests {
             let revision = board_revision(&connection, board.board_id);
             let error =
                 save_board(&mut connection, &root, board.board_id, &items, &revision).unwrap_err();
-            assert!(error.contains("图层无效"), "{error}");
+            assert!(error.to_string().contains("图层无效"), "{error}");
         }
     }
 
@@ -1051,7 +1071,7 @@ mod tests {
             &revision,
         )
         .unwrap_err();
-        assert!(error.contains("不是文字条目"), "{error}");
+        assert!(error.to_string().contains("不是文字条目"), "{error}");
     }
 
     #[test]
@@ -1193,7 +1213,7 @@ mod tests {
             &stale,
         )
         .unwrap_err();
-        assert!(error.contains("其他窗口"), "{error}");
+        assert!(error.to_string().contains("其他窗口"), "{error}");
         assert_eq!(text_row(&connection).0, "原文");
     }
 }

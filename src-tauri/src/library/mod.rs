@@ -48,7 +48,7 @@ pub(crate) fn current_schema_version() -> i64 {
 /// 跨作品流程用它枚举作品，不根据目录里是否存在 `artwork.sqlite3` 猜测：升级残留
 /// 也可能留下同名文件。回收站里的作品仍要参与清理、备份与空间统计，因此这里包含
 /// 它们；只处理作品树中作品的流程（调度、节点校验）用 [`active_artwork_ids`]。
-pub(crate) fn artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+pub(crate) fn artwork_ids(root: &std::path::Path) -> Result<Vec<String>, AppError> {
     query_artwork_ids(root, false, false)
 }
 
@@ -56,12 +56,12 @@ pub(crate) fn artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String>
 ///
 /// 整仓备份只复制仓库目录，副本校验也必须按同一范围枚举：外置作品的作品库不在
 /// 副本里，可用性由那块盘决定，不能作为「备份失败」或「仓库损坏」的理由。
-pub(crate) fn repository_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+pub(crate) fn repository_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, AppError> {
     query_artwork_ids(root, false, true)
 }
 
 /// 仍在作品树中的作品 ID：回收站里的作品不参与自动备份调度与节点校验。
-pub(crate) fn active_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+pub(crate) fn active_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, AppError> {
     query_artwork_ids(root, true, false)
 }
 
@@ -69,7 +69,7 @@ fn query_artwork_ids(
     root: &std::path::Path,
     active_only: bool,
     repository_only: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     // v6 单库没有 `storage_root` / `migration_failed_reason` 两列；只有 v7 才按它们过滤。
     let split = crate::storage::is_split_repository(root)?;
     let storage_root = if split { "a.storage_root" } else { "NULL" };
@@ -112,7 +112,7 @@ fn query_artwork_ids(
 /// 拿到另一个快照（重放时甚至会与自己的写事务互等），所以留出这个连接版入口，两处
 /// 共用一份枚举口径。`artworks.id` 外键指向 `library_nodes` 并在删除时级联，两个表
 /// 不会出现孤儿行，因此不必 JOIN 回去。
-pub(crate) fn artwork_ids_in(connection: &rusqlite::Connection) -> Result<Vec<String>, String> {
+pub(crate) fn artwork_ids_in(connection: &rusqlite::Connection) -> Result<Vec<String>, AppError> {
     let mut statement = connection
         .prepare("SELECT id FROM artworks WHERE migration_failed_reason IS NULL ORDER BY id")
         .map_err(crate::storage::database_error)?;
@@ -143,7 +143,9 @@ pub(crate) fn prune_deleted(
 ///
 /// 它们的载荷仍留在原位置、作品库不可用：扫描类流程要把这些作品当作「不可读作品」
 /// 跳过，而不是把仍在盘上的文件当成孤儿。v6 单库没有这一列，返回空列表。
-pub(crate) fn migration_failed_artwork_ids(root: &std::path::Path) -> Result<Vec<String>, String> {
+pub(crate) fn migration_failed_artwork_ids(
+    root: &std::path::Path,
+) -> Result<Vec<String>, AppError> {
     if !crate::storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
@@ -172,7 +174,7 @@ pub(crate) struct ArtworkFacts {
 pub(crate) fn artwork_facts(
     root: &std::path::Path,
     artwork_id: &str,
-) -> Result<Option<ArtworkFacts>, String> {
+) -> Result<Option<ArtworkFacts>, AppError> {
     use rusqlite::OptionalExtension;
     crate::storage::open_repository(root)?
         .query_row(
@@ -202,7 +204,7 @@ pub(crate) fn touch_artwork_updated_ms(
     root: &std::path::Path,
     artwork_id: &str,
     updated_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let mut connection = crate::storage::open_repository(root)?;
     let transaction = connection
         .transaction()
@@ -222,46 +224,45 @@ pub(crate) fn touch_artwork_updated_ms(
     transaction.commit().map_err(crate::storage::database_error)
 }
 
+use crate::app::command_runtime::CommandError;
+use crate::error::AppError;
 use crate::{app::command_runtime::OperationDomain, app::usecases, app::OperationCoordinator};
 
 #[tauri::command]
 pub(crate) async fn get_repository_status(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<RepositoryStatus, String> {
+) -> Result<RepositoryStatus, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, |context| {
             usecases::library::repository_status(context)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn list_library_tree(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, |context| {
             usecases::library::list_tree(context)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn search_library(
     coordinator: State<'_, OperationCoordinator>,
     query: String,
-) -> Result<Vec<LibrarySearchResult>, String> {
+) -> Result<Vec<LibrarySearchResult>, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::search(context, query)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -269,14 +270,13 @@ pub(crate) async fn create_library_group(
     coordinator: State<'_, OperationCoordinator>,
     parent_id: Option<String>,
     title: String,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::create_group(context, parent_id, title)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -284,69 +284,64 @@ pub(crate) async fn rename_library_node(
     coordinator: State<'_, OperationCoordinator>,
     id: String,
     title: String,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::rename_node(context, id, title)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn trash_library_nodes(
     coordinator: State<'_, OperationCoordinator>,
     ids: Vec<String>,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::trash_nodes(context, ids)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn list_library_trash(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<Vec<LibraryTrashEntry>, String> {
+) -> Result<Vec<LibraryTrashEntry>, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, |context| {
             usecases::library::list_trash(context)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn restore_library_trash(
     coordinator: State<'_, OperationCoordinator>,
     id: String,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::restore_trash(context, id)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn move_library_nodes(
     coordinator: State<'_, OperationCoordinator>,
     request: MoveLibraryNodesRequest,
-) -> Result<LibraryTree, String> {
+) -> Result<LibraryTree, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Library, move |context| {
             usecases::library::move_nodes(context, request)
         })
         .await
-        .map_err(String::from)
 }
 
 #[cfg(test)]

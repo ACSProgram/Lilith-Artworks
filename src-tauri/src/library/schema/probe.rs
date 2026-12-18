@@ -12,6 +12,7 @@ use std::path::Path;
 
 use rusqlite::OptionalExtension;
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::{repository_version, REPOSITORY_FORMAT};
@@ -29,13 +30,13 @@ pub(crate) struct RepositoryProbe {
 ///
 /// 以 `READ_WRITE` 且不带 `CREATE` 打开：缺少数据库时直接失败，不生成占位文件；
 /// 允许 SQLite 读取 WAL 中已提交但未 checkpoint 的内容，并在需要时做恢复整理。
-pub(crate) fn probe(root: &Path) -> Result<RepositoryProbe, String> {
+pub(crate) fn probe(root: &Path) -> Result<RepositoryProbe, AppError> {
     let database = storage::database_path(root);
     if !database.is_file() {
-        return Err(format!(
-            "已配置的作品仓库缺少数据库 {}，请重新选择仓库或从备份恢复",
-            crate::platform::path::display_path(&database)
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE,
+        )
+        .with_param("value", crate::platform::path::display_path(&database)));
     }
     let connection = storage::open_database(&database)?;
 
@@ -48,7 +49,9 @@ pub(crate) fn probe(root: &Path) -> Result<RepositoryProbe, String> {
         .optional()
         .map_err(storage::database_error)?;
     if format.as_deref() != Some(REPOSITORY_FORMAT) {
-        return Err("所选数据库不是 Lilith Artworks 仓库".into());
+        return Err(AppError::repository_invalid(
+            keys::errors::library::schema::repository_version::MSG_2,
+        ));
     }
 
     let version = repository_version(&connection)?;
@@ -121,11 +124,11 @@ mod tests {
         let root = directory.path().join("repository");
         fs::create_dir(&root).unwrap();
         let error = probe(&root).unwrap_err();
-        assert!(error.contains("缺少数据库"), "{error}");
+        assert!(error.to_string().contains("缺少数据库"), "{error}");
         assert!(!storage::database_path(&root).exists());
 
         fs::write(storage::database_path(&root), b"not a database").unwrap();
         let error = probe(&root).unwrap_err();
-        assert!(!error.is_empty());
+        assert!(!error.to_string().is_empty());
     }
 }

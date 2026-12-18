@@ -13,6 +13,7 @@ use std::{collections::HashSet, path::Path};
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     storage::{self, database_error, now_ms},
@@ -25,7 +26,7 @@ use super::tree::{
     top_level_selection, update_sibling_positions, validate_node_ids,
 };
 
-pub(crate) fn trash_nodes(root: &Path, ids: &[String]) -> Result<LibraryTree, String> {
+pub(crate) fn trash_nodes(root: &Path, ids: &[String]) -> Result<LibraryTree, AppError> {
     let ids = validate_node_ids(ids)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
@@ -67,7 +68,7 @@ pub(crate) fn trash_nodes(root: &Path, ids: &[String]) -> Result<LibraryTree, St
     list_tree(root)
 }
 
-pub(crate) fn list_trash(root: &Path) -> Result<Vec<LibraryTrashEntry>, String> {
+pub(crate) fn list_trash(root: &Path) -> Result<Vec<LibraryTrashEntry>, AppError> {
     let connection = open(root)?;
     let mut statement = connection
         .prepare(
@@ -101,7 +102,7 @@ pub(crate) fn list_trash(root: &Path) -> Result<Vec<LibraryTrashEntry>, String> 
     Ok(rows)
 }
 
-pub(crate) fn restore_trash(root: &Path, id: &str) -> Result<LibraryTree, String> {
+pub(crate) fn restore_trash(root: &Path, id: &str) -> Result<LibraryTree, AppError> {
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     let entry: Option<(Option<String>, Option<i64>)> = transaction
@@ -113,7 +114,9 @@ pub(crate) fn restore_trash(root: &Path, id: &str) -> Result<LibraryTree, String
         )
         .optional()
         .map_err(database_error)?;
-    let (stored_parent, stored_position) = entry.ok_or("找不到回收站项目")?;
+    let (stored_parent, stored_position) = entry.ok_or_else(|| {
+        AppError::not_found(keys::errors::library::repository::trash::RESTORE_TRASH)
+    })?;
     let restore_parent = match stored_parent {
         Some(parent_id)
             if transaction
@@ -161,7 +164,7 @@ pub(crate) fn permanently_delete_trash(
     root: &Path,
     ids: &[String],
     clean_data: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let ids = validate_node_ids(ids)?;
     let clean_data = clean_data
         .iter()
@@ -185,7 +188,7 @@ pub(crate) fn permanently_delete_trash(
     Ok(cleanup_ids)
 }
 
-pub(crate) fn empty_trash(root: &Path, clean_data: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn empty_trash(root: &Path, clean_data: &[String]) -> Result<Vec<String>, AppError> {
     let clean_data = clean_data
         .iter()
         .map(String::as_str)
@@ -224,7 +227,7 @@ pub(crate) fn empty_trash(root: &Path, clean_data: &[String]) -> Result<Vec<Stri
 ///
 /// 两个删除入口共用同一道校验：只有「已进回收站且自身就是回收站根」的节点才能被
 /// 永久删除，子树里的作品按 `trash_root_id` 一次找齐。
-fn trashed_root_artworks(transaction: &Transaction<'_>, id: &str) -> Result<Vec<String>, String> {
+fn trashed_root_artworks(transaction: &Transaction<'_>, id: &str) -> Result<Vec<String>, AppError> {
     let exists: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM library_nodes
@@ -234,7 +237,10 @@ fn trashed_root_artworks(transaction: &Transaction<'_>, id: &str) -> Result<Vec<
         )
         .map_err(database_error)?;
     if !exists {
-        return Err(format!("找不到回收站项目：{id}"));
+        return Err(AppError::not_found(
+            keys::errors::library::repository::trash::TRASHED_ROOT_ARTWORKS,
+        )
+        .with_param("id", id));
     }
     let mut statement = transaction
         .prepare(
@@ -259,7 +265,7 @@ fn permanently_delete_split_trash_root(
     transaction: &Transaction<'_>,
     id: &str,
     clean_data: &HashSet<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let artwork_ids = trashed_root_artworks(transaction, id)?;
     let mut cleanup_ids = Vec::new();
     for artwork_id in &artwork_ids {
@@ -297,7 +303,7 @@ fn enqueue_artwork_cleanup(
     transaction: &Transaction<'_>,
     artwork_id: &str,
     clean_data: &HashSet<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let row: Option<(String, Option<String>)> = transaction
         .query_row(
             "SELECT n.title, a.storage_root
@@ -321,10 +327,10 @@ fn enqueue_artwork_cleanup(
             // 采信——直接调命令把离线作品塞进勾选集合时，先删元数据、再让文件侧失败，
             // 界面会报“删除成功”而数据仍在另一块盘上。拒绝发生在任何副作用之前。
             if storage::managed_usage(Path::new(&storage_root)).is_none() {
-                return Err(format!(
-                    "作品「{title}」的文件夹当前没有可清理的受管数据（盘可能未连接，\
-                     或受管条目已被清空），无法清理；请连接后重试，本次没有删除任何作品"
-                ));
+                return Err(AppError::internal(
+                    keys::errors::library::repository::trash::ENQUEUE_ARTWORK_CLEANUP,
+                )
+                .with_param("title", title));
             }
             Ok(vec![cleanup::enqueue_external_directory(
                 transaction,
@@ -350,7 +356,7 @@ fn enqueue_artwork_cleanup(
 fn permanently_delete_trash_root(
     transaction: &Transaction<'_>,
     id: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let artwork_ids = trashed_root_artworks(transaction, id)?;
     let mut cleanup_ids = Vec::new();
     for artwork_id in artwork_ids {
@@ -450,7 +456,7 @@ mod tests {
         let group = create_group_id(&fixture.root, None, "Discard").unwrap();
         let error =
             permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap_err();
-        assert!(error.contains("找不到回收站项目"), "{error}");
+        assert!(error.to_string().contains("找不到回收站项目"), "{error}");
         trash_nodes(&fixture.root, std::slice::from_ref(&group)).unwrap();
         permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap();
         assert!(list_trash(&fixture.root).unwrap().is_empty());
@@ -662,7 +668,7 @@ mod tests {
             &[],
         )
         .unwrap_err();
-        assert!(error.contains("数据库操作失败"), "{error}");
+        assert!(error.to_string().contains("数据库操作失败"), "{error}");
 
         let connection = open(&fixture.root).unwrap();
         let remains: (bool, Option<String>) = connection
@@ -922,8 +928,14 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("没有可清理的受管数据"), "{error}");
-        assert!(error.contains("本次没有删除任何作品"), "{error}");
+        assert!(
+            error.to_string().contains("没有可清理的受管数据"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("本次没有删除任何作品"),
+            "{error}"
+        );
         let still_trashed: bool = fixture
             .root_connection()
             .query_row(

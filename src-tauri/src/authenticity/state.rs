@@ -9,6 +9,8 @@ use std::{
 use trustmark::{Trustmark, Variant, Version};
 
 use super::error::{AuthenticityError, AuthenticityResult};
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 
 /// 随包 TrustMark Q/BCH_SUPER 模型的 SHA-256（大写十六进制），与
 /// `src-tauri/resources/models/README.md` 记录的值一致。
@@ -63,16 +65,24 @@ impl AuthenticityState {
     pub(crate) fn begin_operation(
         &self,
         label: &'static str,
+    ) -> Result<AuthenticityOperation, AppError> {
+        self.begin_operation_inner(label).map_err(AppError::from)
+    }
+
+    fn begin_operation_inner(
+        &self,
+        label: &'static str,
     ) -> AuthenticityResult<AuthenticityOperation> {
-        let mut active = self
-            .operation
-            .lock()
-            .map_err(|_| AuthenticityError::Task("认证任务状态锁已损坏".into()))?;
+        let mut active = self.operation.lock().map_err(|_| {
+            AuthenticityError::Task(UiText::keyed(
+                keys::errors::authenticity::state::BEGIN_OPERATION,
+            ))
+        })?;
         if let Some(operation) = active.as_ref() {
-            return Err(AuthenticityError::Task(format!(
-                "{}仍在进行，请等待完成或先取消",
-                operation.label
-            )));
+            return Err(AuthenticityError::Task(
+                UiText::keyed(keys::errors::authenticity::state::begin_operation::MSG_2)
+                    .with_param("value", operation.label),
+            ));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         *active = Some(ActiveOperation {
@@ -85,11 +95,11 @@ impl AuthenticityState {
         })
     }
 
-    pub(crate) fn request_cancel(&self) -> AuthenticityResult<bool> {
+    pub(crate) fn request_cancel(&self) -> Result<bool, AppError> {
         let active = self
             .operation
             .lock()
-            .map_err(|_| AuthenticityError::Task("认证任务状态锁已损坏".into()))?;
+            .map_err(|_| AppError::internal(keys::errors::authenticity::state::BEGIN_OPERATION))?;
         let Some(operation) = active.as_ref() else {
             return Ok(false);
         };
@@ -105,7 +115,7 @@ impl AuthenticityState {
         self.model_status().error.is_none()
     }
 
-    pub(crate) fn with_engine<T>(
+    pub(in crate::authenticity) fn with_engine<T>(
         &self,
         operation: impl FnOnce(&Trustmark) -> AuthenticityResult<T>,
     ) -> AuthenticityResult<T> {
@@ -114,10 +124,11 @@ impl AuthenticityState {
             // 「后台任务失败」。
             return Err(anyhow::Error::msg(error.to_owned()).into());
         }
-        let mut guard = self
-            .engine
-            .lock()
-            .map_err(|_| AuthenticityError::Task("TrustMark 模型状态锁已损坏".into()))?;
+        let mut guard = self.engine.lock().map_err(|_| {
+            AuthenticityError::Task(UiText::keyed(
+                keys::errors::authenticity::state::WITH_ENGINE,
+            ))
+        })?;
         if guard.is_none() {
             *guard = Some(Trustmark::new(
                 &self.models_dir,

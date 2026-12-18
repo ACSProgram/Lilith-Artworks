@@ -21,6 +21,8 @@ use super::super::{
     publication_repository,
     rendition::{cache_paths, RenditionCacheMetadata},
 };
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage;
 
 /// 高清局部（tile）允许的最大输出边长。
@@ -85,11 +87,18 @@ fn open_tile_source(path: &Path) -> AuthenticityResult<Arc<image::DynamicImage>>
 pub(crate) fn preview_tile(
     root: &Path,
     request: &PreviewTileRequest,
+) -> Result<PreviewImage, AppError> {
+    preview_tile_inner(root, request).map_err(AppError::from)
+}
+
+fn preview_tile_inner(
+    root: &Path,
+    request: &PreviewTileRequest,
 ) -> AuthenticityResult<PreviewImage> {
     if !(TILE_MIN_EDGE..=TILE_MAX_EDGE).contains(&request.max_edge) {
-        return Err(AuthenticityError::InvalidInput(
-            "预览局部尺寸超出允许范围".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::preview::tile::PREVIEW_TILE,
+        )));
     }
     let (image_path, bounds) = match request.source {
         PreviewTileSource::Compressed => {
@@ -99,18 +108,22 @@ pub(crate) fn preview_tile(
                 .map(str::trim)
                 .unwrap_or_default();
             if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(AuthenticityError::InvalidInput("预览缓存令牌无效".into()));
+                return Err(AuthenticityError::InvalidInput(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_2,
+                )));
             }
             let (jpeg_path, metadata_path) = cache_paths(root, token)?;
             if !jpeg_path.is_file() || !metadata_path.is_file() {
-                return Err(AuthenticityError::Task(
-                    "质量预览缓存已失效，请重新生成预览".into(),
-                ));
+                return Err(AuthenticityError::Task(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_3,
+                )));
             }
             let metadata: RenditionCacheMetadata =
                 serde_json::from_reader(File::open(&metadata_path)?)?;
             if metadata.token != token {
-                return Err(AuthenticityError::Task("发布预览缓存校验失败".into()));
+                return Err(AuthenticityError::Task(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_4,
+                )));
             }
             (jpeg_path, (metadata.width, metadata.height))
         }
@@ -121,7 +134,9 @@ pub(crate) fn preview_tile(
                 .map(str::trim)
                 .unwrap_or_default();
             if branch_id.is_empty() {
-                return Err(AuthenticityError::InvalidInput("缺少分支标识".into()));
+                return Err(AuthenticityError::InvalidInput(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_5,
+                )));
             }
             let artwork_id = request
                 .artwork_id
@@ -129,17 +144,18 @@ pub(crate) fn preview_tile(
                 .map(str::trim)
                 .unwrap_or_default();
             if artwork_id.is_empty() {
-                return Err(AuthenticityError::InvalidInput("缺少作品标识".into()));
+                return Err(AuthenticityError::InvalidInput(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_6,
+                )));
             }
-            let handle = storage::ArtworkHandle::new(root, artwork_id)
-                .map_err(AuthenticityError::message)?;
+            let handle = storage::ArtworkHandle::new(root, artwork_id)?;
             let artifact = PathBuf::from(
-                publication_repository::publication_target(&handle, branch_id)
-                    .map_err(AuthenticityError::Task)?
-                    .artifact_path,
+                publication_repository::publication_target(&handle, branch_id)?.artifact_path,
             );
             if !artifact.is_file() {
-                return Err(AuthenticityError::Task("最终成品不可用".into()));
+                return Err(AuthenticityError::Task(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_7,
+                )));
             }
             let (width, height) = image::ImageReader::open(&artifact)?
                 .with_guessed_format()?
@@ -152,38 +168,45 @@ pub(crate) fn preview_tile(
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| AuthenticityError::InvalidInput("缺少待识别图片路径".into()))?;
+                .ok_or_else(|| {
+                    AuthenticityError::InvalidInput(UiText::keyed(
+                        keys::errors::authenticity::commands::PREVIEW_AUTHENTICITY_TILE,
+                    ))
+                })?;
             let path = PathBuf::from(value);
             if !path.is_file() {
-                return Err(AuthenticityError::InvalidInput(
-                    "待识别图片不存在或不是普通文件".into(),
-                ));
+                return Err(AuthenticityError::InvalidInput(UiText::keyed(
+                    keys::errors::authenticity::preview::tile::preview_tile::MSG_8,
+                )));
             }
             let canonical = path.canonicalize()?;
-            storage::ensure_outside_repository(root, &canonical, "待识别图片")
-                .map_err(AuthenticityError::InvalidInput)?;
+            storage::ensure_outside_repository(root, &canonical, "待识别图片")?;
             let (width, height) = image::ImageReader::open(&canonical)?
                 .with_guessed_format()?
                 .into_dimensions()?;
             (canonical, (width, height))
         }
     };
-    let right = request
-        .x
-        .checked_add(request.width)
-        .ok_or_else(|| AuthenticityError::InvalidInput("预览局部矩形无效".into()))?;
-    let bottom = request
-        .y
-        .checked_add(request.height)
-        .ok_or_else(|| AuthenticityError::InvalidInput("预览局部矩形无效".into()))?;
+    let right = request.x.checked_add(request.width).ok_or_else(|| {
+        AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::preview::tile::preview_tile::MSG_9,
+        ))
+    })?;
+    let bottom = request.y.checked_add(request.height).ok_or_else(|| {
+        AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::preview::tile::preview_tile::MSG_9,
+        ))
+    })?;
     if request.width == 0 || request.height == 0 || right > bounds.0 || bottom > bounds.1 {
-        return Err(AuthenticityError::InvalidInput(
-            "预览局部矩形超出源图片范围".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::preview::tile::preview_tile::MSG_10,
+        )));
     }
     let source = open_tile_source(&image_path)?;
     if source.dimensions() != bounds {
-        return Err(AuthenticityError::Task("预览源尺寸不匹配".into()));
+        return Err(AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::preview::tile::preview_tile::MSG_11,
+        )));
     }
     let crop = source.crop_imm(request.x, request.y, request.width, request.height);
     drop(source);

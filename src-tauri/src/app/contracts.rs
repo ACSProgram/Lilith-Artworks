@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::error::AppError;
 use crate::{
     authenticity, backup,
     cancel::CancelToken,
@@ -30,7 +31,7 @@ impl RepositoryIntegrityProvider for RepositoryScrubProvider {
         root: &Path,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(&str, u64, u64),
-    ) -> Result<BackupIntegrityReport, String> {
+    ) -> Result<BackupIntegrityReport, AppError> {
         if crate::storage::is_split_repository(root)? {
             crate::library::validate_v7_repository(root)?;
         } else {

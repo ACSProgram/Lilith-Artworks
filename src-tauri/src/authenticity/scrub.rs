@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::c2pa;
@@ -19,7 +20,7 @@ pub(crate) fn scrub_controlled_files(
     root: &Path,
     cancelled: impl Fn() -> bool,
     progress: impl FnMut(u64, u64),
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64), AppError> {
     scrub_controlled_files_scoped(root, false, cancelled, progress)
 }
 
@@ -29,7 +30,7 @@ pub(crate) fn scrub_controlled_files_in_repository(
     root: &Path,
     cancelled: impl Fn() -> bool,
     progress: impl FnMut(u64, u64),
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64), AppError> {
     scrub_controlled_files_scoped(root, true, cancelled, progress)
 }
 
@@ -38,7 +39,7 @@ fn scrub_controlled_files_scoped(
     repository_only: bool,
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(u64, u64),
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64), AppError> {
     // 发布文件校验失败必须 fail-closed，避免把无法校验的成品报告为完整。画板 DDS 与投影是可重建数据，允许跳过损坏作品，见 docs/modules/library.md。
     let (artifacts, records) = if storage::is_split_repository(root)? {
         let mut artifacts = Vec::new();
@@ -51,7 +52,9 @@ fn scrub_controlled_files_scoped(
         for artwork_id in artwork_ids {
             let handle = storage::ArtworkHandle::new(root, &artwork_id)?;
             let connection = handle.open().map_err(|error| {
-                format!("作品 {artwork_id} 的作品库不可用，无法校验发布文件：{error}")
+                AppError::internal(keys::errors::authenticity::scrub::SCRUB_CONTROLLED_FILES_SCOPED)
+                    .with_param("artworkId", artwork_id)
+                    .with_param("error", error)
             })?;
             let (mut artwork_artifacts, mut artwork_records) =
                 load_controlled_expectations(&connection)?;
@@ -96,15 +99,17 @@ fn scrub_controlled_files_scoped(
     for (record, path) in &records {
         ensure_not_cancelled(&cancelled)?;
         storage::verify_file_sha256(path, &record.output_sha256, "认证仓库副本")?;
-        let manifest = c2pa::read_manifest(path).map_err(|error| error.to_string())?;
+        let manifest = c2pa::read_manifest(path).map_err(|error| {
+            AppError::internal(keys::errors::authenticity::error::C2PA).with_param("detail", error)
+        })?;
         // 仓库副本的 SHA-256 已在上面核对。旧格式清单无法再用新校验器验签，
         // 但「文件字节与登记一致 + 声明与数据库一致」仍然成立，因此不放行才是误报。
         let verified = manifest.validation_accepted || manifest.legacy_format();
         if !manifest.present || !verified {
-            return Err(format!(
-                "认证记录 {} 的 C2PA 清单未通过完整性验证",
-                record.id
-            ));
+            return Err(AppError::internal(
+                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::MSG_2,
+            )
+            .with_param("value", &record.id));
         }
         let expected = c2pa::ClaimExpectation {
             record_id: &record.id,
@@ -115,7 +120,10 @@ fn scrub_controlled_files_scoped(
             authentication_content: &record.authentication_content,
         };
         if !c2pa::matches_expectation(&manifest, &expected) {
-            return Err(format!("认证记录 {} 的 C2PA 声明与数据库不匹配", record.id));
+            return Err(AppError::conflict(
+                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::MSG_3,
+            )
+            .with_param("value", &record.id));
         }
         checked += 1;
         progress(checked, total);
@@ -125,7 +133,7 @@ fn scrub_controlled_files_scoped(
 
 fn load_controlled_expectations(
     connection: &rusqlite::Connection,
-) -> Result<(Vec<(String, String)>, Vec<CertificationExpectation>), String> {
+) -> Result<(Vec<(String, String)>, Vec<CertificationExpectation>), AppError> {
     let artifacts = {
         let mut statement = connection
             .prepare("SELECT source_path, source_sha256 FROM final_artifacts ORDER BY id")
@@ -168,9 +176,11 @@ fn load_controlled_expectations(
     Ok((artifacts, records))
 }
 
-fn ensure_not_cancelled(cancelled: &impl Fn() -> bool) -> Result<(), String> {
+fn ensure_not_cancelled(cancelled: &impl Fn() -> bool) -> Result<(), AppError> {
     if cancelled() {
-        Err("仓库完整性检查已取消".into())
+        Err(AppError::cancelled(
+            keys::errors::authenticity::scrub::ENSURE_NOT_CANCELLED,
+        ))
     } else {
         Ok(())
     }
@@ -248,7 +258,7 @@ mod tests {
         fs::write(&path, b"replacement").unwrap();
 
         let error = scrub_controlled_files(&root, || false, |_, _| {}).unwrap_err();
-        assert!(error.contains("已损坏或被替换"), "{error}");
+        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
     }
 
     /// 旧格式清单无法验签，但仓库副本摘要与数据库一致、声明也一致时应通过扫描；

@@ -14,6 +14,7 @@ use super::super::{dds, stroke};
 use super::paths::canonical_item_dds;
 use super::view::{current_states, open_board_context, ItemState, StrokePayload, TextPayload};
 use super::{PinBoardClipboardItem, ITEM_KIND_BITMAP, ITEM_KIND_STROKE, ITEM_KIND_TEXT};
+use crate::error::{keys, AppError};
 use crate::storage;
 
 /// 一条已解析的粘贴源：三类条目共用「变换 + 载荷」形状，写入时按 `kind` 分派。
@@ -44,12 +45,15 @@ pub(super) struct ClipboardSource {
     pub(super) payload: ClipboardPayload,
 }
 
-fn clipboard_item_kind(kind: &str) -> Result<i64, String> {
+fn clipboard_item_kind(kind: &str) -> Result<i64, AppError> {
     match kind {
         "bitmap" => Ok(ITEM_KIND_BITMAP),
         "text" => Ok(ITEM_KIND_TEXT),
         "stroke" => Ok(ITEM_KIND_STROKE),
-        other => Err(format!("未知的粘贴条目类型：{other}")),
+        other => Err(AppError::internal(
+            keys::errors::pin_board::repository::clipboard::CLIPBOARD_ITEM_KIND,
+        )
+        .with_param("other", other)),
     }
 }
 
@@ -61,7 +65,7 @@ pub(super) fn resolve_clipboard_sources(
     connection: &Connection,
     root: &Path,
     items: &[PinBoardClipboardItem],
-) -> Result<Vec<ClipboardSource>, String> {
+) -> Result<Vec<ClipboardSource>, AppError> {
     // 每个源画板只读一次上下文与状态：同一块画板里多选粘贴是常见情形。
     let mut boards: HashMap<i64, HashMap<i64, ItemState>> = HashMap::new();
     for item in items {
@@ -82,15 +86,23 @@ pub(super) fn resolve_clipboard_sources(
         let state = boards
             .get(&item.source_board_id)
             .and_then(|states| states.get(&item.source_item_id))
-            .ok_or_else(|| format!("源条目 {} 不存在", item.source_item_id))?;
+            .ok_or_else(|| {
+                AppError::not_found(
+                    keys::errors::pin_board::repository::clipboard::RESOLVE_CLIPBOARD_SOURCES,
+                )
+                .with_param("value", item.source_item_id)
+            })?;
         if state.deleted {
-            return Err(format!("源条目 {} 已删除", item.source_item_id));
+            return Err(AppError::internal(
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_2,
+            )
+            .with_param("value", item.source_item_id));
         }
         if state.kind != expected_kind {
-            return Err(format!(
-                "源条目 {} 的类型与复制记录不一致",
-                item.source_item_id
-            ));
+            return Err(AppError::internal(
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_3,
+            )
+            .with_param("value", item.source_item_id));
         }
         let payload = match state.kind {
             ITEM_KIND_BITMAP => {
@@ -101,7 +113,7 @@ pub(super) fn resolve_clipboard_sources(
                 if dds::checked_pixel_count(width, height)
                     .map_or(true, |pixels| pixels > dds::MAX_DDS_SOURCE_PIXELS)
                 {
-                    return Err("粘贴图片像素数超过限制".into());
+                    return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_4));
                 }
                 ClipboardPayload::Bitmap {
                     dds_bytes,
@@ -113,7 +125,7 @@ pub(super) fn resolve_clipboard_sources(
                 payload: state
                     .text
                     .clone()
-                    .ok_or_else(|| format!("文字条目 {} 缺少载荷", item.source_item_id))?,
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_5).with_param("value", item.source_item_id))?,
                 measured_width: state.width,
                 measured_height: state.height,
             },
@@ -121,7 +133,7 @@ pub(super) fn resolve_clipboard_sources(
                 let payload = state
                     .stroke
                     .clone()
-                    .ok_or_else(|| format!("笔迹条目 {} 缺少载荷", item.source_item_id))?;
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_6).with_param("value", item.source_item_id))?;
                 let geometry: Option<Vec<u8>> = connection
                     .query_row(
                         "SELECT geometry FROM pin_board_strokes WHERE item_id = ?1",
@@ -131,9 +143,9 @@ pub(super) fn resolve_clipboard_sources(
                     .optional()
                     .map_err(storage::database_error)?;
                 let geometry = geometry
-                    .ok_or_else(|| format!("笔迹条目 {} 缺少几何数据", item.source_item_id))?;
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_7).with_param("value", item.source_item_id))?;
                 stroke::validate_geometry(&geometry).map_err(|error| {
-                    format!("笔迹条目 {} 的几何无效：{error}", item.source_item_id)
+                    AppError::invalid_input(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8).with_param("value", item.source_item_id).with_param("error", error)
                 })?;
                 ClipboardPayload::Stroke {
                     payload,
@@ -142,7 +154,7 @@ pub(super) fn resolve_clipboard_sources(
                     geometry,
                 }
             }
-            other => return Err(format!("未知画板条目类型：{other}")),
+            other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9).with_param("other", other)),
         };
         sources.push(ClipboardSource {
             kind: state.kind,
@@ -192,7 +204,7 @@ fn source_dds_path(
     root: &Path,
     board_id: i64,
     item_id: i64,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     let context = open_board_context(connection, root, board_id)?;
     let file_path: Option<String> = connection
         .query_row(
@@ -205,7 +217,9 @@ fn source_dds_path(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let file_path = file_path.ok_or("源图片不是位图条目")?;
+    let file_path = file_path.ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::repository::clipboard::SOURCE_DDS_PATH)
+    })?;
     canonical_item_dds(
         &context.artwork_root,
         &context.directory,

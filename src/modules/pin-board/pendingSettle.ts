@@ -347,15 +347,14 @@ async function pruneBoard(
 /**
  * 失败是否值得重试。
  *
- * 后端已把「可重试」标在结构化错误上（仓库写入排队超时、IO 抖动为 true；画板被其他
- * 程序修改、仓库只读这类为 false），优先用它；老命令只给字符串文案，按文案兜底。
+ * 后端把「可重试」与错误类别标在结构化错误上（仓库写入排队超时、IO 抖动为 true；
+ * 画板被其他程序修改、仓库只读这类为 false）。只认结构化字段：`retryable` 优先，
+ * 缺省时仅把 `code === "repository_busy"` 视为可重试，不再从中文文案里推断。
  */
 function isRetryableSettleError(error: unknown): boolean {
   const retryable = (error as { retryable?: unknown } | null)?.retryable;
   if (typeof retryable === "boolean") return retryable;
-  if ((error as { code?: unknown } | null)?.code === "repository_busy") return true;
-  const message = errorMessage(error);
-  return message.includes("仓库正在写入") || message.includes("另一个进程写入");
+  return (error as { code?: unknown } | null)?.code === "repository_busy";
 }
 
 /**

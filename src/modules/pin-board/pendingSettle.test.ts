@@ -187,6 +187,32 @@ describe("pin-board pending settle", () => {
     expect(pendingSettleState().count).toBe(0);
   });
 
+  it("treats a structured repository_busy code without retryable as retryable", async () => {
+    vi.useFakeTimers();
+    const busyByCode = Object.assign(new Error("仓库正忙"), { code: "repository_busy" });
+    api.savePinBoard.mockRejectedValueOnce(busyByCode).mockResolvedValueOnce(saved("r2"));
+
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingSettleState().failure).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(api.savePinBoard).toHaveBeenCalledTimes(2);
+    expect(pendingSettleState().count).toBe(0);
+  });
+
+  it("does not infer retryability from Chinese text without a structured code", async () => {
+    vi.useFakeTimers();
+    api.savePinBoard.mockRejectedValueOnce(new Error("仓库正在写入，请稍后重试"));
+
+    stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingSettleState().failure?.boardId).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.savePinBoard).toHaveBeenCalledOnce();
+  });
+
   it("keeps a permanent failure for the user and stops retrying", async () => {
     vi.useFakeTimers();
     api.savePinBoard.mockRejectedValue(Object.assign(

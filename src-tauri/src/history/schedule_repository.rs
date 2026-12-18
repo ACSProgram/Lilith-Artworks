@@ -7,6 +7,7 @@ use std::{collections::HashSet, path::Path};
 
 use rusqlite::{params, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::storage::{self, ArtworkHandle};
 
 use super::{BackupDisableNoticeTarget, CheckMode, ScheduledBranch};
@@ -15,7 +16,7 @@ pub(crate) fn mark_unchanged(
     handle: &ArtworkHandle,
     branch_id: &str,
     checked_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     crate::projection::mark_dirty(handle)?;
     handle
         .open_data()?
@@ -37,7 +38,7 @@ pub(crate) fn record_check_result(
     branch_id: &str,
     elapsed_ms: i64,
     mode: CheckMode,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     // 只有快速命中代表「这次又是靠指纹放过的」，计数递增；任何一次全量
     // （内容包括变化、快速检查退回全量或主动强制确认）都完整读过文件，
     // 盲区归零。
@@ -63,7 +64,7 @@ pub(crate) fn record_check_result(
 pub(crate) fn load_source_metadata(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<Option<(i64, Option<i64>)>, String> {
+) -> Result<Option<(i64, Option<i64>)>, AppError> {
     Ok(handle
         .open_data()?
         .query_row(
@@ -85,7 +86,7 @@ pub(crate) fn record_source_metadata(
     branch_id: &str,
     length: u64,
     modified_ms: Option<i64>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     crate::projection::mark_dirty(handle)?;
     handle
         .open_data()?
@@ -95,7 +96,9 @@ pub(crate) fn record_source_metadata(
              WHERE id = ?1",
             params![
                 branch_id,
-                i64::try_from(length).map_err(|_| "源文件大小超出范围")?,
+                i64::try_from(length).map_err(|_| AppError::invalid_input(
+                    keys::errors::history::schedule_repository::RECORD_SOURCE_METADATA
+                ))?,
                 modified_ms
             ],
         )
@@ -112,7 +115,7 @@ pub(crate) fn record_source_metadata(
 /// 调用方显式选择。
 pub(crate) enum BranchFailure<'a> {
     /// 自动备份失败：写错误、递增失败数、写重试时间，第 5 次连续失败时关闭。
-    Automatic { error: &'a str, failed_ms: i64 },
+    Automatic { error: &'a AppError, failed_ms: i64 },
     /// 工作文件位于网络位置或设备命名空间：写原因、清零失败与重试，不关闭自动备份。
     Ineligible { reason: &'a str },
 }
@@ -122,7 +125,7 @@ pub(crate) fn record_branch_failure(
     handle: &ArtworkHandle,
     branch_id: &str,
     failure: BranchFailure<'_>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     match failure {
         BranchFailure::Ineligible { reason } => {
             // 原因未变时不写库：调度器每轮都会调用，不能因此产生写入。先读一次再决定
@@ -190,7 +193,7 @@ pub(crate) fn record_branch_failure(
                      WHERE id = ?1",
                     params![
                         branch_id,
-                        error,
+                        error.to_string(),
                         failures,
                         retry_at_ms,
                         i64::from(disabled),
@@ -208,7 +211,7 @@ pub(crate) fn record_branch_failure(
 pub(crate) fn acknowledge_backup_disable_notices(
     root: &Path,
     artwork_ids: &[String],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if storage::is_split_repository(root)? {
         for artwork_id in artwork_ids {
             let handle = ArtworkHandle::new(root, artwork_id)?;
@@ -242,7 +245,7 @@ pub(crate) fn acknowledge_backup_disable_notices(
 
 pub(crate) fn next_backup_disable_notice_target(
     root: &Path,
-) -> Result<Option<BackupDisableNoticeTarget>, String> {
+) -> Result<Option<BackupDisableNoticeTarget>, AppError> {
     if storage::is_split_repository(root)? {
         return storage::open_repository(root)?
             .query_row(
@@ -353,7 +356,7 @@ fn scheduled_branch(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledBranch
     })
 }
 
-pub(crate) fn list_scheduled(root: &Path) -> Result<Vec<ScheduledBranch>, String> {
+pub(crate) fn list_scheduled(root: &Path) -> Result<Vec<ScheduledBranch>, AppError> {
     let split = storage::is_split_repository(root)?;
     let connection = storage::open_repository(root)?;
     let sql = if split {
@@ -373,7 +376,7 @@ pub(crate) fn list_scheduled(root: &Path) -> Result<Vec<ScheduledBranch>, String
 pub(crate) fn load_scheduled(
     root: &Path,
     branch_id: &str,
-) -> Result<Option<ScheduledBranch>, String> {
+) -> Result<Option<ScheduledBranch>, AppError> {
     let split = storage::is_split_repository(root)?;
     let sql = if split {
         split_scheduled_sql(true)
@@ -393,7 +396,7 @@ pub(crate) fn load_scheduled(
 /// `last_success_ms` 也不算——它们没有产生新节点，若计入，备份间隔小于 10 分钟的
 /// 分支会让静默条件永不满足。精简、检查点与快照修复不改这个时间戳，但它们已在
 /// 前台运行锁内完成，且不会与空闲批次并发。
-pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String> {
+pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, AppError> {
     if storage::is_split_repository(root)? {
         // 从根库每作品摘要取全局最大：不再逐作品打开作品库。缺行的作品按「未知」
         // 忽略——它只影响静默防抖，不影响校验的正确性。
@@ -411,7 +414,7 @@ pub(crate) fn latest_history_write_ms(root: &Path) -> Result<Option<i64>, String
         .map_err(storage::database_error)
 }
 
-pub(crate) fn count_scheduled_files(root: &Path) -> Result<usize, String> {
+pub(crate) fn count_scheduled_files(root: &Path) -> Result<usize, AppError> {
     let split = storage::is_split_repository(root)?;
     let connection = storage::open_repository(root)?;
     let sql = if split {
@@ -486,11 +489,12 @@ mod tests {
         let expected_delays = [1_i64, 30, 60, 120];
         for (index, delay_minutes) in expected_delays.into_iter().enumerate() {
             let failed_ms = 1_000 + index as i64;
+            let failure = AppError::internal(keys::errors::common::UNKNOWN);
             assert!(!record_branch_failure(
                 &fixture.handle(),
                 &fixture.main_branch_id,
                 BranchFailure::Automatic {
-                    error: "temporary failure",
+                    error: &failure,
                     failed_ms,
                 },
             )
@@ -505,11 +509,12 @@ mod tests {
                 .unwrap();
             assert_eq!(retry_at, failed_ms + delay_minutes * 60_000);
         }
+        let failure = AppError::internal(keys::errors::common::UNKNOWN);
         assert!(record_branch_failure(
             &fixture.handle(),
             &fixture.main_branch_id,
             BranchFailure::Automatic {
-                error: "persistent failure",
+                error: &failure,
                 failed_ms: 2_000,
             },
         )
@@ -538,7 +543,7 @@ mod tests {
                 .unwrap();
         assert_eq!(state.0, Some(100));
         assert_eq!(state.1, Some(100));
-        assert_eq!(state.2.as_deref(), Some("persistent failure"));
+        assert_eq!(state.2.as_deref(), Some("发生了未知错误"));
         assert_eq!(state.3, 5);
         assert!(!state.4);
         assert!(state.5);

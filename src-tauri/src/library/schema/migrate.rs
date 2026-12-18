@@ -6,6 +6,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 use super::{
@@ -20,7 +21,7 @@ use super::{
 /// 删除 0.2 遗留的 `branches` 校验三列，并建立路径索引与 `repository_backup_runs`；
 /// v5 → v6 为素材板加入笔迹条目（并重建 `pin_board_items` / `pin_board_history`
 /// 以放开 kind 与 layer 的取值范围），同时为分支追加备份检查元数据三列。
-pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), String> {
+pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), AppError> {
     let version = repository_version(connection)?;
     if version == SCHEMA_VERSION {
         return Ok(());
@@ -29,7 +30,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), Str
         return Err(newer_version_error(version));
     }
     if version < 1 {
-        return Err(format!("作品仓库版本不受支持：{version}"));
+        return Err(
+            AppError::repository_invalid(keys::errors::library::schema::migrate::MIGRATE)
+                .with_param("version", version),
+        );
     }
     if version < 2 {
         connection
@@ -39,7 +43,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), Str
                  UPDATE repository_meta SET value = '2' WHERE key = 'schema_version';
                  COMMIT;"
             ))
-            .map_err(|error| format!("无法迁移作品数据库结构：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
+                    .with_param("error", error)
+            })?;
     }
     if version < 3 {
         connection
@@ -52,7 +59,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), Str
                  UPDATE repository_meta SET value = '3' WHERE key = 'schema_version';
                  COMMIT;",
             )
-            .map_err(|error| format!("无法迁移作品数据库结构：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
+                    .with_param("error", error)
+            })?;
     }
     if version < 4 {
         connection
@@ -64,7 +74,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), Str
                  UPDATE repository_meta SET value = '4' WHERE key = 'schema_version';
                  COMMIT;",
             )
-            .map_err(|error| format!("无法迁移作品数据库结构：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
+                    .with_param("error", error)
+            })?;
     }
     if version < 5 {
         migrate_v4_to_v5(connection)?;
@@ -78,11 +91,14 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), Str
 /// v4 → v5：在 `PRAGMA foreign_keys = OFF` 下重建画板表并一次性补齐 0.3 的
 /// 持久结构。外键检查在事务内、提交前执行，任一步失败整笔回滚；提交后恢复
 /// `foreign_keys = ON`。
-fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), String> {
+fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), AppError> {
     connection
         .execute_batch("PRAGMA foreign_keys = OFF;")
-        .map_err(|error| format!("无法暂停外键检查进行迁移：{error}"))?;
-    let migration = (|| -> Result<(), String> {
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::migrate::MIGRATE_V4_TO_V5)
+                .with_param("error", error)
+        })?;
+    let migration = (|| -> Result<(), AppError> {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage::database_error)?;
@@ -149,19 +165,30 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), String> {
                  ALTER TABLE branches DROP COLUMN verified_ms;
                  ALTER TABLE branches DROP COLUMN verify_error;",
             )
-            .map_err(|error| format!("无法重建素材板结构：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_2)
+                    .with_param("error", error)
+            })?;
         transaction
             .execute_batch(PATH_INDEXES_SQL)
-            .map_err(|error| format!("无法建立路径索引：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_3)
+                    .with_param("error", error)
+            })?;
         transaction
             .execute_batch(REPOSITORY_BACKUP_RUNS_SQL)
-            .map_err(|error| format!("无法建立整仓备份记录表：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_4)
+                    .with_param("error", error)
+            })?;
         {
             let mut foreign_keys = transaction
                 .prepare("PRAGMA foreign_key_check")
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
-                return Err("v5 迁移后的外键完整性检查失败".into());
+                return Err(AppError::internal(
+                    keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_5,
+                ));
             }
         }
         transaction
@@ -174,7 +201,10 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), String> {
     })();
     let restored = connection
         .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|error| format!("无法恢复外键检查：{error}"));
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_6)
+                .with_param("error", error)
+        });
     migration.and(restored)
 }
 
@@ -196,11 +226,14 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), String> {
 ///   供分支状态行显示；
 /// - `quick_hit_count`：连续快速命中次数；达到调度器按当前负载算出的阈值时
 ///   跳过一次指纹检查、改为全量确认，用于收窄整秒盲区。
-fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), String> {
+fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), AppError> {
     connection
         .execute_batch("PRAGMA foreign_keys = OFF;")
-        .map_err(|error| format!("无法暂停外键检查进行迁移：{error}"))?;
-    let migration = (|| -> Result<(), String> {
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::migrate::MIGRATE_V4_TO_V5)
+                .with_param("error", error)
+        })?;
+    let migration = (|| -> Result<(), AppError> {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage::database_error)?;
@@ -285,13 +318,18 @@ fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), String> {
                  ALTER TABLE branches ADD COLUMN quick_hit_count
                    INTEGER NOT NULL DEFAULT 0 CHECK (quick_hit_count >= 0);",
             )
-            .map_err(|error| format!("无法迁移仓库结构到 v6：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::library::schema::migrate::MIGRATE_V5_TO_V6)
+                    .with_param("error", error)
+            })?;
         {
             let mut foreign_keys = transaction
                 .prepare("PRAGMA foreign_key_check")
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
-                return Err("v6 迁移后的外键完整性检查失败".into());
+                return Err(AppError::internal(
+                    keys::errors::library::schema::migrate::migrate_v5_to_v6::MSG_2,
+                ));
             }
         }
         transaction
@@ -304,7 +342,10 @@ fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), String> {
     })();
     let restored = connection
         .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|error| format!("无法恢复外键检查：{error}"));
+        .map_err(|error| {
+            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_6)
+                .with_param("error", error)
+        });
     migration.and(restored)
 }
 
@@ -880,7 +921,7 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.contains("外键完整性检查失败"), "{error}");
+        assert!(error.to_string().contains("外键完整性检查失败"), "{error}");
 
         let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
@@ -1099,7 +1140,7 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.contains("外键完整性检查失败"), "{error}");
+        assert!(error.to_string().contains("外键完整性检查失败"), "{error}");
 
         let connection = crate::storage::open_repository(&root).unwrap();
         assert_eq!(
@@ -1140,7 +1181,7 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.contains("更新版本"), "{error}");
+        assert!(error.to_string().contains("更新版本"), "{error}");
         let connection = crate::storage::open_repository(&root).unwrap();
         let version: String = connection
             .query_row(

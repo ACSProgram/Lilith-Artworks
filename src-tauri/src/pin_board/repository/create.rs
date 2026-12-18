@@ -13,7 +13,6 @@ use super::super::arrange::{imported_points, MAX_GAP_RATIO};
 use super::super::contracts::{MAX_BOARD_ITEMS, MAX_CLIPBOARD_IMAGE_BYTES, MAX_IMPORT_FILES};
 use super::super::dds;
 use super::super::stroke;
-use super::super::transfer::TRANSFER_CANCELLED;
 use super::boards::{bump_revision, discard_future_history, require_active_board, ArtworkScope};
 use super::clipboard::{resolve_clipboard_sources, translate_to_placement, ClipboardPayload};
 use super::load_view;
@@ -24,6 +23,7 @@ use super::{
     EditablePinBoardItem, ImageTransform, PinBoardClipboardItem, PinBoardView, TextStyle, FULL_UV,
     ITEM_KIND_BITMAP, ITEM_KIND_STROKE, ITEM_KIND_TEXT, TEXT_FONT_FAMILY,
 };
+use crate::error::{keys, AppError};
 use crate::storage;
 
 /// 新条目统一落入中层（0–2 中的中间一层）。
@@ -42,7 +42,7 @@ fn insert_text_payload(
     style: TextStyle,
     measured_width: f64,
     measured_height: f64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "INSERT INTO pin_board_texts
@@ -78,7 +78,7 @@ fn insert_stroke_payload(
     width: f64,
     height: f64,
     geometry: &[u8],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "INSERT INTO pin_board_strokes
@@ -113,7 +113,7 @@ fn finish_item_mutation(
     transaction: rusqlite::Transaction<'_>,
     board_id: i64,
     mut created_files: dds::CreatedFiles,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     bump_revision(&transaction, board_id)?;
     transaction.commit().map_err(storage::database_error)?;
     created_files.commit();
@@ -133,7 +133,7 @@ fn begin_item_mutation(
     board_id: i64,
     expected_revision: &str,
     kinds: &[i64],
-) -> Result<MutationSetup, String> {
+) -> Result<MutationSetup, AppError> {
     let context = open_board_context(transaction, root, board_id)?;
     ensure_revision(&context, expected_revision)?;
     let count = kinds.len();
@@ -145,12 +145,13 @@ fn begin_item_mutation(
         )
         .map_err(storage::database_error)?;
     if item_count as usize + count > MAX_BOARD_ITEMS {
-        return Err("画板条目数量超过限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::create::BEGIN_ITEM_MUTATION,
+        ));
     }
-    let next_step = context
-        .now_step
-        .checked_add(1)
-        .ok_or("画板历史步骤已达到上限")?;
+    let next_step = context.now_step.checked_add(1).ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::repository::create::begin_item_mutation::MSG_2)
+    })?;
     // 新步骤会覆盖未来：与 Client 行为一致，写入新步骤后 redo 记录作废。
     discard_future_history(transaction, board_id, context.now_step)?;
     // 新条目统一放入中层并占据最优先的一组顺序。
@@ -205,14 +206,17 @@ fn record_initial_state(
     order: u64,
     kind: i64,
     editable: &EditablePinBoardItem,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     validate_editable(editable, kind)?;
     let layer = effective_layer(kind, editable.layer) as i64;
     let transform = serde_json::to_string(&ImageTransform {
         points: editable.points,
         uv: editable.uv,
     })
-    .map_err(|error| format!("无法序列化条目变换：{error}"))?;
+    .map_err(|error| {
+        AppError::internal(keys::errors::pin_board::repository::create::RECORD_INITIAL_STATE)
+            .with_param("error", error)
+    })?;
     // 沿用旧 step 模型：先写入 step 0 的删除态默认节点，再写入添加步骤。
     transaction
         .execute(
@@ -246,7 +250,7 @@ fn finalize_bitmap_row(
     item_id: i64,
     width: u32,
     height: u32,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "UPDATE pin_board_bitmaps SET file_path = ?1, width = ?2, height = ?3
@@ -273,16 +277,22 @@ pub(crate) fn paste_items(
     center_x: f64,
     center_y: f64,
     expected_revision: &str,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     if items.is_empty() {
-        return Err("没有可粘贴的条目".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::create::PASTE_ITEMS,
+        ));
     }
     // 与导入共用同一条数量上限：一次粘贴不该比一次导入更宽松。
     if items.len() > MAX_IMPORT_FILES {
-        return Err("粘贴条目数量超过限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::create::paste_items::MSG_2,
+        ));
     }
     if !center_x.is_finite() || !center_y.is_finite() {
-        return Err("粘贴位置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::paste_items::MSG_3,
+        ));
     }
 
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -380,19 +390,31 @@ pub(crate) fn import_images(
     expected_revision: &str,
     mut on_progress: impl FnMut(usize, usize),
     should_cancel: impl Fn() -> bool,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     if paths.is_empty() || paths.len() > MAX_IMPORT_FILES {
-        return Err("导入文件数量无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::IMPORT_IMAGES,
+        ));
     }
     if !center_x.is_finite() || !center_y.is_finite() || !arrange_gap_ratio_is_valid(gap_ratio) {
-        return Err("导入位置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::import_images::MSG_2,
+        ));
     }
     // 仓库边界在这里兜底，而不是只在命令层：GUI 与无头入口都会经过本函数，素材板
     // 也不该读仓库内部的文件（认证路径同样明确禁止）。授权（`ensure_dialog_authorized`）
     // 属于命令层的文件系统 scope，两者各管一件事，与认证模块两道都查的做法一致。
     for source in paths {
-        storage::ensure_outside_repository(root, Path::new(source), "导入图片")
-            .map_err(|error| format!("{error}：{source}"))?;
+        storage::ensure_outside_repository(root, Path::new(source), "导入图片").map_err(
+            |error| {
+                error
+                    .retext(
+                        keys::errors::pin_board::repository::create::SOURCE_OUTSIDE_REPOSITORY,
+                        "error",
+                    )
+                    .with_param("source", source)
+            },
+        )?;
     }
     let total = paths.len();
     on_progress(0, total);
@@ -406,7 +428,9 @@ pub(crate) fn import_images(
         // 取消在条目边界生效：整笔事务回滚、已写出的 DDS 由 `CreatedFiles` 一起删掉，
         // 画板上不会留下半批条目——导入要么全成、要么什么都没发生。
         if should_cancel() {
-            return Err(TRANSFER_CANCELLED.into());
+            return Err(AppError::cancelled(
+                keys::errors::pin_board::transfer::CANCELLED,
+            ));
         }
         let source = PathBuf::from(source);
         let extension = source
@@ -470,12 +494,16 @@ pub(crate) fn import_clipboard_image(
     center_x: f64,
     center_y: f64,
     expected_revision: &str,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
-        return Err("剪贴板图片大小无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::IMPORT_CLIPBOARD_IMAGE,
+        ));
     }
     if !center_x.is_finite() || !center_y.is_finite() {
-        return Err("导入位置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::import_images::MSG_2,
+        ));
     }
     let (dds_bytes, width, height) = dds::decode_raster_bytes(bytes)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -533,7 +561,7 @@ pub(crate) fn create_text(
     center_x: f64,
     center_y: f64,
     expected_revision: &str,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     let color = validate_text_payload(
         text,
         font_size,
@@ -543,7 +571,9 @@ pub(crate) fn create_text(
         measured_height,
     )?;
     if !center_x.is_finite() || !center_y.is_finite() {
-        return Err("文字位置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::create::CREATE_TEXT,
+        ));
     }
 
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -622,7 +652,7 @@ pub(crate) fn create_stroke(
     center_x: f64,
     center_y: f64,
     expected_revision: &str,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     create_strokes(
         connection,
         root,
@@ -652,9 +682,11 @@ pub(crate) fn create_strokes(
     board_id: i64,
     strokes: &[StrokeInsert<'_>],
     expected_revision: &str,
-) -> Result<(PinBoardView, Vec<i64>), String> {
+) -> Result<(PinBoardView, Vec<i64>), AppError> {
     if strokes.is_empty() {
-        return Err("没有要写入的笔迹".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::create::CREATE_STROKES,
+        ));
     }
     let mut headers = Vec::with_capacity(strokes.len());
     let mut colors = Vec::with_capacity(strokes.len());
@@ -663,11 +695,15 @@ pub(crate) fn create_strokes(
         if header.tool != stroke.tool {
             // 工具同时出现在列与 BLOB 头部；不一致说明编码端有 bug，宁可拒绝也不写进
             // 一条自相矛盾的记录（列用于检索，头部用于渲染）。
-            return Err("笔迹工具与几何头部不一致".into());
+            return Err(AppError::internal(
+                keys::errors::pin_board::repository::create::create_strokes::MSG_2,
+            ));
         }
         stroke::validate_extent(stroke.width, stroke.height, stroke.stroke_width)?;
         if !stroke.center_x.is_finite() || !stroke.center_y.is_finite() {
-            return Err("笔迹位置无效".into());
+            return Err(AppError::invalid_input(
+                keys::errors::pin_board::repository::create::create_strokes::MSG_3,
+            ));
         }
         headers.push(header);
         colors.push(stroke::normalise_hex_color(stroke.color, "笔迹")?);
@@ -727,7 +763,7 @@ pub(crate) fn read_strokes(
     connection: &Connection,
     root: &Path,
     board_id: i64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AppError> {
     let scope = ArtworkScope::for_board(connection, root, board_id)?;
     require_active_board(connection, &scope, board_id)?;
     let mut statement = connection
@@ -756,10 +792,20 @@ pub(crate) fn read_strokes(
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage::database_error)?;
     for record in &rows {
-        stroke::validate_geometry(&record.geometry)
-            .map_err(|error| format!("笔迹条目 {} 的几何无效：{error}", record.item_id))?;
-        stroke::validate_extent(record.width, record.height, record.stroke_width)
-            .map_err(|error| format!("笔迹条目 {}：{error}", record.item_id))?;
+        stroke::validate_geometry(&record.geometry).map_err(|error| {
+            AppError::invalid_input(
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8,
+            )
+            .with_param("value", record.item_id)
+            .with_param("error", error)
+        })?;
+        stroke::validate_extent(record.width, record.height, record.stroke_width).map_err(
+            |error| {
+                AppError::internal(keys::errors::pin_board::repository::create::READ_STROKES)
+                    .with_param("value", record.item_id)
+                    .with_param("error", error)
+            },
+        )?;
     }
     stroke::encode_batch(&rows)
 }
@@ -780,7 +826,6 @@ mod tests {
     use crate::pin_board::repository::save::save_board;
     use crate::pin_board::repository::view::{current_states, load_view, PinBoardItemPayload};
     use crate::pin_board::stroke;
-    use crate::pin_board::transfer::TRANSFER_CANCELLED;
     use crate::platform::path::display_path;
 
     #[test]
@@ -814,7 +859,10 @@ mod tests {
             || false,
         )
         .unwrap_err();
-        assert!(import_error.contains("作品仓库内部"), "{import_error}");
+        assert!(
+            import_error.to_string().contains("作品仓库内部"),
+            "{import_error}"
+        );
 
         let inside_output = root.join("exports");
         fs::create_dir_all(&inside_output).unwrap();
@@ -828,7 +876,10 @@ mod tests {
             || false,
         )
         .unwrap_err();
-        assert!(export_error.contains("作品仓库内部"), "{export_error}");
+        assert!(
+            export_error.to_string().contains("作品仓库内部"),
+            "{export_error}"
+        );
     }
 
     #[test]
@@ -860,7 +911,7 @@ mod tests {
             || true,
         )
         .unwrap_err();
-        assert_eq!(error, TRANSFER_CANCELLED);
+        assert_eq!(error.code(), crate::error::ErrorCode::Cancelled);
 
         // 整笔回滚：条目与 DDS 都不该留下（画板目录压根没被创建）。
         let expected_directory = board_directory(&root, &artwork_id, board.board_id).unwrap();
@@ -968,9 +1019,9 @@ mod tests {
             1,
         )
         .unwrap_err();
-        assert!(error.contains("没有 DDS"), "{error}");
+        assert!(error.to_string().contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.contains("没有位图"), "{error}");
+        assert!(error.to_string().contains("没有位图"), "{error}");
     }
 
     #[test]
@@ -1166,9 +1217,9 @@ mod tests {
             1,
         )
         .unwrap_err();
-        assert!(error.contains("没有 DDS"), "{error}");
+        assert!(error.to_string().contains("没有 DDS"), "{error}");
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.contains("没有位图"), "{error}");
+        assert!(error.to_string().contains("没有位图"), "{error}");
     }
 
     #[test]
@@ -1211,7 +1262,7 @@ mod tests {
         };
 
         let empty = attempt(&mut connection, 0, "#000000", 1.0, 1.0, 1.0, &[], 0.0).unwrap_err();
-        assert!(empty.contains("不完整"), "{empty}");
+        assert!(empty.to_string().contains("不完整"), "{empty}");
         let mismatch = attempt(
             &mut connection,
             0,
@@ -1223,10 +1274,10 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(mismatch.contains("不一致"), "{mismatch}");
+        assert!(mismatch.to_string().contains("不一致"), "{mismatch}");
         let bad_color =
             attempt(&mut connection, 0, "red", 1.0, 10.0, 10.0, &geometry, 0.0).unwrap_err();
-        assert!(bad_color.contains("#RRGGBB"), "{bad_color}");
+        assert!(bad_color.to_string().contains("#RRGGBB"), "{bad_color}");
         let bad_width = attempt(
             &mut connection,
             0,
@@ -1238,7 +1289,7 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(bad_width.contains("线宽"), "{bad_width}");
+        assert!(bad_width.to_string().contains("线宽"), "{bad_width}");
         let degenerate = attempt(
             &mut connection,
             0,
@@ -1250,7 +1301,7 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(degenerate.contains("包围盒"), "{degenerate}");
+        assert!(degenerate.to_string().contains("包围盒"), "{degenerate}");
         let nan_position = attempt(
             &mut connection,
             0,
@@ -1262,7 +1313,7 @@ mod tests {
             f64::NAN,
         )
         .unwrap_err();
-        assert!(nan_position.contains("位置"), "{nan_position}");
+        assert!(nan_position.to_string().contains("位置"), "{nan_position}");
 
         // 全部被拒绝：画板上没有留下条目，也没有多出的历史步骤。
         assert_eq!(
@@ -1311,8 +1362,11 @@ mod tests {
             )
             .unwrap();
         let error = read_strokes(&connection, &root, board.board_id).unwrap_err();
-        assert!(error.contains("几何无效"), "{error}");
-        assert!(error.contains(&item_ids[0].to_string()), "{error}");
+        assert!(error.to_string().contains("几何无效"), "{error}");
+        assert!(
+            error.to_string().contains(&item_ids[0].to_string()),
+            "{error}"
+        );
     }
 
     /// 混合选择（位图 + 文字 + 笔迹）粘贴：一次事务、一次 revision，整组保持相对位置。
@@ -1542,7 +1596,7 @@ mod tests {
             "stale-revision",
         )
         .unwrap_err();
-        assert!(error.contains("已被其他窗口"), "{error}");
+        assert!(error.to_string().contains("已被其他窗口"), "{error}");
 
         // 源画板进入回收站：源条目还在，但整块画板不再可读。
         trash_board(&mut connection, &root, source.board_id).unwrap();
@@ -1557,7 +1611,7 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.contains("回收站"), "{error}");
+        assert!(error.to_string().contains("回收站"), "{error}");
     }
 
     #[test]
@@ -1623,7 +1677,7 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.contains("已删除"), "{error}");
+        assert!(error.to_string().contains("已删除"), "{error}");
 
         // 数量超限：与导入共用同一条上限。
         let many = (0..=MAX_IMPORT_FILES)
@@ -1639,6 +1693,6 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.contains("数量"), "{error}");
+        assert!(error.to_string().contains("数量"), "{error}");
     }
 }

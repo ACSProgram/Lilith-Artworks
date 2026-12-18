@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+use crate::error::AppError;
 use crate::{
     contracts::{
         collect_candidate_files, ManagedFile, ManagedFileOwner, RedundantFile, ReferenceInventory,
@@ -25,7 +26,7 @@ use crate::{
 pub(crate) struct HistoryReferenceInventory;
 
 impl ReferenceInventory for HistoryReferenceInventory {
-    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, String> {
+    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, AppError> {
         let mut statement = connection
             .prepare(
                 "SELECT snapshot_path, 0 FROM history_nodes
@@ -65,7 +66,7 @@ impl ReferenceInventory for HistoryReferenceInventory {
         &self,
         artwork_directory: &Path,
         files: &mut Vec<ScanCandidateFile>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         collect_candidate_files(
             &artwork_directory.join("snapshots"),
             "历史快照未被引用",
@@ -89,7 +90,7 @@ impl ReferenceInventory for HistoryReferenceInventory {
         )
     }
 
-    fn redundant_targets(&self, connection: &Connection) -> Result<Vec<RedundantFile>, String> {
+    fn redundant_targets(&self, connection: &Connection) -> Result<Vec<RedundantFile>, AppError> {
         // 0 = 检查点父节点名下的子边增量；1 = 已持有 snapshot 的节点上那列兼容 `delta_path`。
         let mut statement = connection
             .prepare(
@@ -124,7 +125,7 @@ impl ReferenceInventory for HistoryReferenceInventory {
         Ok(files)
     }
 
-    fn forget_deleted(&self, connection: &Connection, paths: &[String]) -> Result<(), String> {
+    fn forget_deleted(&self, connection: &Connection, paths: &[String]) -> Result<(), AppError> {
         for path in paths {
             // 只清两类多余记录：父节点仍持有检查点 snapshot 的边（取消检查点时
             // 会重新登记），以及节点持有 snapshot 时那列兼容 `delta_path`。

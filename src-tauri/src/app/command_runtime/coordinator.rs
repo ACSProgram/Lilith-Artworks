@@ -4,19 +4,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiKey;
 use crate::{
     app::{scheduling::TaskKind, AppState},
-    backup::{BackupState, BackupTaskKind, ExclusiveRunError},
+    backup::{BackupState, BackupTaskKind},
     cancel::CancelToken,
     platform::path::display_path,
     repository_lock::{
         self, acquire_barrier, BarrierGuard, BarrierMode, GateError, OwnerLockError,
-        RepositoryOwnerLock, WaitPolicy, WritePriority, WRITE_WAIT_TIMEOUT_MESSAGE,
+        RepositoryOwnerLock, WaitPolicy, WritePriority,
     },
 };
 
 use super::{
-    error::{CommandError, CommandErrorKind},
+    error::{CommandError, CommandErrorSummary},
     events::{
         AppEvent, AppEventKind, NoopObserver, OperationObserver, OperationOutcome, SharedEventSink,
     },
@@ -138,14 +140,17 @@ impl OperationCoordinator {
     ) -> Result<T, CommandError>
     where
         T: Send + 'static,
-        F: FnOnce(&CommandContext) -> Result<T, CommandError> + Send + 'static,
+        F: FnOnce(&CommandContext) -> Result<T, AppError> + Send + 'static,
     {
         let coordinator = self.clone();
         match tauri::async_runtime::spawn_blocking(move || coordinator.execute(domain, operation))
             .await
         {
             Ok(result) => result,
-            Err(error) => Err(CommandError::internal(format!("任务异常结束：{error}"))),
+            Err(error) => Err(CommandError::from(
+                AppError::internal(keys::errors::app::command_runtime::coordinator::SPAWN)
+                    .with_param("error", error),
+            )),
         }
     }
 
@@ -165,7 +170,7 @@ impl OperationCoordinator {
     ) -> Result<T, CommandError>
     where
         T: Send + 'static,
-        F: FnOnce(&CommandContext) -> Result<T, CommandError> + Send + 'static,
+        F: FnOnce(&CommandContext) -> Result<T, AppError> + Send + 'static,
     {
         let coordinator = self.clone();
         let repository_key = Some(display_path(repository));
@@ -175,7 +180,10 @@ impl OperationCoordinator {
         .await
         {
             Ok(result) => result,
-            Err(error) => Err(CommandError::internal(format!("任务异常结束：{error}"))),
+            Err(error) => Err(CommandError::from(
+                AppError::internal(keys::errors::app::command_runtime::coordinator::SPAWN)
+                    .with_param("error", error),
+            )),
         }
     }
 
@@ -184,7 +192,7 @@ impl OperationCoordinator {
     pub(crate) fn execute<T>(
         &self,
         domain: OperationDomain,
-        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+        operation: impl FnOnce(&CommandContext) -> Result<T, AppError>,
     ) -> Result<T, CommandError> {
         let repository_key = self.repository_key();
         self.execute_with_key(domain, repository_key, operation)
@@ -195,7 +203,7 @@ impl OperationCoordinator {
         &self,
         domain: OperationDomain,
         repository_key: Option<String>,
-        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+        operation: impl FnOnce(&CommandContext) -> Result<T, AppError>,
     ) -> Result<T, CommandError> {
         let operation_id = OperationId::new();
         let cancel = CancelToken::for_backup(
@@ -211,7 +219,7 @@ impl OperationCoordinator {
         &self,
         domain: OperationDomain,
         cancel: CancelToken,
-        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+        operation: impl FnOnce(&CommandContext) -> Result<T, AppError>,
     ) -> Result<T, CommandError> {
         let repository_key = self.repository_key();
         self.execute_with_operation_id(
@@ -229,7 +237,7 @@ impl OperationCoordinator {
         operation_id: OperationId,
         cancel: CancelToken,
         repository_key: Option<String>,
-        operation: impl FnOnce(&CommandContext) -> Result<T, CommandError>,
+        operation: impl FnOnce(&CommandContext) -> Result<T, AppError>,
     ) -> Result<T, CommandError> {
         let started = Instant::now();
         let context = CommandContext {
@@ -271,12 +279,12 @@ impl OperationCoordinator {
         let (outcome, error) = match &result {
             Ok(_) => (OperationOutcome::Succeeded, None),
             Err(error) => {
-                let outcome = if matches!(error.kind, super::error::CommandErrorKind::Cancelled) {
+                let outcome = if error.kind() == crate::error::ErrorKind::Cancelled {
                     OperationOutcome::Cancelled
                 } else {
                     OperationOutcome::Failed
                 };
-                (outcome, Some(error.summary()))
+                (outcome, Some(CommandErrorSummary::from(error)))
             }
         };
         let mut event = AppEvent::new(
@@ -308,13 +316,15 @@ impl OperationCoordinator {
                 operation_id,
                 domain.as_str(),
                 outcome.as_str(),
-                error.code,
-                error.kind.as_str(),
-                error.retryable,
-                error.message
+                error.code().wire(),
+                error.kind().as_str(),
+                error.retryable(),
+                error.text()
             ),
         }
-        result.map_err(|error| error.with_operation_id(operation_id.as_str()))
+        result
+            .map_err(CommandError::from)
+            .map_err(|error| error.with_operation_id(operation_id.as_str()))
     }
 
     /// 用户写命令：写入闸门（Interactive，排队）→ 共享运行锁（UserOperation）
@@ -324,8 +334,8 @@ impl OperationCoordinator {
     pub(crate) fn run_write<T>(
         &self,
         context: &CommandContext,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_write_scoped(context, None, operation)
     }
 
@@ -334,8 +344,8 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_write_inner(context, branch_id, None, operation)
     }
 
@@ -345,8 +355,8 @@ impl OperationCoordinator {
         context: &CommandContext,
         branch_id: Option<&str>,
         artwork_id: &str,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_write_inner(context, branch_id, Some(artwork_id), operation)
     }
 
@@ -355,8 +365,8 @@ impl OperationCoordinator {
         context: &CommandContext,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Write);
         let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Interactive)?;
@@ -386,8 +396,8 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_foreground_task(context, branch_id, None, TaskKind::Generic, operation)
     }
 
@@ -398,8 +408,8 @@ impl OperationCoordinator {
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         task_kind: TaskKind,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Foreground);
         let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Foreground)?;
@@ -445,8 +455,8 @@ impl OperationCoordinator {
         context: &CommandContext,
         root: &Path,
         task_kind: TaskKind,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Foreground);
         let _barrier = acquire_barrier(
@@ -497,8 +507,8 @@ impl OperationCoordinator {
     fn run_repository_body<T>(
         &self,
         artwork_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         match artwork_id {
             Some(artwork_id) => self
                 .inner
@@ -522,8 +532,8 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::Foreground);
         self.probe_repository_owner(context)?;
@@ -548,8 +558,8 @@ impl OperationCoordinator {
     pub(crate) fn run_repository_write<T>(
         &self,
         context: &CommandContext,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_repository_write_scoped(context, None, operation)
     }
 
@@ -558,8 +568,8 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         artwork_id: &str,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_repository_write_scoped(context, Some(artwork_id), operation)
     }
 
@@ -567,8 +577,8 @@ impl OperationCoordinator {
         &self,
         context: &CommandContext,
         artwork_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::RepositoryWrite);
         let _barrier = self.acquire_barrier(context, artwork_id, WritePriority::Interactive)?;
@@ -585,8 +595,8 @@ impl OperationCoordinator {
     pub(crate) fn run_repository_write_shutdown<T>(
         &self,
         context: &CommandContext,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(OperationClass::RepositoryWrite);
         let _barrier = self.acquire_barrier(context, None, WritePriority::Shutdown)?;
@@ -619,8 +629,8 @@ impl OperationCoordinator {
         mode: RepositorySwitchMode,
         target_repository: Option<&Path>,
         foreground: bool,
-        operation: impl FnOnce() -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let _activity = UserActivity::begin(&self.inner.app_state);
         context.set_class(if foreground {
             OperationClass::Foreground
@@ -699,12 +709,12 @@ impl OperationCoordinator {
         context: &CommandContext,
         mode: RepositorySwitchMode,
         target_repository: Option<&Path>,
-        operation: impl FnOnce() -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.inner.app_state.with_repository_switch_typed(|| {
             if mode == RepositorySwitchMode::LiveRepository && target_repository.is_none() {
                 if let Some(root) = context.repository_path()? {
-                    repository_lock::ensure_no_maintenance(&root).map_err(CommandError::busy)?;
+                    repository_lock::ensure_no_maintenance(&root)?;
                 }
             }
             operation()
@@ -716,7 +726,7 @@ impl OperationCoordinator {
         context: &CommandContext,
         artwork_id: Option<&str>,
         priority: WritePriority,
-    ) -> Result<Option<BarrierGuard>, CommandError> {
+    ) -> Result<Option<BarrierGuard>, AppError> {
         let Some(root) = context.repository_path()? else {
             return Ok(None);
         };
@@ -748,7 +758,7 @@ impl OperationCoordinator {
         priority: WritePriority,
         wait: WaitPolicy,
         cancel: &CancelToken,
-    ) -> Result<Option<RepositoryOwnerLock>, CommandError> {
+    ) -> Result<Option<RepositoryOwnerLock>, AppError> {
         let Some(root) = context.repository_path()? else {
             return Ok(None);
         };
@@ -768,7 +778,7 @@ impl OperationCoordinator {
         context: &CommandContext,
         action: &str,
         artwork_id: Option<&str>,
-    ) -> Result<Option<RepositoryOwnerLock>, CommandError> {
+    ) -> Result<Option<RepositoryOwnerLock>, AppError> {
         let Some(root) = context.repository_path()? else {
             return Ok(None);
         };
@@ -804,14 +814,14 @@ impl OperationCoordinator {
         }
     }
 
-    fn probe_repository_owner(&self, context: &CommandContext) -> Result<(), CommandError> {
+    fn probe_repository_owner(&self, context: &CommandContext) -> Result<(), AppError> {
         let Some(root) = context.repository_path()? else {
             return Ok(());
         };
         if !root.is_dir() {
             return Ok(());
         }
-        repository_lock::probe(&root).map_err(CommandError::from)
+        repository_lock::probe(&root)
     }
 
     /// 闸门排队的取消来源：只观察应用退出。
@@ -880,8 +890,8 @@ impl OperationCoordinator {
     fn finish_write<T>(
         &self,
         context: &CommandContext,
-        result: Result<T, ExclusiveRunError<CommandError>>,
-    ) -> Result<T, CommandError> {
+        result: Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let result = exclusive_run_error(result);
         if result.is_ok() {
             self.emit_repository_changed(context);
@@ -1038,19 +1048,8 @@ impl OperationCoordinator {
 ///
 /// 所有写入口（交互、前台、长任务）都经过这里，文案保持一处：退出、排队取消与
 /// 配额超时分别对应 `shutting_down`、`cancelled` 与可重试的 `busy`。
-fn exclusive_run_error<T>(
-    result: Result<T, ExclusiveRunError<CommandError>>,
-) -> Result<T, CommandError> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(ExclusiveRunError::ShuttingDown) => Err(CommandError::shutting_down()),
-        Err(ExclusiveRunError::Cancelled) => Err(CommandError::cancelled("操作已取消")),
-        Err(ExclusiveRunError::TimedOut) => {
-            Err(CommandError::busy("等待长任务配额超时，请稍后重试"))
-        }
-        Err(ExclusiveRunError::State(message)) => Err(CommandError::internal(message)),
-        Err(ExclusiveRunError::Operation(error)) => Err(error),
-    }
+fn exclusive_run_error<T>(result: Result<T, AppError>) -> Result<T, AppError> {
+    result
 }
 
 /// owner lock 失败到命令错误的映射。
@@ -1061,34 +1060,21 @@ fn exclusive_run_error<T>(
 /// - 作品根不可达（盘没插、文件夹被移动）：单独给 `artwork_offline` 且不可重试，
 ///   否则界面收到“仓库忙、可重试”，既分不清原因也会被重试逻辑当成临时冲突。
 /// - 排队被取消：走统一的取消分类，不进入业务闭包。
-fn owner_lock_error(error: OwnerLockError) -> CommandError {
-    match &error {
-        OwnerLockError::Busy(_) => CommandError::busy(error.user_message()),
-        OwnerLockError::ArtworkOffline(_) => CommandError::new(
-            CommandErrorKind::NotFound,
-            "artwork_offline",
-            error.user_message(),
-            false,
-        ),
-        OwnerLockError::ArtworkBusy(_) => CommandError::busy(error.user_message()),
-        OwnerLockError::MaintenanceBusy(_) | OwnerLockError::MaintenanceStale(_) => {
-            CommandError::busy(error.user_message())
-        }
-        OwnerLockError::InProcessBusy | OwnerLockError::TimedOut => {
-            CommandError::busy(WRITE_WAIT_TIMEOUT_MESSAGE)
-        }
-        OwnerLockError::Cancelled => CommandError::cancelled(error.user_message()),
-        OwnerLockError::Io(_) => CommandError::from_legacy(error.user_message()),
-    }
+fn owner_lock_error(error: OwnerLockError) -> AppError {
+    error.into_app_error()
 }
 
-/// 跨作品屏障的失败分类到命令错误。
-fn gate_error(error: GateError) -> CommandError {
+/// 跨作品屏障的失败分类到领域错误。
+fn gate_error(error: GateError) -> AppError {
     match error {
-        GateError::Busy | GateError::TimedOut => CommandError::busy(WRITE_WAIT_TIMEOUT_MESSAGE),
-        GateError::Cancelled => CommandError::cancelled("操作已取消"),
+        GateError::Busy | GateError::TimedOut => {
+            AppError::busy(keys::errors::repository_lock::WRITE_WAIT_TIMEOUT)
+        }
+        GateError::Cancelled => AppError::cancelled(
+            keys::errors::app::command_runtime::coordinator::EXCLUSIVE_RUN_ERROR,
+        ),
         GateError::Reentrant => {
-            CommandError::internal("仓库写入闸门不可重入（内部错误，请报告该缺陷）")
+            AppError::internal(keys::errors::app::command_runtime::coordinator::GATE_ERROR)
         }
     }
 }
@@ -1171,11 +1157,11 @@ impl CommandContext {
     /// 底层链解析会把「取消」混进通用的读失败文案里（例如「备份文件无法读取：
     /// 操作已取消」），界面只显示 message，看起来就像仓库损坏。这里只替换文案与
     /// 分类；操作日志的 `outcome` 仍由运行时按 `Cancelled` 记录。
-    pub(crate) fn cancelled_or(&self, message: &str, error: impl Into<String>) -> CommandError {
+    pub(crate) fn cancelled_or(&self, key: UiKey, error: AppError) -> AppError {
         if self.is_cancelled() {
-            CommandError::cancelled(message)
+            AppError::cancelled(key)
         } else {
-            CommandError::from_legacy(error)
+            error
         }
     }
 
@@ -1197,17 +1183,15 @@ impl CommandContext {
         self.coordinator.backup_state()
     }
 
-    pub(crate) fn repository_path(&self) -> Result<Option<PathBuf>, CommandError> {
-        self.app_state()
-            .repository_path()
-            .map_err(CommandError::from)
+    pub(crate) fn repository_path(&self) -> Result<Option<PathBuf>, AppError> {
+        self.app_state().repository_path()
     }
 
     pub(crate) fn run_read<T>(
         &self,
         label: &str,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.set_class(OperationClass::Read);
         self.coordinator
             .inner
@@ -1232,8 +1216,8 @@ impl CommandContext {
 
     pub(crate) fn run_write<T>(
         &self,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator.run_write(self, operation)
     }
 
@@ -1241,8 +1225,8 @@ impl CommandContext {
     pub(crate) fn run_write_scoped<T>(
         &self,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_write_scoped(self, branch_id, operation)
     }
@@ -1252,8 +1236,8 @@ impl CommandContext {
         &self,
         branch_id: Option<&str>,
         artwork_id: &str,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_write_artwork(self, branch_id, artwork_id, operation)
     }
@@ -1262,8 +1246,8 @@ impl CommandContext {
     pub(crate) fn run_foreground<T>(
         &self,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator.run_foreground(self, branch_id, operation)
     }
 
@@ -1273,8 +1257,8 @@ impl CommandContext {
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         task_kind: TaskKind,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_foreground_task(self, branch_id, artwork_id, task_kind, operation)
     }
@@ -1283,8 +1267,8 @@ impl CommandContext {
         &self,
         root: &Path,
         task_kind: TaskKind,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_foreground_task_on(self, root, task_kind, operation)
     }
@@ -1292,8 +1276,8 @@ impl CommandContext {
     pub(crate) fn run_foreground_read<T>(
         &self,
         branch_id: Option<&str>,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_foreground_read(self, branch_id, operation)
     }
@@ -1301,8 +1285,8 @@ impl CommandContext {
     #[allow(dead_code)] // 保留全仓素材板写入口；GUI 已切到作品级。
     pub(crate) fn run_repository_write<T>(
         &self,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator.run_repository_write(self, operation)
     }
 
@@ -1310,8 +1294,8 @@ impl CommandContext {
     pub(crate) fn run_repository_write_artwork<T>(
         &self,
         artwork_id: &str,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_repository_write_artwork(self, artwork_id, operation)
     }
@@ -1319,8 +1303,8 @@ impl CommandContext {
     /// 退出结算专用入口：Shutdown 优先级插队，等待上限 10 秒。
     pub(crate) fn run_repository_write_shutdown<T>(
         &self,
-        operation: impl FnOnce(&RepositorySession) -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce(&RepositorySession) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_repository_write_shutdown(self, operation)
     }
@@ -1330,8 +1314,8 @@ impl CommandContext {
         mode: RepositorySwitchMode,
         target_repository: Option<&Path>,
         foreground: bool,
-        operation: impl FnOnce() -> Result<T, CommandError>,
-    ) -> Result<T, CommandError> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.coordinator
             .run_repository_switch(self, mode, target_repository, foreground, operation)
     }
@@ -1410,9 +1394,9 @@ mod tests {
         let error = owner_lock_error(OwnerLockError::ArtworkOffline(
             "作品文件夹不可达".to_owned(),
         ));
-        assert_eq!(error.code, "artwork_offline");
-        assert_eq!(error.kind, CommandErrorKind::NotFound);
-        assert!(!error.retryable);
+        assert_eq!(error.code(), crate::error::ErrorCode::ArtworkOffline);
+        assert!(error.code().wire() == "artwork_offline");
+        assert!(!error.retryable());
     }
 
     #[test]
@@ -1420,7 +1404,7 @@ mod tests {
         let (coordinator, sink) = test_coordinator();
         let result = coordinator.execute(OperationDomain::Library, |context| {
             context.report_progress("读取作品树", 1, 3);
-            Ok::<_, CommandError>(7)
+            Ok::<_, AppError>(7)
         });
         assert_eq!(result.unwrap(), 7);
 
@@ -1477,7 +1461,7 @@ mod tests {
                 Some(expected.clone()),
                 |context| {
                     assert_eq!(context.repository_key.as_deref(), Some(expected.as_str()));
-                    Ok::<_, CommandError>(())
+                    Ok::<_, AppError>(())
                 },
             )
             .unwrap();
@@ -1499,7 +1483,7 @@ mod tests {
         coordinator
             .execute(OperationDomain::Backup, |context| {
                 let _event = RepositoryMaintenanceEventGuard::new(context, true);
-                Ok::<_, CommandError>(())
+                Ok::<_, AppError>(())
             })
             .unwrap();
 
@@ -1522,7 +1506,7 @@ mod tests {
         let (coordinator, sink) = test_coordinator();
         let error = coordinator
             .execute(OperationDomain::Backup, |_| {
-                Err::<(), _>(CommandError::busy("仓库正忙"))
+                Err::<(), _>(AppError::busy(keys::errors::repository_lock::BUSY))
             })
             .unwrap_err();
         assert_eq!(error.code, "repository_busy");
@@ -1547,7 +1531,7 @@ mod tests {
         token.cancel();
         let seen = coordinator
             .execute_with(OperationDomain::Cleanup, token, |context| {
-                Ok::<_, CommandError>(context.is_cancelled())
+                Ok::<_, AppError>(context.is_cancelled())
             })
             .unwrap();
         assert!(seen);
@@ -1649,7 +1633,7 @@ mod tests {
                             thread::yield_now();
                         }
                         cancelled_tx.send(context.is_cancelled()).unwrap();
-                        Ok::<_, CommandError>(())
+                        Ok::<_, AppError>(())
                     },
                 )
             })
@@ -1705,7 +1689,7 @@ mod tests {
                     RepositorySwitchMode::LiveRepository,
                     None,
                     true,
-                    || -> Result<(), CommandError> {
+                    || -> Result<(), AppError> {
                         panic!("维护租约存在时普通入口不得执行操作")
                     },
                 )
@@ -1720,7 +1704,7 @@ mod tests {
                     RepositorySwitchMode::MaintenanceAllowed,
                     None,
                     true,
-                    || Ok::<_, CommandError>(true),
+                    || Ok::<_, AppError>(true),
                 )
             })
             .unwrap();
@@ -1734,7 +1718,7 @@ mod tests {
         coordinator.backup_state().shutdown();
         let error = coordinator
             .execute(OperationDomain::Library, |context| {
-                context.run_write(|_session| Ok::<_, CommandError>(()))
+                context.run_write(|_session| Ok::<_, AppError>(()))
             })
             .unwrap_err();
         assert_eq!(error.code, "shutting_down");
@@ -1777,7 +1761,7 @@ mod tests {
                     context.run_write(|_| {
                         entered_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
-                        Ok::<_, CommandError>(())
+                        Ok::<_, AppError>(())
                     })
                 })
                 .unwrap();
@@ -1792,7 +1776,7 @@ mod tests {
             let result = second.execute(OperationDomain::Library, |context| {
                 context.run_write(|_| {
                     second_entered_tx.send(()).unwrap();
-                    Ok::<_, CommandError>(())
+                    Ok::<_, AppError>(())
                 })
             });
             result.map_err(|error| (error.code, error.message))
@@ -1849,7 +1833,7 @@ mod tests {
                         !context.is_cancelled(),
                         "其它任务的取消状态不得污染当前命令"
                     );
-                    Ok::<_, CommandError>(())
+                    Ok::<_, AppError>(())
                 })
             })
             .expect("无竞争时写命令必须成功");
@@ -1909,7 +1893,7 @@ mod tests {
 
         coordinator
             .execute(OperationDomain::Library, |context| {
-                context.run_write(|_| Ok::<_, CommandError>(()))
+                context.run_write(|_| Ok::<_, AppError>(()))
             })
             .expect("让位取消不得把排队中的交互写判成已取消");
         assert!(
@@ -1934,7 +1918,7 @@ mod tests {
                 .run_exclusive(None, BackupTaskKind::AutomaticBackup, || {
                     entered_tx.send(()).unwrap();
                     release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 })
                 .unwrap();
         });
@@ -1946,7 +1930,7 @@ mod tests {
         let result = coordinator.execute(OperationDomain::PinBoard, |context| {
             context.run_repository_write(|session| {
                 flag.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, CommandError>(session.root().to_path_buf())
+                Ok::<_, AppError>(session.root().to_path_buf())
             })
         });
         // 未配置仓库，所以这里失败；关键是它没有等待运行锁并在 2 秒内返回。

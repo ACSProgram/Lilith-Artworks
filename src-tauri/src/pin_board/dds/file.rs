@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::error::{keys, AppError};
 use tempfile::NamedTempFile;
 
 #[derive(Default)]
@@ -38,23 +39,40 @@ impl Drop for CreatedFiles {
     }
 }
 
-pub(crate) fn persist_dds_file(destination: &Path, bytes: &[u8], kind: &str) -> Result<(), String> {
-    let parent = destination.parent().ok_or("DDS 保存路径无效")?;
+pub(crate) fn persist_dds_file(
+    destination: &Path,
+    bytes: &[u8],
+    kind: &str,
+) -> Result<(), AppError> {
+    let parent = destination.parent().ok_or_else(|| {
+        AppError::invalid_input(keys::errors::pin_board::dds::file::PERSIST_DDS_FILE)
+    })?;
     // 画板目录可能缺失（例如仓库数据迁移后目录未随行），先补建再落临时文件，
     // 否则 NamedTempFile 会因父目录不存在（os error 3）直接失败。
-    fs::create_dir_all(parent).map_err(|error| format!("无法创建画板图片目录：{error}"))?;
-    let mut temporary = NamedTempFile::new_in(parent)
-        .map_err(|error| format!("无法创建{kind}临时文件：{error}"))?;
-    temporary
-        .write_all(bytes)
-        .map_err(|error| format!("无法写入{kind}：{error}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("无法同步{kind}：{error}"))?;
-    temporary
-        .persist(destination)
-        .map_err(|error| format!("无法保存{kind}：{}", error.error))?;
+    fs::create_dir_all(parent).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_2)
+            .with_param("error", error)
+    })?;
+    let mut temporary = NamedTempFile::new_in(parent).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_3)
+            .with_param("kind", kind)
+            .with_param("error", error)
+    })?;
+    temporary.write_all(bytes).map_err(|error| {
+        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_4)
+            .with_param("kind", kind)
+            .with_param("error", error)
+    })?;
+    temporary.as_file().sync_all().map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_5)
+            .with_param("kind", kind)
+            .with_param("error", error)
+    })?;
+    temporary.persist(destination).map_err(|error| {
+        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_6)
+            .with_param("kind", kind)
+            .with_param("value", error.error)
+    })?;
     Ok(())
 }
 

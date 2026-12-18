@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::paths::board_relative_path;
 use super::{PinBoardSummary, MAX_BOARDS_PER_ARTWORK};
+use crate::error::{keys, AppError};
 use crate::{cleanup, storage};
 
 /// 作品在根库中的展示事实：标题与是否已进回收站。
@@ -26,8 +27,10 @@ pub(super) struct ArtworkScope {
 }
 
 impl ArtworkScope {
-    pub(super) fn resolve(root: &Path, artwork_id: &str) -> Result<Self, String> {
-        let facts = crate::library::artwork_facts(root, artwork_id)?.ok_or("作品不存在")?;
+    pub(super) fn resolve(root: &Path, artwork_id: &str) -> Result<Self, AppError> {
+        let facts = crate::library::artwork_facts(root, artwork_id)?.ok_or_else(|| {
+            AppError::not_found(keys::errors::pin_board::repository::boards::RESOLVE)
+        })?;
         Ok(Self {
             artwork_id: artwork_id.to_owned(),
             title: facts.title,
@@ -40,7 +43,7 @@ impl ArtworkScope {
         connection: &Connection,
         root: &Path,
         board_id: i64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AppError> {
         let artwork_id: Option<String> = connection
             .query_row(
                 "SELECT artwork_id FROM pin_boards WHERE id = ?1",
@@ -49,13 +52,18 @@ impl ArtworkScope {
             )
             .optional()
             .map_err(storage::database_error)?;
-        let artwork_id = artwork_id.ok_or("画板不存在")?;
+        let artwork_id = artwork_id.ok_or_else(|| {
+            AppError::not_found(keys::errors::pin_board::repository::boards::FOR_BOARD)
+        })?;
         Self::resolve(root, &artwork_id)
     }
 
-    fn ensure_active(&self, action: &str) -> Result<(), String> {
+    fn ensure_active(&self, action: &str) -> Result<(), AppError> {
         if self.trashed {
-            Err(format!("回收站中的作品不能{action}"))
+            Err(
+                AppError::internal(keys::errors::pin_board::repository::boards::ENSURE_ACTIVE)
+                    .with_param("action", action),
+            )
         } else {
             Ok(())
         }
@@ -67,7 +75,7 @@ pub(crate) fn create_board(
     root: &Path,
     artwork_id: &str,
     name: &str,
-) -> Result<PinBoardSummary, String> {
+) -> Result<PinBoardSummary, AppError> {
     let name = normalise_name(name)?;
     let scope = ArtworkScope::resolve(root, artwork_id)?;
     scope.ensure_active("新建画板")?;
@@ -80,9 +88,10 @@ pub(crate) fn create_board(
         )
         .map_err(storage::database_error)?;
     if count >= MAX_BOARDS_PER_ARTWORK as i64 {
-        return Err(format!(
-            "单个作品最多只能有 {MAX_BOARDS_PER_ARTWORK} 块画板"
-        ));
+        return Err(
+            AppError::internal(keys::errors::pin_board::repository::boards::CREATE_BOARD)
+                .with_param("MAX_BOARDS_PER_ARTWORK", MAX_BOARDS_PER_ARTWORK),
+        );
     }
     let now = storage::now_ms()?;
     let next_order: i64 = transaction
@@ -124,7 +133,7 @@ pub(crate) fn list_boards(
     connection: &Connection,
     root: &Path,
     artwork_id: &str,
-) -> Result<Vec<PinBoardSummary>, String> {
+) -> Result<Vec<PinBoardSummary>, AppError> {
     list_boards_inner(connection, &ArtworkScope::resolve(root, artwork_id)?, false)
 }
 
@@ -133,7 +142,7 @@ pub(crate) fn list_trash(
     connection: &Connection,
     root: &Path,
     artwork_id: &str,
-) -> Result<Vec<PinBoardSummary>, String> {
+) -> Result<Vec<PinBoardSummary>, AppError> {
     list_boards_inner(connection, &ArtworkScope::resolve(root, artwork_id)?, true)
 }
 
@@ -141,7 +150,7 @@ fn list_boards_inner(
     connection: &Connection,
     scope: &ArtworkScope,
     trash: bool,
-) -> Result<Vec<PinBoardSummary>, String> {
+) -> Result<Vec<PinBoardSummary>, AppError> {
     // Artwork 进入项目回收站时其画板随之隐藏（trashed_ms 非空）。工作列表与回收站
     // 列表都按作品过滤：回收站从「跨作品」改为「当前作品」是本计划唯一有意的行为变化。
     // 回收站状态是根库事实，由 `ArtworkScope` 给出，不再 JOIN 根表。
@@ -199,7 +208,7 @@ pub(crate) fn rename_board(
     root: &Path,
     board_id: i64,
     name: &str,
-) -> Result<PinBoardSummary, String> {
+) -> Result<PinBoardSummary, AppError> {
     let name = normalise_name(name)?;
     // 根库事实在事务外取：v6 单库时根库就是当前文件，避免在写事务里再开一条读连接。
     let scope = ArtworkScope::for_board(connection, root, board_id)?;
@@ -221,7 +230,7 @@ pub(crate) fn trash_board(
     connection: &mut Connection,
     root: &Path,
     board_id: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let scope = ArtworkScope::for_board(connection, root, board_id)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     require_active_board(&transaction, &scope, board_id)?;
@@ -241,7 +250,7 @@ pub(crate) fn restore_board(
     connection: &mut Connection,
     root: &Path,
     board_id: i64,
-) -> Result<PinBoardSummary, String> {
+) -> Result<PinBoardSummary, AppError> {
     let scope = ArtworkScope::for_board(connection, root, board_id)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let exists: bool = transaction
@@ -252,7 +261,9 @@ pub(crate) fn restore_board(
         )
         .map_err(storage::database_error)?;
     if !exists {
-        return Err("回收站中不存在该画板".into());
+        return Err(AppError::not_found(
+            keys::errors::pin_board::repository::boards::RESTORE_BOARD,
+        ));
     }
     scope.ensure_active("恢复画板")?;
     // 只按画板自身取同一 Artwork 的兄弟画板；原先的 JOIN 只带来两个未被筛选
@@ -290,7 +301,7 @@ pub(crate) fn reorder_boards(
     root: &Path,
     artwork_id: &str,
     board_ids: &[i64],
-) -> Result<Vec<PinBoardSummary>, String> {
+) -> Result<Vec<PinBoardSummary>, AppError> {
     let scope = ArtworkScope::resolve(root, artwork_id)?;
     scope.ensure_active("调整画板顺序")?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -318,7 +329,9 @@ pub(crate) fn reorder_boards(
         || requested.len() != board_ids.len()
         || requested != expected
     {
-        return Err("画板列表已变化，请刷新后重试".into());
+        return Err(AppError::conflict(
+            keys::errors::pin_board::repository::boards::REORDER_BOARDS,
+        ));
     }
 
     for (index, board_id) in board_ids.iter().enumerate() {
@@ -341,7 +354,7 @@ pub(crate) fn reorder_boards(
 pub(crate) fn delete_board_permanently(
     connection: &mut Connection,
     board_id: i64,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let artwork_id = trashed_board_artwork_id(&transaction, board_id)?;
     transaction
@@ -360,7 +373,7 @@ pub(crate) fn delete_board_permanently(
 pub(crate) fn empty_trash(
     connection: &mut Connection,
     artwork_id: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let mut statement = transaction
         .prepare("SELECT id FROM pin_boards WHERE artwork_id = ?1 AND deleted_at IS NOT NULL")
@@ -388,13 +401,17 @@ pub(crate) fn empty_trash(
     Ok(cleanup_ids)
 }
 
-pub(crate) fn normalise_name(name: &str) -> Result<String, String> {
+pub(crate) fn normalise_name(name: &str) -> Result<String, AppError> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("画板名称不能为空".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::boards::NORMALISE_NAME,
+        ));
     }
     if name.chars().count() > 120 {
-        return Err("画板名称不能超过 120 个字符".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::boards::normalise_name::MSG_2,
+        ));
     }
     Ok(name.to_owned())
 }
@@ -403,7 +420,7 @@ fn board_summary(
     connection: &Connection,
     scope: &ArtworkScope,
     board_id: i64,
-) -> Result<PinBoardSummary, String> {
+) -> Result<PinBoardSummary, AppError> {
     connection
         .query_row(
             "SELECT b.id, b.artwork_id, b.name, b.sort_order, b.deleted_at,
@@ -416,14 +433,14 @@ fn board_summary(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "画板不存在".to_owned())
+        .ok_or_else(|| AppError::not_found(keys::errors::pin_board::repository::boards::FOR_BOARD))
 }
 
 pub(super) fn require_active_board(
     connection: &Connection,
     scope: &ArtworkScope,
     board_id: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     scope.ensure_active("操作素材板")?;
     let active: Option<i64> = connection
         .query_row(
@@ -437,13 +454,15 @@ pub(super) fn require_active_board(
     if active.is_some() {
         Ok(())
     } else {
-        Err("画板不存在或已在回收站".into())
+        Err(AppError::not_found(
+            keys::errors::pin_board::repository::boards::REQUIRE_ACTIVE_BOARD,
+        ))
     }
 }
 
 /// 回收站画板所属的 Artwork id，顺带确认它确实在回收站里——永久删除与清空都只应
 /// 处理已软删除的画板，活画板硬删除会连带删掉 DDS 且不可撤销。
-fn trashed_board_artwork_id(connection: &Connection, board_id: i64) -> Result<String, String> {
+fn trashed_board_artwork_id(connection: &Connection, board_id: i64) -> Result<String, AppError> {
     connection
         .query_row(
             "SELECT artwork_id FROM pin_boards WHERE id = ?1 AND deleted_at IS NOT NULL",
@@ -452,7 +471,9 @@ fn trashed_board_artwork_id(connection: &Connection, board_id: i64) -> Result<St
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "回收站中不存在该画板".to_owned())
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::pin_board::repository::boards::RESTORE_BOARD)
+        })
 }
 
 /// 修订号：对「域前缀 + 画板 id + updated_ms」做 SHA-256。同一个 `updated_ms` 在两次
@@ -470,7 +491,7 @@ fn revision_value(board_id: i64, updated_ms: i64) -> String {
 pub(super) fn bump_revision(
     transaction: &rusqlite::Transaction<'_>,
     board_id: i64,
-) -> Result<(i64, String), String> {
+) -> Result<(i64, String), AppError> {
     let current: i64 = transaction
         .query_row(
             "SELECT updated_ms FROM pin_boards WHERE id = ?1",
@@ -495,7 +516,7 @@ pub(super) fn discard_future_history(
     transaction: &rusqlite::Transaction<'_>,
     board_id: i64,
     now_step: u64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "DELETE FROM pin_board_history WHERE board_id = ?1 AND step > ?2",
@@ -699,7 +720,7 @@ mod tests {
 
         // 活画板不走软删除就直接硬删除会连带删掉 DDS，且没有撤销入口：拒绝。
         let error = delete_board_permanently(&mut connection, board.board_id).unwrap_err();
-        assert!(error.contains("回收站"), "{error}");
+        assert!(error.to_string().contains("回收站"), "{error}");
         assert_eq!(
             list_boards(&connection, &root, &artwork_id).unwrap().len(),
             1
@@ -780,7 +801,7 @@ mod tests {
             "另一块",
         )
         .unwrap_err();
-        assert!(error.contains("回收站"), "{error}");
+        assert!(error.to_string().contains("回收站"), "{error}");
         assert!(list_boards(&connection, &fixture.root, &fixture.artwork_id)
             .unwrap()
             .is_empty());

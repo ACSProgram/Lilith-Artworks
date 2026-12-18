@@ -1,10 +1,9 @@
 use std::path::Path;
 
+use crate::error::{keys, AppError};
 use crate::{
     app::{
-        command_runtime::{CommandContext, CommandError},
-        contracts::RepositoryScrubProvider,
-        scheduling::TaskKind,
+        command_runtime::CommandContext, contracts::RepositoryScrubProvider, scheduling::TaskKind,
     },
     authenticity, backup, cleanup,
     contracts::BackupVerificationMode,
@@ -18,7 +17,7 @@ pub(crate) fn commit(
     note: &str,
     commit_kind: &str,
     manual_priority: bool,
-) -> Result<backup::BackupCommitResult, CommandError> {
+) -> Result<backup::BackupCommitResult, AppError> {
     if manual_priority {
         // 手动提交优先：先登记待处理请求，让调度器延后该分支的自动备份；
         // 若同分支的后台任务正在运行，请求其让位，让手动提交先取得运行锁。
@@ -52,8 +51,8 @@ pub(crate) fn commit(
         Ok(_) => log::info!("manual backup finished: branch_id={branch_id}"),
         Err(error) => log::warn!(
             "manual backup failed: branch_id={branch_id}, code={}, error={}",
-            error.code,
-            error.message
+            error.code().wire(),
+            error.text()
         ),
     }
     if manual_priority {
@@ -63,10 +62,12 @@ pub(crate) fn commit(
     result
 }
 
-fn backup_error(error: backup::worker::BackupRunError) -> CommandError {
+fn backup_error(error: backup::worker::BackupRunError) -> AppError {
     match error {
-        backup::worker::BackupRunError::Cancelled => CommandError::cancelled("备份操作已取消"),
-        backup::worker::BackupRunError::Failed(message) => CommandError::from_legacy(message),
+        backup::worker::BackupRunError::Cancelled => {
+            AppError::cancelled(keys::errors::app::usecases::backup::BACKUP_ERROR)
+        }
+        backup::worker::BackupRunError::Failed(error) => error,
     }
 }
 
@@ -75,7 +76,7 @@ pub(crate) fn restore(
     artwork_id: &str,
     history_id: &str,
     output_path: &str,
-) -> Result<String, CommandError> {
+) -> Result<String, AppError> {
     // 协调器只记录 operation id 与领域；长任务需要这一行才能把日志关联回具体节点。
     log::info!(
         "history restore target: history_id={history_id}, operation_id={}",
@@ -90,7 +91,12 @@ pub(crate) fn restore(
             context.cancel(),
             |label, current, total| context.report_progress(label, current, total),
         )
-        .map_err(|error| context.cancelled_or("恢复已取消", error))
+        .map_err(|error| {
+            context.cancelled_or(
+                keys::errors::app::usecases::backup::RESTORE_CANCELLED,
+                error,
+            )
+        })
     })
 }
 
@@ -98,7 +104,7 @@ pub(crate) fn compact(
     context: &CommandContext,
     artwork_id: &str,
     history_id: &str,
-) -> Result<(), CommandError> {
+) -> Result<(), AppError> {
     log::info!(
         "history compact target: history_id={history_id}, operation_id={}",
         context.operation_id()
@@ -112,7 +118,6 @@ pub(crate) fn compact(
             context.chunk_write_options(),
             |label, current, total| context.report_progress(label, current, total),
         )
-        .map_err(CommandError::from)
     })
 }
 
@@ -121,7 +126,7 @@ pub(crate) fn delete_subtree(
     artwork_id: &str,
     history_id: &str,
     branch_id: &str,
-) -> Result<String, CommandError> {
+) -> Result<String, AppError> {
     log::info!(
         "history subtree delete target: history_id={history_id}, branch_id={branch_id}, operation_id={}",
         context.operation_id()
@@ -129,10 +134,9 @@ pub(crate) fn delete_subtree(
     context.run_foreground_task(None, Some(artwork_id), TaskKind::Compact, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
-        let target = history::load_node(&handle, history_id).map_err(CommandError::from)?;
+        let target = history::load_node(&handle, history_id)?;
         // 预检必须在固化父节点检查点之前完成：被拒绝的删除请求不应留下检查点。
-        let preflight = history::preflight_subtree_deletion(&handle, history_id, branch_id)
-            .map_err(CommandError::from)?;
+        let preflight = history::preflight_subtree_deletion(&handle, history_id, branch_id)?;
         if let Some(parent_id) = target.parent_id.as_deref() {
             context.report_progress("正在固化保留历史", 0, 1);
             backup::restore::ensure_checkpoint_with_progress(
@@ -143,12 +147,13 @@ pub(crate) fn delete_subtree(
                 context.chunk_write_options(),
                 |label, current, total| context.report_progress(label, current, total),
             )
-            .map_err(|error| context.cancelled_or("删除操作已取消", error))?;
+            .map_err(|error| {
+                context.cancelled_or(keys::errors::app::usecases::backup::DELETE_CANCELLED, error)
+            })?;
             context.report_progress("正在删除历史节点", 1, 1);
         }
         let deletion =
-            history::delete_subtree_prechecked(&handle, history_id, branch_id, &preflight)
-                .map_err(CommandError::from)?;
+            history::delete_subtree_prechecked(&handle, history_id, branch_id, &preflight)?;
         // 已无引用的历史文件已在删除事务内入队，提交成功后单遍重放；
         // 失败只留队列可重试，不改变删除节点的成功语义。
         cleanup::replay(root, &deletion.cleanup_ids);
@@ -161,7 +166,7 @@ pub(crate) fn set_checkpoint(
     artwork_id: &str,
     history_id: &str,
     enabled: bool,
-) -> Result<(), CommandError> {
+) -> Result<(), AppError> {
     log::info!(
         "history checkpoint target: history_id={history_id}, enabled={enabled}, operation_id={}",
         context.operation_id()
@@ -178,13 +183,16 @@ pub(crate) fn set_checkpoint(
                 context.chunk_write_options(),
                 |label, current, total| context.report_progress(label, current, total),
             )
-            .map_err(|error| context.cancelled_or("检查点生成已取消", error));
+            .map_err(|error| {
+                context.cancelled_or(
+                    keys::errors::app::usecases::backup::CHECKPOINT_CREATE_CANCELLED,
+                    error,
+                )
+            });
         }
         // 取消检查点：提交路径不再为检查点父节点写反向增量，所以这里先在事务外
         // 按需重建（子边已持有增量的旧仓库直接沿用），再在一个事务里换掉 snapshot。
-        let Some(plan) =
-            history::plan_checkpoint_release(&handle, history_id).map_err(CommandError::from)?
-        else {
+        let Some(plan) = history::plan_checkpoint_release(&handle, history_id)? else {
             return Ok(());
         };
         let mut rebuilt: Option<(String, u64)> = None;
@@ -200,7 +208,12 @@ pub(crate) fn set_checkpoint(
                     context.chunk_write_options(),
                     |label, current, total| context.report_progress(label, current, total),
                 )
-                .map_err(|error| context.cancelled_or("检查点操作已取消", error))?,
+                .map_err(|error| {
+                    context.cancelled_or(
+                        keys::errors::app::usecases::backup::CHECKPOINT_CANCELLED,
+                        error,
+                    )
+                })?,
             );
         }
         // 取消检查点释放的 snapshot 已在事务内入队，提交成功后单遍重放。
@@ -226,7 +239,7 @@ pub(crate) fn set_checkpoint(
                         let _ = std::fs::remove_file(path);
                     }
                 }
-                Err(CommandError::from(error))
+                Err(error)
             }
         }
     })
@@ -252,7 +265,7 @@ pub(crate) struct RepositoryScrubReport {
 
 pub(crate) fn scrub_repository(
     context: &CommandContext,
-) -> Result<RepositoryScrubReport, CommandError> {
+) -> Result<RepositoryScrubReport, AppError> {
     // 扫描现在顺带刷新节点级校验状态，因此按前台写命令取得跨进程 owner lock：
     // 只读命令不得变成写者的原则不再适用于这个入口。
     context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
@@ -260,22 +273,19 @@ pub(crate) fn scrub_repository(
         context.report_progress("正在检查历史文件", 0, 0);
         let history_nodes = backup::scrub_history(root, context.cancel(), |current, total| {
             context.report_progress("正在检查历史文件", current, total)
-        })
-        .map_err(CommandError::from)?;
+        })?;
         context.report_progress("正在检查发布文件", 0, 0);
         let controlled = authenticity::scrub_controlled_files(
             root,
             || context.is_cancelled(),
             |current, total| context.report_progress("正在检查发布文件", current, total),
-        )
-        .map_err(CommandError::from)?;
+        )?;
         context.report_progress("正在检查画板图片", 0, 0);
         let board_dds = pin_board::scrub::scrub_board_dds(
             root,
             || context.is_cancelled(),
             |current, total| context.report_progress("正在检查画板图片", current, total),
-        )
-        .map_err(CommandError::from)?;
+        )?;
         Ok(RepositoryScrubReport {
             history_nodes,
             final_artifacts: controlled.0,
@@ -293,20 +303,18 @@ pub(crate) fn scrub_repository(
 #[cfg(feature = "headless")]
 pub(crate) fn scrub_history_and_controlled(
     context: &CommandContext,
-) -> Result<(u64, u64, u64), CommandError> {
+) -> Result<(u64, u64, u64), AppError> {
     // 与 GUI 扫描相同：历史节点状态会被刷新，因此按写命令执行。
     context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
         let root = session.root();
         let nodes = backup::scrub_history(root, context.cancel(), |current, total| {
             context.report_progress("全库扫描", current, total)
-        })
-        .map_err(CommandError::from)?;
+        })?;
         let (final_artifacts, certification_records) = authenticity::scrub_controlled_files(
             root,
             || context.is_cancelled(),
             |current, total| context.report_progress("认证受控文件检查", current, total),
-        )
-        .map_err(CommandError::from)?;
+        )?;
         Ok((nodes, final_artifacts, certification_records))
     })
 }
@@ -315,7 +323,7 @@ pub(crate) fn create_repository_backup(
     context: &CommandContext,
     destination_parent: &Path,
     options: &backup::RepositoryBackupOptions,
-) -> Result<backup::RepositoryBackupReport, CommandError> {
+) -> Result<backup::RepositoryBackupReport, AppError> {
     context.run_foreground_task(None, None, TaskKind::RepositoryBackup, |session| {
         context.report_progress("正在准备备份", 0, 1000);
         let report = backup::create_repository_backup(
@@ -326,8 +334,7 @@ pub(crate) fn create_repository_backup(
             BackupVerificationMode::Sample,
             options,
             |label, current, total| context.report_progress(label, current, total),
-        )
-        .map_err(CommandError::from)?;
+        )?;
         // 结果记录失败不改变已经成功的备份；前端仍可用本次返回值展示。
         if let Err(error) = backup::record_repository_backup_run(session.root(), &report) {
             log::warn!("repository backup result could not be recorded: {error}");
@@ -338,27 +345,26 @@ pub(crate) fn create_repository_backup(
 
 pub(crate) fn last_repository_backup(
     context: &CommandContext,
-) -> Result<Option<backup::RepositoryBackupRun>, CommandError> {
+) -> Result<Option<backup::RepositoryBackupRun>, AppError> {
     context.run_read("get_last_repository_backup_run", |session| {
-        backup::last_repository_backup_run(session.root()).map_err(CommandError::from)
+        backup::last_repository_backup_run(session.root())
     })
 }
 
 pub(crate) fn acknowledge_notices(
     context: &CommandContext,
     artwork_ids: &[String],
-) -> Result<(), CommandError> {
+) -> Result<(), AppError> {
     context.run_write(|session| {
         history::acknowledge_backup_disable_notices(session.root(), artwork_ids)
-            .map_err(CommandError::from)
     })
 }
 
 pub(crate) fn notice_target(
     context: &CommandContext,
-) -> Result<Option<history::BackupDisableNoticeTarget>, CommandError> {
+) -> Result<Option<history::BackupDisableNoticeTarget>, AppError> {
     context.run_read("get_backup_disable_notice_target", |session| {
-        history::next_backup_disable_notice_target(session.root()).map_err(CommandError::from)
+        history::next_backup_disable_notice_target(session.root())
     })
 }
 
@@ -749,8 +755,8 @@ mod tests {
 #[cfg(feature = "headless")]
 pub(crate) fn list_scheduled(
     context: &CommandContext,
-) -> Result<Vec<history::ScheduledBranch>, CommandError> {
+) -> Result<Vec<history::ScheduledBranch>, AppError> {
     context.run_read("scheduler-scan", |session| {
-        history::list_scheduled(session.root()).map_err(CommandError::from)
+        history::list_scheduled(session.root())
     })
 }

@@ -7,6 +7,8 @@ use std::{io::Write, path::Path};
 
 use image::codecs::jpeg::JpegEncoder;
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage::ArtworkHandle;
 
 use super::{
@@ -20,9 +22,18 @@ use super::{
 pub(crate) fn estimate_output_size(
     root: &Path,
     request: &EstimateRequest,
+) -> Result<FileSizeEstimate, AppError> {
+    estimate_output_size_inner(root, request).map_err(AppError::from)
+}
+
+fn estimate_output_size_inner(
+    root: &Path,
+    request: &EstimateRequest,
 ) -> AuthenticityResult<FileSizeEstimate> {
     if !(1..=100).contains(&request.jpeg_quality) {
-        return Err(AuthenticityError::message("JPEG 质量必须在 1 到 100 之间"));
+        return Err(AuthenticityError::message(UiText::keyed(
+            keys::errors::authenticity::estimate::ESTIMATE_OUTPUT_SIZE,
+        )));
     }
     let handle =
         ArtworkHandle::new(root, request.artwork_id.trim()).map_err(AuthenticityError::message)?;

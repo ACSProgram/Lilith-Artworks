@@ -12,6 +12,7 @@ use std::path::Path;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_fs::FsExt;
 
+use crate::app::command_runtime::CommandError;
 use crate::{
     app::{command_runtime::OperationDomain, usecases, OperationCoordinator},
     authenticity,
@@ -23,14 +24,13 @@ use super::usecases::startup::{StartupSelfCheck, StartupState};
 #[tauri::command]
 pub(crate) async fn get_startup_state(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<StartupState, String> {
+) -> Result<StartupState, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, |context| {
             usecases::startup::state(context)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 只读探测候选目录；不写设置、不写仓库。
@@ -38,15 +38,11 @@ pub(crate) async fn get_startup_state(
 pub(crate) fn probe_startup_path(
     path: String,
     state: State<'_, crate::app::AppState>,
-) -> Result<StartupState, String> {
+) -> Result<StartupState, CommandError> {
     let root = Path::new(path.trim());
     // 候选目录可能正是本进程当前使用的仓库（用户在设置页重新选中它）：此时后台写
     // 可能正持 owner lock，不能把本进程误报成「另一个程序」。
-    let same_as_process_repository = state
-        .repository_path()
-        .map_err(|error| error.to_string())?
-        .as_deref()
-        == Some(root);
+    let same_as_process_repository = state.repository_path()?.as_deref() == Some(root);
     Ok(usecases::startup::probe_path(
         root,
         same_as_process_repository,
@@ -57,28 +53,26 @@ pub(crate) fn probe_startup_path(
 pub(crate) async fn create_startup_repository(
     path: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<StartupState, String> {
+) -> Result<StartupState, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, move |context| {
             usecases::startup::create_repository(context, &path)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn adopt_startup_repository(
     path: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<StartupState, String> {
+) -> Result<StartupState, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, move |context| {
             usecases::startup::adopt_repository(context, &path)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -88,8 +82,8 @@ pub(crate) async fn run_startup_upgrade(
     delete_old_version: bool,
     take_over_expired_lease: bool,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<crate::library::upgrade::UpgradeReport, String> {
-    let action = UpgradeAction::parse(&action).map_err(|error| error.to_string())?;
+) -> Result<crate::library::upgrade::UpgradeReport, CommandError> {
+    let action = UpgradeAction::parse(&action)?;
     let coordinator = coordinator.inner().clone();
     // 事件信封按候选仓库盖章，不读设置：主界面里换到旧版本仓库、首启直接选旧仓库
     // 时设置里仍是旧地址（或为空），前端按候选路径过滤就会丢掉整段进度与
@@ -106,34 +100,31 @@ pub(crate) async fn run_startup_upgrade(
             )
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn run_startup_self_check(
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<StartupSelfCheck, String> {
+) -> Result<StartupSelfCheck, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, |context| {
             usecases::startup::self_check(context)
         })
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
 pub(crate) async fn clear_stale_startup_maintenance(
     path: String,
     coordinator: State<'_, OperationCoordinator>,
-) -> Result<StartupState, String> {
+) -> Result<StartupState, CommandError> {
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Repository, move |context| {
             usecases::startup::clear_stale_maintenance(context, &path)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 升级页的整仓备份入口。目标目录来自文件对话框，因此沿用与设置页备份相同的
@@ -144,23 +135,25 @@ pub(crate) async fn create_startup_backup(
     destination_parent: String,
     coordinator: State<'_, OperationCoordinator>,
     window: WebviewWindow,
-) -> Result<crate::backup::RepositoryBackupReport, String> {
+) -> Result<crate::backup::RepositoryBackupReport, CommandError> {
     let destination_parent = Path::new(destination_parent.trim()).to_path_buf();
-    authenticity::ensure_dialog_authorized(&window.fs_scope(), &destination_parent, "备份保存目录")
-        .map_err(|error| error.to_string())?;
+    authenticity::ensure_dialog_authorized(
+        &window.fs_scope(),
+        &destination_parent,
+        "备份保存目录",
+    )?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Maintenance, move |context| {
             usecases::startup::backup_repository(context, &path, &destination_parent)
         })
         .await
-        .map_err(String::from)
 }
 
 /// 立即结束进程。开始界面的「退出/不升级」使用它，而不是窗口关闭（那只会隐藏到
 /// 托盘）。
 #[tauri::command]
-pub(crate) fn quit_application(app: AppHandle) -> Result<(), String> {
+pub(crate) fn quit_application(app: AppHandle) -> Result<(), CommandError> {
     if let Err(error) = crate::app::capture_window_settings(&app) {
         log::error!("failed to persist window settings before quit: {error}");
     }

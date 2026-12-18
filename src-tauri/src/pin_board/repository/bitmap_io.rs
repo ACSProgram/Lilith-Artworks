@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::super::dds;
-use super::super::transfer::TRANSFER_CANCELLED;
 use super::paths::canonical_item_dds;
 use super::view::open_board_context;
 use super::ITEM_KIND_BITMAP;
+use crate::error::{keys, AppError};
 use crate::storage;
 
 /// 导出文件名：`<item-id>.png`，同目录已存在同名文件时追加 `-2`、`-3`…，绝不覆盖
@@ -36,19 +36,26 @@ fn publish_export_png(
     directory: &Path,
     item_id: i64,
     label: &str,
-    write: impl FnOnce(&mut std::fs::File) -> Result<(), String>,
-) -> Result<PathBuf, String> {
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), AppError>,
+) -> Result<PathBuf, AppError> {
     let target = unique_export_path(directory, item_id);
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)
-        .map_err(|error| format!("无法创建导出临时文件：{error}"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|error| {
+        AppError::io(keys::errors::pin_board::canvas_export::prepare_export::MSG_4)
+            .with_param("error", error)
+    })?;
     write(temporary.as_file_mut())?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("无法同步导出{label}：{error}"))?;
-    temporary
-        .persist(&target)
-        .map_err(|error| format!("无法保存导出{label}：{}", error.error))?;
+    temporary.as_file().sync_all().map_err(|error| {
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::PUBLISH_EXPORT_PNG)
+            .with_param("label", label)
+            .with_param("error", error)
+    })?;
+    temporary.persist(&target).map_err(|error| {
+        AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::publish_export_png::MSG_2,
+        )
+        .with_param("label", label)
+        .with_param("value", error.error)
+    })?;
     Ok(target)
 }
 
@@ -56,7 +63,7 @@ fn item_kind_and_file(
     connection: &Connection,
     board_id: i64,
     item_id: i64,
-) -> Result<(i64, Option<String>), String> {
+) -> Result<(i64, Option<String>), AppError> {
     connection
         .query_row(
             "SELECT i.kind, b.file_path
@@ -68,7 +75,10 @@ fn item_kind_and_file(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| format!("画板条目 {item_id} 不存在"))
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::pin_board::repository::bitmap_io::ITEM_KIND_AND_FILE)
+                .with_param("itemId", item_id)
+        })
 }
 
 /// 导出选中位图为 PNG 到外部目录，返回成功数量。只接受位图：文字与笔迹没有单条
@@ -81,13 +91,17 @@ pub(crate) fn export_images(
     output_directory: &str,
     mut on_progress: impl FnMut(usize, usize),
     should_cancel: impl Fn() -> bool,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     if item_ids.is_empty() {
-        return Err("没有可导出的条目".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::EXPORT_IMAGES,
+        ));
     }
     let directory = PathBuf::from(output_directory);
     if !directory.is_dir() {
-        return Err("导出位置必须是文件夹".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::canvas_export::prepare_export::MSG_3,
+        ));
     }
     // 与导入同一道仓库边界校验：导出不得写进仓库目录（那会让画板 DDS 与用户导出
     // 文件混在同一棵树上，也会绕过受控路径规则）。授权属于命令层的文件系统 scope。
@@ -100,7 +114,9 @@ pub(crate) fn export_images(
         // 取消在条目边界生效：已经写出的 PNG 都是完整文件，保留即可（用户拿到的是一
         // 部分导出），错误文案交给前端改写成「已取消导出」。
         if should_cancel() {
-            return Err(TRANSFER_CANCELLED.into());
+            return Err(AppError::cancelled(
+                keys::errors::pin_board::transfer::CANCELLED,
+            ));
         }
         let (kind, file_path) = item_kind_and_file(connection, board_id, *item_id)?;
         if kind != ITEM_KIND_BITMAP {
@@ -129,16 +145,32 @@ pub(crate) fn export_images(
         let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "DDS 图片")?;
         let (width, height) = dds::dds_dimensions(&bytes)?;
         if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
-            return Err(format!("图片 {item_id} 像素数超过导出限制"));
+            return Err(AppError::internal(
+                keys::errors::pin_board::repository::bitmap_io::export_images::MSG_2,
+            )
+            .with_param("itemId", item_id));
         }
-        let dds_file = image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes))
-            .map_err(|error| format!("无法读取图片 {item_id}：{error}"))?;
-        let rgba = image_dds::image_from_dds(&dds_file, 0)
-            .map_err(|error| format!("无法解码图片 {item_id}：{error}"))?;
+        let dds_file =
+            image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes)).map_err(|error| {
+                AppError::io(keys::errors::pin_board::repository::bitmap_io::export_images::MSG_3)
+                    .with_param("itemId", item_id)
+                    .with_param("error", error)
+            })?;
+        let rgba = image_dds::image_from_dds(&dds_file, 0).map_err(|error| {
+            AppError::internal(keys::errors::pin_board::repository::bitmap_io::export_images::MSG_4)
+                .with_param("itemId", item_id)
+                .with_param("error", error)
+        })?;
         publish_export_png(&directory, *item_id, "图片", |file| {
             image::DynamicImage::ImageRgba8(rgba)
                 .write_to(file, image::ImageFormat::Png)
-                .map_err(|error| format!("无法写出图片 {item_id}：{error}"))
+                .map_err(|error| {
+                    AppError::internal(
+                        keys::errors::pin_board::repository::bitmap_io::export_images::MSG_5,
+                    )
+                    .with_param("itemId", item_id)
+                    .with_param("error", error)
+                })
         })?;
         exported += 1;
         on_progress(index + 1, total);
@@ -152,13 +184,17 @@ pub(crate) fn read_image_png(
     root: &Path,
     board_id: i64,
     item_id: i64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AppError> {
     let context = open_board_context(connection, root, board_id)?;
     let (kind, file_path) = item_kind_and_file(connection, board_id, item_id)?;
     if kind != ITEM_KIND_BITMAP {
-        return Err("该条目没有位图，请在画板内渲染后复制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::READ_IMAGE_PNG,
+        ));
     }
-    let file_path = file_path.ok_or("位图条目缺少文件记录")?;
+    let file_path = file_path.ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_2)
+    })?;
     let source = canonical_item_dds(
         &context.artwork_root,
         &context.directory,
@@ -169,16 +205,28 @@ pub(crate) fn read_image_png(
     let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "DDS 图片")?;
     let (width, height) = dds::dds_dimensions(&bytes)?;
     if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
-        return Err("图片像素数超过剪贴板读取限制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_3,
+        ));
     }
-    let dds_file = image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes))
-        .map_err(|error| format!("无法读取 DDS 图片：{error}"))?;
-    let rgba = image_dds::image_from_dds(&dds_file, 0)
-        .map_err(|error| format!("无法解码 DDS 图片：{error}"))?;
+    let dds_file =
+        image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes)).map_err(|error| {
+            AppError::io(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_4)
+                .with_param("error", error)
+        })?;
+    let rgba = image_dds::image_from_dds(&dds_file, 0).map_err(|error| {
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_5)
+            .with_param("error", error)
+    })?;
     let mut output = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(rgba)
         .write_to(&mut output, image::ImageFormat::Png)
-        .map_err(|error| format!("无法编码剪贴板 PNG 图片：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(
+                keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_6,
+            )
+            .with_param("error", error)
+        })?;
     Ok(output.into_inner())
 }
 
@@ -192,13 +240,17 @@ pub(crate) fn read_texture(
     item_id: i64,
     max_dimension: u32,
     cache_budget_bytes: u64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AppError> {
     let context = open_board_context(connection, root, board_id)?;
     let (kind, file_path) = item_kind_and_file(connection, board_id, item_id)?;
     if kind != ITEM_KIND_BITMAP {
-        return Err("该条目没有 DDS，由前端按需绘制".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::READ_TEXTURE,
+        ));
     }
-    let file_path = file_path.ok_or("位图条目缺少文件记录")?;
+    let file_path = file_path.ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_2)
+    })?;
     let canonical = canonical_item_dds(
         &context.artwork_root,
         &context.directory,
@@ -233,7 +285,6 @@ mod tests {
     use crate::pin_board::repository::fixtures::{
         board_revision, create_test_artwork, test_repository, SplitRepository,
     };
-    use crate::pin_board::transfer::TRANSFER_CANCELLED;
     use crate::platform::path::display_path;
 
     #[test]
@@ -256,7 +307,7 @@ mod tests {
             || true,
         )
         .unwrap_err();
-        assert_eq!(error, TRANSFER_CANCELLED);
+        assert_eq!(error.code(), crate::error::ErrorCode::Cancelled);
         assert!(
             fs::read_dir(&output).unwrap().next().is_none(),
             "取消的导出不得写出任何文件"

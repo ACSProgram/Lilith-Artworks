@@ -8,6 +8,7 @@
 - 整仓备份选择、外置作品纳入清单与 v3 清单：随备份调度读 `docs/modules/history-and-backup.md`，再进入 `src-tauri/src/backup/`（`repository_backup.rs`）。
 - 文件清理账本与两库清理队列（待清理条目、垃圾扫描、确认清理）：读 `docs/modules/history-and-backup.md` 的“模块边界”，再进入 `src-tauri/src/cleanup.rs`。
 - 命令执行底座：协调器锁序、长任务配额、定向取消与 typed 错误分类：读 `docs/architecture/overview.md` 的“命令执行底座”，再进入 `src-tauri/src/app/command_runtime/`。
+- 错误契约、i18n 文案表与生成 key 索引：读 `docs/architecture/overview.md` 的「命令执行底座」，再进入 `src-tauri/src/error.rs`、`src-tauri/src/i18n/`、`src-tauri/src/app/command_runtime/error.rs`、`locales/`、`tools/ci/gen-i18n-keys.mjs` 与 `tools/ci/check-i18n.mjs`。
 - 跨模块中立契约（引用清单、灾备完整性校验 provider）：读 `docs/architecture/overview.md`，再进入 `src-tauri/src/contracts/`。
 - Artwork 树、搜索、拖放或回收站：先读 `docs/modules/library.md`，再进入 `src/modules/library/` 或 `src-tauri/src/library/`。
 - 仓库格式、v7 双库布局、表归属、作品库句柄或根库投影 outbox：先读 `docs/modules/library.md` 的「仓库打开与初始化」与「v7 跨作品功能」，再进入 `src-tauri/src/library/schema/`、`src-tauri/src/projection.rs` 或 `src-tauri/src/storage.rs`。

@@ -15,6 +15,7 @@
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::storage::validate_uuid;
 
 pub(in crate::library) const V7_SCHEMA_VERSION: i64 = 7;
@@ -681,10 +682,12 @@ const ARTWORK_TABLES_SQL: &str = "
              END;";
 
 /// 在暂存区或新仓库里建出 v7 根库结构。
-pub(in crate::library) fn create_root(connection: &Connection) -> Result<(), String> {
+pub(in crate::library) fn create_root(connection: &Connection) -> Result<(), AppError> {
     connection
         .execute_batch(&format!("BEGIN IMMEDIATE; {ROOT_TABLES_SQL} COMMIT;"))
-        .map_err(|error| format!("无法创建 v7 根库结构：{error}"))
+        .map_err(|error| {
+            AppError::io(keys::errors::library::schema::v7::CREATE_ROOT).with_param("error", error)
+        })
 }
 
 /// 建出一个空白 v7 作品库并写入 `artwork_meta` 身份。
@@ -694,7 +697,7 @@ pub(in crate::library) fn create_root(connection: &Connection) -> Result<(), Str
 pub(in crate::library) fn create_artwork(
     connection: &Connection,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     validate_uuid(artwork_id, "作品 ID")?;
     connection
         .execute_batch(&format!(
@@ -703,7 +706,10 @@ pub(in crate::library) fn create_artwork(
              INSERT INTO artwork_meta (key, value) VALUES ('artwork_id', '{artwork_id}');
              COMMIT;"
         ))
-        .map_err(|error| format!("无法创建 v7 作品库结构：{error}"))
+        .map_err(|error| {
+            AppError::io(keys::errors::library::schema::v7::CREATE_ARTWORK)
+                .with_param("error", error)
+        })
 }
 
 #[cfg(test)]

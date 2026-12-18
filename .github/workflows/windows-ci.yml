@@ -118,6 +118,15 @@ jobs:
       - name: Run frontend tests
         run: npm test
 
+      - name: Check generated i18n key index
+        run: node tools/ci/gen-i18n-keys.mjs --check
+
+      - name: Check i18n catalogs and Rust error channel
+        run: node tools/ci/check-i18n.mjs
+
+      - name: Self-test i18n guard
+        run: node tools/ci/check-i18n.mjs --self-test
+
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 

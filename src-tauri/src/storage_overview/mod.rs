@@ -22,6 +22,7 @@ use std::cell::Cell;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::error::AppError;
 use crate::storage;
 
 mod disk;
@@ -392,7 +393,7 @@ pub(crate) struct ExternalArtworkStorage {
 /// 缓存只在 v7 拆库上生效：单库口径本来只开一个库，缓存省不下什么。命中条件是
 /// 根库与本次打开过的全部作品库（含各自 `-wal`）的文件戳都没变，任何一次写入都会
 /// 改变其中至少一个文件；命中时只 `stat` 这些文件，不开库。
-pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String> {
+pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, AppError> {
     // 先查缓存：命中时只 `stat` 文件，连根库都不打开。缓存条目只会由 v7 分支写入。
     if let Some(overview) = cached_overview(root) {
         return Ok(overview);
@@ -407,7 +408,7 @@ pub(crate) fn overview(root: &Path) -> Result<RepositoryStorageOverview, String>
 }
 
 /// 跳过缓存重算的记录口径，供设置页「刷新」按钮使用。
-pub(crate) fn overview_uncached(root: &Path) -> Result<RepositoryStorageOverview, String> {
+pub(crate) fn overview_uncached(root: &Path) -> Result<RepositoryStorageOverview, AppError> {
     if !storage::is_split_repository(root)? {
         let connection = storage::open_repository(root)?;
         return overview_from_connection(&connection);
@@ -511,7 +512,9 @@ struct ArtworkAgg {
 
 /// 数据库记录口径的聚合入口：固定八条批量查询读完全部输入，再在内存里按
 /// 作品 / 分支 / 节点组装，不按行回查数据库。
-fn overview_from_connection(connection: &Connection) -> Result<RepositoryStorageOverview, String> {
+fn overview_from_connection(
+    connection: &Connection,
+) -> Result<RepositoryStorageOverview, AppError> {
     overview_from_inputs(load_inputs(connection)?)
 }
 
@@ -529,7 +532,7 @@ struct OverviewInputs {
     board_images: Vec<BoardImageInfo>,
 }
 
-fn load_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
+fn load_inputs(connection: &Connection) -> Result<OverviewInputs, AppError> {
     Ok(OverviewInputs {
         library_nodes: load_library_nodes(connection)?,
         branches: load_branches(connection)?,
@@ -544,7 +547,7 @@ fn load_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
 }
 
 /// 作品库没有作品树：只读取该库自有的历史、认证与素材板数据。
-fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String> {
+fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, AppError> {
     Ok(OverviewInputs {
         library_nodes: HashMap::new(),
         branches: load_branches(connection)?,
@@ -564,7 +567,9 @@ fn load_artwork_inputs(connection: &Connection) -> Result<OverviewInputs, String
 /// 同时返回读取前采集的数据库版本戳，供进程内缓存做失效判断——缓存命中时只
 /// `stat` 这些文件，不再开库。戳先于读取采集，读取期间发生的写入会让戳对不上，
 /// 下一次宁可重算也不把缺了新写入的快照当成最新。
-fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<DatabaseStamp>), String> {
+fn overview_split(
+    root: &Path,
+) -> Result<(RepositoryStorageOverview, Vec<DatabaseStamp>), AppError> {
     let root_database = storage::database_path(root);
     let mut stamps = vec![DatabaseStamp::capture(&root_database)];
     let root_connection = storage::open_repository(root)?;
@@ -625,7 +630,9 @@ fn overview_split(root: &Path) -> Result<(RepositoryStorageOverview, Vec<Databas
     Ok((overview, stamps))
 }
 
-fn load_artwork_roots(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {
+fn load_artwork_roots(
+    connection: &Connection,
+) -> Result<HashMap<String, Option<String>>, AppError> {
     note_query();
     let mut statement = connection
         .prepare("SELECT id, storage_root FROM artworks")
@@ -640,7 +647,7 @@ fn load_artwork_roots(connection: &Connection) -> Result<HashMap<String, Option<
 }
 
 /// 外置作品的按需占用统计。逐作品遍历受管条目，跳过不可达的盘。
-pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkStorage>, String> {
+pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkStorage>, AppError> {
     if !storage::is_split_repository(root)? {
         return Ok(Vec::new());
     }
@@ -666,7 +673,7 @@ pub(crate) fn scan_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkS
         .collect())
 }
 
-fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverview, String> {
+fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverview, AppError> {
     let OverviewInputs {
         library_nodes,
         artwork_roots,
@@ -1083,7 +1090,7 @@ fn overview_from_inputs(inputs: OverviewInputs) -> Result<RepositoryStorageOverv
     })
 }
 
-fn load_library_nodes(connection: &Connection) -> Result<HashMap<String, LibraryNode>, String> {
+fn load_library_nodes(connection: &Connection) -> Result<HashMap<String, LibraryNode>, AppError> {
     note_query();
     let mut statement = connection
         .prepare(
@@ -1112,7 +1119,7 @@ fn load_library_nodes(connection: &Connection) -> Result<HashMap<String, Library
     Ok(nodes)
 }
 
-fn load_branches(connection: &Connection) -> Result<Vec<BranchInfo>, String> {
+fn load_branches(connection: &Connection) -> Result<Vec<BranchInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare("SELECT id, artwork_id, title FROM branches")
@@ -1130,7 +1137,7 @@ fn load_branches(connection: &Connection) -> Result<Vec<BranchInfo>, String> {
         .map_err(storage::database_error)
 }
 
-fn load_history_nodes(connection: &Connection) -> Result<Vec<HistoryInfo>, String> {
+fn load_history_nodes(connection: &Connection) -> Result<Vec<HistoryInfo>, AppError> {
     note_query();
     // 只回显节点当前的存储表示：节点持有 snapshot 时兼容列 `delta_path` 只是遗留
     // 记账，按空处理；其余情况把空字符串归一为 NULL，与 `node_storage_path` 口径一致。
@@ -1165,7 +1172,7 @@ fn load_history_nodes(connection: &Connection) -> Result<Vec<HistoryInfo>, Strin
         .map_err(storage::database_error)
 }
 
-fn load_edges(connection: &Connection) -> Result<Vec<EdgeInfo>, String> {
+fn load_edges(connection: &Connection) -> Result<Vec<EdgeInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare(
@@ -1186,7 +1193,7 @@ fn load_edges(connection: &Connection) -> Result<Vec<EdgeInfo>, String> {
         .map_err(storage::database_error)
 }
 
-fn load_artifacts(connection: &Connection) -> Result<Vec<ArtifactInfo>, String> {
+fn load_artifacts(connection: &Connection) -> Result<Vec<ArtifactInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare(
@@ -1210,7 +1217,7 @@ fn load_artifacts(connection: &Connection) -> Result<Vec<ArtifactInfo>, String> 
         .map_err(storage::database_error)
 }
 
-fn load_certifications(connection: &Connection) -> Result<Vec<CertificationInfo>, String> {
+fn load_certifications(connection: &Connection) -> Result<Vec<CertificationInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare(
@@ -1237,7 +1244,7 @@ fn load_certifications(connection: &Connection) -> Result<Vec<CertificationInfo>
         .map_err(storage::database_error)
 }
 
-fn load_boards(connection: &Connection) -> Result<Vec<BoardInfo>, String> {
+fn load_boards(connection: &Connection) -> Result<Vec<BoardInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare("SELECT id, artwork_id, name, deleted_at FROM pin_boards")
@@ -1256,7 +1263,7 @@ fn load_boards(connection: &Connection) -> Result<Vec<BoardInfo>, String> {
         .map_err(storage::database_error)
 }
 
-fn load_board_images(connection: &Connection) -> Result<Vec<BoardImageInfo>, String> {
+fn load_board_images(connection: &Connection) -> Result<Vec<BoardImageInfo>, AppError> {
     note_query();
     let mut statement = connection
         .prepare(

@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::error::{keys, AppError};
 use crate::storage;
 
 pub(crate) const BOARD_DIRECTORY: &str = "boards";
@@ -45,7 +46,7 @@ pub(super) fn board_directory(
     root: &Path,
     artwork_id: &str,
     board_id: i64,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     Ok(storage::artwork_directory(root, artwork_id)?
         .join(BOARD_DIRECTORY)
         .join(board_id.to_string()))
@@ -62,20 +63,28 @@ pub(super) fn canonical_item_dds(
     item_id: i64,
     file_path: &str,
     label: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     if !is_item_dds_file(item_id, file_path) {
-        return Err(format!("{label}的文件名无效"));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::paths::CANONICAL_ITEM_DDS,
+        )
+        .with_param("label", label));
     }
     let path = directory.join(file_path);
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| format!("无法访问{label}：{error}"))?;
+    let canonical = path.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
+            .with_param("label", label)
+            .with_param("error", error)
+    })?;
     if !canonical.starts_with(
         artwork_root
             .canonicalize()
             .unwrap_or_else(|_| artwork_root.to_path_buf()),
     ) {
-        return Err(format!("{label}路径超出作品根范围"));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_3,
+        )
+        .with_param("label", label));
     }
     Ok(canonical)
 }

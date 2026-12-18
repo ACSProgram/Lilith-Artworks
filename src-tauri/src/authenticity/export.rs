@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage;
 
 use super::{
@@ -16,36 +18,44 @@ use super::{
     rendition::is_jpeg_extension,
 };
 
-pub(crate) fn export_record(
-    root: &Path,
-    source: &Path,
-    output_path: &str,
-) -> AuthenticityResult<()> {
+pub(crate) fn export_record(root: &Path, source: &Path, output_path: &str) -> Result<(), AppError> {
+    export_record_inner(root, source, output_path).map_err(AppError::from)
+}
+
+fn export_record_inner(root: &Path, source: &Path, output_path: &str) -> AuthenticityResult<()> {
     let destination = PathBuf::from(output_path.trim());
     if !destination.is_absolute() {
-        return Err(AuthenticityError::message("导出路径必须是绝对路径"));
+        return Err(AuthenticityError::message(UiText::keyed(
+            keys::errors::authenticity::export::EXPORT_RECORD,
+        )));
     }
     if destination
         .extension()
         .and_then(|value| value.to_str())
         .is_none_or(|value| !is_jpeg_extension(&value.to_ascii_lowercase()))
     {
-        return Err(AuthenticityError::message(
-            "认证图片必须导出为 .jpg 或 .jpeg",
-        ));
+        return Err(AuthenticityError::message(UiText::keyed(
+            keys::errors::authenticity::export::export_record::MSG_2,
+        )));
     }
     if destination.exists() {
-        return Err(AuthenticityError::message(
-            "导出目标已存在；请选择新的文件名",
-        ));
+        return Err(AuthenticityError::message(UiText::keyed(
+            keys::errors::authenticity::export::export_record::MSG_3,
+        )));
     }
     storage::ensure_outside_repository(root, &destination, "再次导出路径")
         .map_err(AuthenticityError::message)?;
-    let directory = destination
-        .parent()
-        .ok_or_else(|| AuthenticityError::message("导出目录无效"))?;
-    fs::create_dir_all(directory)
-        .map_err(|error| AuthenticityError::message(format!("无法创建导出目录：{error}")))?;
+    let directory = destination.parent().ok_or_else(|| {
+        AuthenticityError::message(UiText::keyed(
+            keys::errors::authenticity::export::export_record::MSG_4,
+        ))
+    })?;
+    fs::create_dir_all(directory).map_err(|error| {
+        AuthenticityError::message(
+            UiText::keyed(keys::errors::authenticity::export::export_record::MSG_5)
+                .with_param("error", error),
+        )
+    })?;
     copy_noclobber(source, &destination)
 }
 

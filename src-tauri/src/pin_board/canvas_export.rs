@@ -22,6 +22,8 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::State;
 use tauri_plugin_fs::FsExt;
 
+use crate::app::command_runtime::CommandError;
+use crate::error::{keys, AppError};
 use crate::{app::AppState, path_scope, storage};
 
 /// 临时文件名前缀：`begin` 按它清理强杀留下的残留。
@@ -66,11 +68,10 @@ impl CanvasExportSession {
         target: PathBuf,
         width: u32,
         height: u32,
-    ) -> Result<Self, String> {
-        let file = temp
-            .as_file()
-            .try_clone()
-            .map_err(|error| format!("无法打开导出临时文件：{error}"))?;
+    ) -> Result<Self, AppError> {
+        let file = temp.as_file().try_clone().map_err(|error| {
+            AppError::io(keys::errors::pin_board::canvas_export::NEW).with_param("error", error)
+        })?;
         let mut encoder = png::Encoder::new(file, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
@@ -78,12 +79,16 @@ impl CanvasExportSession {
         // 量级，文件略大。导出的是交付图而不是仓库存储，这个取舍更划算。
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Up);
-        let writer = encoder
-            .write_header()
-            .map_err(|error| format!("无法写入 PNG 头：{error}"))?;
+        let writer = encoder.write_header().map_err(|error| {
+            AppError::io(keys::errors::pin_board::canvas_export::new::MSG_2)
+                .with_param("error", error)
+        })?;
         let stream = writer
             .into_stream_writer_with_size(PNG_STREAM_BUFFER_BYTES)
-            .map_err(|error| format!("无法创建 PNG 流写入器：{error}"))?;
+            .map_err(|error| {
+                AppError::io(keys::errors::pin_board::canvas_export::new::MSG_3)
+                    .with_param("error", error)
+            })?;
         Ok(Self {
             width,
             height,
@@ -105,47 +110,68 @@ impl CanvasExportSession {
         width: u32,
         height: u32,
         rgba: &[u8],
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         if width == 0 || height == 0 {
-            return Err("导出块尺寸无效".into());
+            return Err(AppError::invalid_input(
+                keys::errors::pin_board::canvas_export::WRITE_TILE,
+            ));
         }
         if width > MAX_TILE_WIDTH
             || height > MAX_TILE_HEIGHT
             || (width as u64) * (height as u64) > MAX_TILE_PIXELS
         {
-            return Err(format!("导出块 {width}×{height} 超过单块上限"));
+            return Err(AppError::internal(
+                keys::errors::pin_board::canvas_export::write_tile::MSG_2,
+            )
+            .with_param("width", width)
+            .with_param("height", height));
         }
-        let end_x = x.checked_add(width).ok_or("导出块越界")?;
-        let end_y = y.checked_add(height).ok_or("导出块越界")?;
+        let end_x = x.checked_add(width).ok_or_else(|| {
+            AppError::internal(keys::errors::pin_board::canvas_export::write_tile::MSG_3)
+        })?;
+        let end_y = y.checked_add(height).ok_or_else(|| {
+            AppError::internal(keys::errors::pin_board::canvas_export::write_tile::MSG_3)
+        })?;
         if end_x > self.width || end_y > self.height {
-            return Err("导出块超出输出范围".into());
+            return Err(AppError::invalid_input(
+                keys::errors::pin_board::canvas_export::write_tile::MSG_4,
+            ));
         }
         let expected = width as usize * height as usize * 4;
         if rgba.len() != expected {
-            return Err(format!(
-                "导出块字节数不符：期望 {expected}，实际 {}",
-                rgba.len()
-            ));
+            return Err(AppError::internal(
+                keys::errors::pin_board::canvas_export::write_tile::MSG_5,
+            )
+            .with_param("expected", expected)
+            .with_param("value", rgba.len()));
         }
         if self.band_rows == 0 {
             if x != 0 {
-                return Err("导出块必须从行带左端开始".into());
+                return Err(AppError::invalid_input(
+                    keys::errors::pin_board::canvas_export::write_tile::MSG_6,
+                ));
             }
             if y != self.band_y {
-                return Err(format!(
-                    "导出块的行带位置不符：期望 y={}，实际 y={y}",
-                    self.band_y
-                ));
+                return Err(AppError::internal(
+                    keys::errors::pin_board::canvas_export::write_tile::MSG_7,
+                )
+                .with_param("value", self.band_y)
+                .with_param("y", y));
             }
             let capacity = self.width as usize * height as usize * 4;
             self.band.clear();
             self.band.resize(capacity, 0);
             self.band_rows = height;
         } else if x != self.next_x || y != self.band_y || height != self.band_rows {
-            return Err(format!(
-                "导出块的到达顺序不符合行带布局：期望 x={} y={} 高 {}，实际 x={x} y={y} 高 {height}",
-                self.next_x, self.band_y, self.band_rows
-            ));
+            return Err(AppError::internal(
+                keys::errors::pin_board::canvas_export::write_tile::MSG_8,
+            )
+            .with_param("value", self.next_x)
+            .with_param("value2", self.band_y)
+            .with_param("value3", self.band_rows)
+            .with_param("x", x)
+            .with_param("y", y)
+            .with_param("height", height));
         }
         let row_bytes = self.width as usize * 4;
         let tile_row_bytes = width as usize * 4;
@@ -162,12 +188,15 @@ impl CanvasExportSession {
         Ok(())
     }
 
-    fn flush_band(&mut self) -> Result<(), String> {
+    fn flush_band(&mut self) -> Result<(), AppError> {
         let rows = self.band_rows as usize;
         let bytes = rows * self.width as usize * 4;
         self.stream
             .write_all(&self.band[..bytes])
-            .map_err(|error| format!("无法写入导出数据：{error}"))?;
+            .map_err(|error| {
+                AppError::io(keys::errors::pin_board::canvas_export::FLUSH_BAND)
+                    .with_param("error", error)
+            })?;
         self.band_y += self.band_rows;
         self.band_rows = 0;
         self.next_x = 0;
@@ -175,28 +204,32 @@ impl CanvasExportSession {
     }
 
     /// 结束导出：校验数据写满、写 IEND、`sync_all`，最后原子改名到最终文件。
-    fn finish(self) -> Result<PathBuf, String> {
+    fn finish(self) -> Result<PathBuf, AppError> {
         if self.band_rows != 0 || self.next_x != 0 {
-            return Err("导出尚未写完当前行带".into());
-        }
-        if self.band_y != self.height {
-            return Err(format!(
-                "导出缺少 {} 行数据",
-                self.height.saturating_sub(self.band_y)
+            return Err(AppError::internal(
+                keys::errors::pin_board::canvas_export::FINISH,
             ));
         }
+        if self.band_y != self.height {
+            return Err(
+                AppError::internal(keys::errors::pin_board::canvas_export::finish::MSG_2)
+                    .with_param("value", self.height.saturating_sub(self.band_y)),
+            );
+        }
         // `finish` 会确认所有行都已写入并 flush；内层 `Writer` 随后在 Drop 里写 IEND。
-        self.stream
-            .finish()
-            .map_err(|error| format!("无法结束 PNG 编码：{error}"))?;
-        self.temp
-            .as_file()
-            .sync_all()
-            .map_err(|error| format!("无法同步导出文件：{error}"))?;
+        self.stream.finish().map_err(|error| {
+            AppError::internal(keys::errors::pin_board::canvas_export::finish::MSG_3)
+                .with_param("error", error)
+        })?;
+        self.temp.as_file().sync_all().map_err(|error| {
+            AppError::internal(keys::errors::pin_board::canvas_export::finish::MSG_4)
+                .with_param("error", error)
+        })?;
         let target = self.target.clone();
-        self.temp
-            .persist(&target)
-            .map_err(|error| format!("无法保存导出文件：{}", error.error))?;
+        self.temp.persist(&target).map_err(|error| {
+            AppError::internal(keys::errors::pin_board::canvas_export::finish::MSG_5)
+                .with_param("value", error.error)
+        })?;
         Ok(target)
     }
 }
@@ -211,15 +244,21 @@ fn prepare_export(
     file_name: &str,
     width: u32,
     height: u32,
-) -> Result<CanvasExportSession, String> {
+) -> Result<CanvasExportSession, AppError> {
     if width == 0 || height == 0 {
-        return Err("导出尺寸无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::canvas_export::PREPARE_EXPORT,
+        ));
     }
     if (width as u64) * (height as u64) > MAX_OUTPUT_PIXELS {
-        return Err("导出像素数超过上限".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::canvas_export::prepare_export::MSG_2,
+        ));
     }
     if !directory.is_dir() {
-        return Err("导出位置必须是文件夹".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::canvas_export::prepare_export::MSG_3,
+        ));
     }
     // 与单条导出一致：不得写进仓库目录（那会让画板 DDS 与用户导出文件混在同一棵树上）。
     storage::ensure_outside_repository(root, directory, "导出位置")?;
@@ -229,7 +268,10 @@ fn prepare_export(
         .prefix(TEMP_PREFIX)
         .suffix(TEMP_SUFFIX)
         .tempfile_in(directory)
-        .map_err(|error| format!("无法创建导出临时文件：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::pin_board::canvas_export::prepare_export::MSG_4)
+                .with_param("error", error)
+        })?;
     CanvasExportSession::new(temp, target, width, height)
 }
 
@@ -301,7 +343,7 @@ struct TileHeaders {
 }
 
 impl TileHeaders {
-    fn parse(headers: &tauri::http::HeaderMap) -> Result<Self, String> {
+    fn parse(headers: &tauri::http::HeaderMap) -> Result<Self, AppError> {
         Ok(Self {
             x: header_u32(headers, "x")?,
             y: header_u32(headers, "y")?,
@@ -311,25 +353,32 @@ impl TileHeaders {
     }
 }
 
-fn header_u32(headers: &tauri::http::HeaderMap, name: &str) -> Result<u32, String> {
-    let value = headers
-        .get(name)
-        .ok_or_else(|| format!("导出块缺少 {name} 头"))?;
+fn header_u32(headers: &tauri::http::HeaderMap, name: &str) -> Result<u32, AppError> {
+    let value = headers.get(name).ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::canvas_export::HEADER_U32)
+            .with_param("name", name)
+    })?;
     value
         .to_str()
-        .map_err(|_| format!("导出块的 {name} 头不是有效文本"))?
+        .map_err(|_| {
+            AppError::internal(keys::errors::pin_board::canvas_export::header_u32::MSG_2)
+                .with_param("name", name)
+        })?
         .trim()
         .parse::<u32>()
-        .map_err(|_| format!("导出块的 {name} 头不是有效整数"))
+        .map_err(|_| {
+            AppError::internal(keys::errors::pin_board::canvas_export::header_u32::MSG_3)
+                .with_param("name", name)
+        })
 }
 
 fn lock_state(
     state: &PinBoardCanvasExportState,
-) -> Result<std::sync::MutexGuard<'_, Option<CanvasExportSession>>, String> {
+) -> Result<std::sync::MutexGuard<'_, Option<CanvasExportSession>>, AppError> {
     state
         .session
         .lock()
-        .map_err(|_| "导出会话已损坏".to_owned())
+        .map_err(|_| AppError::internal(keys::errors::pin_board::canvas_export::LOCK_STATE))
 }
 
 /// 开始整画布导出：在输出目录建临时文件、写 PNG 头，返回前会话已就绪。
@@ -345,7 +394,7 @@ pub(crate) async fn begin_pin_board_canvas_export(
     file_name: String,
     width: u32,
     height: u32,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let directory = PathBuf::from(output_directory.trim());
     path_scope::ensure_authorized(&window.fs_scope(), &directory, "导出位置")?;
     let root = app.ready_repository_path()?;
@@ -366,27 +415,37 @@ pub(crate) async fn begin_pin_board_canvas_export(
 pub(crate) async fn write_pin_board_canvas_export_tile(
     request: Request<'_>,
     export: State<'_, PinBoardCanvasExportState>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let tile = TileHeaders::parse(request.headers())?;
     let body = match request.body() {
         InvokeBody::Raw(bytes) => bytes.as_slice(),
-        InvokeBody::Json(_) => return Err("导出块必须以原始字节发送".into()),
+        InvokeBody::Json(_) => {
+            return Err(CommandError::from(AppError::invalid_input(
+                keys::errors::pin_board::canvas_export::WRITE_PIN_BOARD_CANVAS_EXPORT_TILE,
+            )))
+        }
     };
     let mut guard = lock_state(&export)?;
-    let session = guard
-        .as_mut()
-        .ok_or_else(|| "当前没有进行中的画布导出".to_owned())?;
-    session.write_tile(tile.x, tile.y, tile.width, tile.height, body)
+    let session = guard.as_mut().ok_or_else(|| {
+        AppError::internal(
+            keys::errors::pin_board::canvas_export::write_pin_board_canvas_export_tile::MSG_2,
+        )
+    })?;
+    session
+        .write_tile(tile.x, tile.y, tile.width, tile.height, body)
+        .map_err(CommandError::from)
 }
 
 /// 结束导出：写 IEND、`sync_all`、原子改名，返回最终文件路径。
 #[tauri::command]
 pub(crate) async fn finish_pin_board_canvas_export(
     export: State<'_, PinBoardCanvasExportState>,
-) -> Result<String, String> {
-    let session = lock_state(&export)?
-        .take()
-        .ok_or_else(|| "当前没有进行中的画布导出".to_owned())?;
+) -> Result<String, CommandError> {
+    let session = lock_state(&export)?.take().ok_or_else(|| {
+        AppError::internal(
+            keys::errors::pin_board::canvas_export::write_pin_board_canvas_export_tile::MSG_2,
+        )
+    })?;
     let target = session.finish()?;
     log::info!(
         "pin-board canvas export finished: path={}",
@@ -399,7 +458,7 @@ pub(crate) async fn finish_pin_board_canvas_export(
 #[tauri::command]
 pub(crate) async fn cancel_pin_board_canvas_export(
     export: State<'_, PinBoardCanvasExportState>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let mut guard = lock_state(&export)?;
     if guard.take().is_some() {
         log::info!("pin-board canvas export cancelled");
@@ -520,7 +579,7 @@ mod tests {
             .write_tile(0, 0, 4, 1, &solid(4, 1, [9, 9, 9, 255]))
             .unwrap();
         let error = session.finish().unwrap_err();
-        assert!(error.contains("缺少 2 行"), "{error}");
+        assert!(error.to_string().contains("缺少 2 行"), "{error}");
     }
 
     #[test]
@@ -549,7 +608,7 @@ mod tests {
         let error = prepare_export(&root, &inside, "画板", 4, 4)
             .err()
             .expect("导出不得写进仓库目录");
-        assert!(error.contains("作品仓库内部"), "{error}");
+        assert!(error.to_string().contains("作品仓库内部"), "{error}");
     }
 
     #[test]

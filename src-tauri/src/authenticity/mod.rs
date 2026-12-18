@@ -26,7 +26,6 @@ pub(crate) use artifact::store_final_artifact;
 pub(crate) use commands::*;
 pub(crate) use contracts::ArtifactReferenceInventory;
 pub(crate) use decode::decode;
-pub(crate) use error::AuthenticityError;
 pub(crate) use estimate::estimate_output_size;
 pub(crate) use export::export_record;
 pub(crate) use model::{

@@ -1,3 +1,5 @@
+use crate::error::keys;
+use crate::i18n::UiText;
 use image::{imageops, DynamicImage, GenericImage, GenericImageView, RgbImage};
 use rand::Rng;
 
@@ -15,9 +17,10 @@ const SCHEMA_PREFIX: &str = "1";
 pub(crate) fn resolve_identifier(requested: Option<&str>) -> AuthenticityResult<String> {
     if let Some(value) = requested.map(str::trim).filter(|value| !value.is_empty()) {
         if value.len() != WATERMARK_BITS || value.bytes().any(|byte| !matches!(byte, b'0' | b'1')) {
-            return Err(AuthenticityError::InvalidInput(format!(
-                "自定义 TrustMark ID 必须正好是 {WATERMARK_BITS} 位二进制字符串"
-            )));
+            return Err(AuthenticityError::InvalidInput(
+                UiText::keyed(keys::errors::authenticity::trustmark::RESOLVE_IDENTIFIER)
+                    .with_param("WATERMARK_BITS", WATERMARK_BITS),
+            ));
         }
         return Ok(value.to_owned());
     }
@@ -35,25 +38,25 @@ pub(crate) fn encode_regions(
     additional_regions: &[NormalizedRegion],
 ) -> AuthenticityResult<RgbImage> {
     if !strength.is_finite() || !(0.5..=1.5).contains(&strength) {
-        return Err(AuthenticityError::InvalidInput(
-            "水印强度必须在 0.50 到 1.50 之间".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::trustmark::ENCODE_REGIONS,
+        )));
     }
     if additional_regions.len() > 8 {
-        return Err(AuthenticityError::InvalidInput(
-            "额外水印区域最多为 8 个".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::trustmark::encode_regions::MSG_2,
+        )));
     }
     let (width, height) = image.dimensions();
     if width < 96 || height < 96 {
-        return Err(AuthenticityError::InvalidInput(
-            "图片至少需要 96 x 96 像素".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::trustmark::encode_regions::MSG_3,
+        )));
     }
     if additional_regions.is_empty() {
-        return Err(AuthenticityError::InvalidInput(
-            "请先框选至少一个 TrustMark 区域".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::trustmark::encode_regions::MSG_4,
+        )));
     }
     let bounds = region_bounds(width, height, additional_regions)?;
     state.with_engine(|engine| {
@@ -127,9 +130,9 @@ fn pixel_bounds(
         || region.x + region.width > 1.000_001
         || region.y + region.height > 1.000_001
     {
-        return Err(AuthenticityError::InvalidInput(
-            "水印区域必须位于图片归一化坐标 0 到 1 内".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::trustmark::PIXEL_BOUNDS,
+        )));
     }
     let x0 = (region.x * image_width as f32).floor() as u32;
     let y0 = (region.y * image_height as f32).floor() as u32;
@@ -142,9 +145,11 @@ fn pixel_bounds(
     let width = x1.saturating_sub(x0);
     let height = y1.saturating_sub(y0);
     if width < minimum_size || height < minimum_size {
-        return Err(AuthenticityError::InvalidInput(format!(
-            "所选区域至少需要 {minimum_size} x {minimum_size} 像素"
-        )));
+        return Err(AuthenticityError::InvalidInput(
+            UiText::keyed(keys::errors::authenticity::trustmark::pixel_bounds::MSG_2)
+                .with_param("minimumSize", minimum_size)
+                .with_param("minimumSize2", minimum_size),
+        ));
     }
     Ok((x0, y0, width, height))
 }

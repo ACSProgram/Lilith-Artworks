@@ -7,7 +7,9 @@
 //! 数量上限属于业务约束，不在本模块：调用方按自己的导入上限截断。
 
 #[cfg(target_os = "windows")]
-pub(crate) fn file_paths() -> Result<Vec<String>, String> {
+use crate::error::{keys, AppError};
+
+pub(crate) fn file_paths() -> Result<Vec<String>, AppError> {
     use std::ptr;
     use windows_sys::Win32::System::Ole::CF_HDROP;
     use windows_sys::Win32::{
@@ -28,7 +30,7 @@ pub(crate) fn file_paths() -> Result<Vec<String>, String> {
 
     unsafe {
         if OpenClipboard(ptr::null_mut()) == 0 {
-            return Err("无法打开系统剪贴板".into());
+            return Err(AppError::io(keys::errors::platform::clipboard::DROP));
         }
         let _guard = ClipboardGuard;
         let format = u32::from(CF_HDROP);
@@ -37,7 +39,7 @@ pub(crate) fn file_paths() -> Result<Vec<String>, String> {
         }
         let drop = GetClipboardData(format);
         if drop.is_null() {
-            return Err("无法读取剪贴板文件路径".into());
+            return Err(AppError::io(keys::errors::platform::clipboard::drop::MSG_2));
         }
         let count = DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0);
         let mut paths = Vec::with_capacity(count as usize);
@@ -57,6 +59,6 @@ pub(crate) fn file_paths() -> Result<Vec<String>, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn file_paths() -> Result<Vec<String>, String> {
+pub(crate) fn file_paths() -> Result<Vec<String>, AppError> {
     Ok(Vec::new())
 }

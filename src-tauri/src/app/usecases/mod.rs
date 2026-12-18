@@ -15,7 +15,8 @@ pub(crate) mod settings;
 pub(crate) mod startup;
 pub(crate) mod storage;
 
-use crate::app::command_runtime::{CommandContext, CommandError, RepositorySession};
+use crate::app::command_runtime::{CommandContext, RepositorySession};
+use crate::error::AppError;
 
 /// 从会话根目录与作品 ID 解析作品库句柄。
 ///
@@ -24,8 +25,8 @@ use crate::app::command_runtime::{CommandContext, CommandError, RepositorySessio
 pub(crate) fn artwork_handle(
     session: &RepositorySession<'_>,
     artwork_id: &str,
-) -> Result<crate::storage::ArtworkHandle, CommandError> {
-    crate::storage::ArtworkHandle::new(session.root(), artwork_id).map_err(CommandError::from)
+) -> Result<crate::storage::ArtworkHandle, AppError> {
+    crate::storage::ArtworkHandle::new(session.root(), artwork_id)
 }
 
 /// 作品级连接：经句柄打开该作品的数据连接。
@@ -35,10 +36,8 @@ pub(crate) fn artwork_handle(
 pub(crate) fn artwork_connection(
     session: &RepositorySession<'_>,
     artwork_id: &str,
-) -> Result<rusqlite::Connection, CommandError> {
-    artwork_handle(session, artwork_id)?
-        .open_data()
-        .map_err(CommandError::from)
+) -> Result<rusqlite::Connection, AppError> {
+    artwork_handle(session, artwork_id)?.open_data()
 }
 
 /// 重放清理队列后广播待清理数量。Library、Pin-board 与 Cleanup 三个入口共用同一
@@ -48,7 +47,7 @@ pub(crate) fn artwork_connection(
 pub(crate) fn report_cleanup_queue(context: &CommandContext) {
     let pending = context
         .run_read("count_pending_cleanup", |session| {
-            crate::cleanup::list_pending(session.root()).map_err(CommandError::from)
+            crate::cleanup::list_pending(session.root())
         })
         .map(|entries| entries.len() as u64)
         .ok();

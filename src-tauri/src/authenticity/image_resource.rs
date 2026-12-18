@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::error::keys;
+use crate::i18n::UiText;
 use image::{DynamicImage, ImageReader, Limits};
 
 use super::error::AuthenticityResult;
@@ -21,11 +23,17 @@ pub(crate) fn open(path: &Path) -> AuthenticityResult<DynamicImage> {
 fn validate_dimensions(width: u32, height: u32) -> AuthenticityResult<()> {
     let pixels = u64::from(width)
         .checked_mul(u64::from(height))
-        .ok_or_else(|| super::error::AuthenticityError::InvalidInput("图片像素数量溢出".into()))?;
+        .ok_or_else(|| {
+            super::error::AuthenticityError::InvalidInput(UiText::keyed(
+                keys::errors::authenticity::image_resource::DIMENSIONS_OVERFLOW,
+            ))
+        })?;
     if width > MAX_IMAGE_EDGE || height > MAX_IMAGE_EDGE || pixels > MAX_IMAGE_PIXELS {
-        return Err(super::error::AuthenticityError::InvalidInput(format!(
-            "图片尺寸 {width} x {height} 超过认证处理的资源预算"
-        )));
+        return Err(super::error::AuthenticityError::InvalidInput(
+            UiText::keyed(keys::errors::authenticity::image_resource::SIZE_EXCEEDED)
+                .with_param("width", width)
+                .with_param("height", height),
+        ));
     }
     Ok(())
 }

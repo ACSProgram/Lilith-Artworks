@@ -36,6 +36,10 @@
   面向开发者与审计。
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
+- [多语言与界面文案集中化计划](planning/2026-12-18-multilingual-support.md)：进行中的计划；
+  阶段一（错误契约、文案表骨架与命令出口，含无头入口）已落地并提交，阶段二至四待实施：
+  把界面文案、后端进度与报告文案集中进按模块拆分的 JSON 对照表，自建轻量 i18n，实现默认
+  跟随系统的中英切换。
 - [0.4 alpha.4 架构收口与重复消除计划](planning/archive/plans/2026-12-04-0.4-architecture-consolidation.md)：
   已归档的实施依据：同一版本追加的 A/B 两批——作品访问校验收成一个入口、识别搜索标注回收站、
   可达判据改名、维护种类单点，以及备份候选、外置候选 SQL、投影谓词等去重项；含落地位置、
@@ -64,7 +68,7 @@
 - `planning/current-handoff.md`：当前批次状态与当前基线，只写"现在"。
 - `planning/todo.md`：未完成、未验证或待决策事项的唯一清单。
 - `planning/` 顶层的日期计划：尚未实施、当前有效的计划正文；实施完成或被替代后移入
-  `planning/archive/plans/`。当前没有进行中的计划。
+  `planning/archive/plans/`。当前进行中的计划：[多语言与界面文案集中化计划](planning/2026-12-18-multilingual-support.md)。
 - `planning/archive/`：已完成或被替代的规划、批次记录与人工验收结论，即"历史增量"的唯一归属；
   按性质分为 `handoff/`（每日与批次日志）、`plans/`（计划与实施记录）、`reviews/`（审阅与审计）、
   `records/`（基线与验收记录）四类，文件名统一为 `YYYY-MM-DD-<主题>.md`。某批次或某项验收通过

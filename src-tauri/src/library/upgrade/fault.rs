@@ -9,6 +9,9 @@
 //! 差别只有维护租约会在展开时被释放，租约过期接管由 `repository_lock` 自己的测试覆盖。
 
 #[cfg(test)]
+use crate::error::keys;
+use crate::error::AppError;
+#[cfg(test)]
 use std::cell::Cell;
 
 /// 只读探测与指纹完成、进入磁盘预检之前。
@@ -58,11 +61,14 @@ pub(crate) fn arm(point: &'static str) -> Armed {
 }
 
 /// 命中注入点时返回错误；否则继续执行。
-pub(crate) fn hit(point: &'static str) -> Result<(), String> {
+pub(crate) fn hit(point: &'static str) -> Result<(), AppError> {
     #[cfg(test)]
     {
         if ARMED.with(|armed| armed.get()) == Some(point) {
-            return Err(format!("注入的升级故障：{point}"));
+            return Err(
+                AppError::internal(keys::errors::library::upgrade::fault::HIT)
+                    .with_param("point", point),
+            );
         }
     }
     let _ = point;

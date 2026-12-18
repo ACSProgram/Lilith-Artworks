@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, OptionalExtension, Row};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     platform::path::display_path,
@@ -75,7 +76,7 @@ pub(crate) struct NewFinalArtifact<'a> {
 pub(crate) fn branch_head(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), AppError> {
     let value: Option<(String, Option<String>)> = handle
         .open_data()?
         .query_row(
@@ -85,10 +86,16 @@ pub(crate) fn branch_head(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (artwork_id, history_id) = value.ok_or("找不到要发布的分支")?;
+    let (artwork_id, history_id) = value.ok_or_else(|| {
+        AppError::not_found(keys::errors::authenticity::publication_repository::BRANCH_HEAD)
+    })?;
     Ok((
         artwork_id,
-        history_id.ok_or("分支尚无历史节点，不能进入发布状态")?,
+        history_id.ok_or_else(|| {
+            AppError::internal(
+                keys::errors::authenticity::publication_repository::branch_head::MSG_2,
+            )
+        })?,
     ))
 }
 
@@ -96,7 +103,7 @@ pub(crate) fn insert_final_artifact(
     handle: &ArtworkHandle,
     artifact: &NewFinalArtifact<'_>,
     cleanup_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -110,7 +117,9 @@ pub(crate) fn insert_final_artifact(
         .map_err(storage::database_error)?
         .flatten();
     if current_head.as_deref() != Some(artifact.history_id) {
-        return Err("分支 head 已变化，请重新选择最终成品".into());
+        return Err(AppError::conflict(
+            keys::errors::authenticity::publication_repository::INSERT_FINAL_ARTIFACT,
+        ));
     }
     let inserted = transaction
         .execute(
@@ -128,9 +137,11 @@ pub(crate) fn insert_final_artifact(
                 artifact.created_ms,
             ],
         )
-        .map_err(|error| format!("无法进入发布状态：{error}"))?;
+        .map_err(|error| AppError::internal(keys::errors::authenticity::publication_repository::insert_final_artifact::MSG_2).with_param("error", error))?;
     if inserted != 1 {
-        return Err("未能绑定最终成品".into());
+        return Err(AppError::internal(
+            keys::errors::authenticity::publication_repository::insert_final_artifact::MSG_3,
+        ));
     }
     cleanup::complete(&transaction, &[cleanup_id.to_owned()])?;
     transaction.commit().map_err(storage::database_error)?;
@@ -141,7 +152,7 @@ pub(crate) fn insert_final_artifact(
 pub(crate) fn publication_target(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<BranchPublicationTarget, String> {
+) -> Result<BranchPublicationTarget, AppError> {
     let root = handle.repository_root();
     // 回收站状态是根库事实：v7 作品库里没有 `library_nodes`，不能在发布目标查询里 JOIN。
     let unavailable = match crate::library::artwork_facts(root, handle.artwork_id())? {
@@ -149,7 +160,9 @@ pub(crate) fn publication_target(
         None => true,
     };
     if unavailable {
-        return Err("分支尚未进入发布状态".to_owned());
+        return Err(AppError::internal(
+            keys::errors::authenticity::publication_repository::PUBLICATION_TARGET,
+        ));
     }
     let mut target = handle
         .open_data()?
@@ -170,7 +183,11 @@ pub(crate) fn publication_target(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "分支尚未进入发布状态".to_owned())?;
+        .ok_or_else(|| {
+            AppError::internal(
+                keys::errors::authenticity::publication_repository::PUBLICATION_TARGET,
+            )
+        })?;
     target.artifact_path = display_path(&handle.resolve(&target.artifact_path)?);
     storage::verify_file_sha256(
         Path::new(&target.artifact_path),
@@ -183,7 +200,7 @@ pub(crate) fn publication_target(
 pub(crate) fn find_artifact(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<Option<FinalArtifact>, String> {
+) -> Result<Option<FinalArtifact>, AppError> {
     let mut artifact = handle
         .open_data()?
         .query_row(
@@ -212,7 +229,7 @@ pub(crate) fn find_artifact(
 pub(crate) fn remove_artifact(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<RemovedPublication, String> {
+) -> Result<RemovedPublication, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -404,7 +421,10 @@ mod tests {
             .unwrap()
             .query_row("SELECT COUNT(*) FROM final_artifacts", [], |row| row.get(0))
             .unwrap();
-        assert!(error.contains("待清理文件登记已丢失"), "{error}");
+        assert!(
+            error.to_string().contains("待清理文件登记已丢失"),
+            "{error}"
+        );
         assert_eq!(count, 0);
     }
 
@@ -544,6 +564,9 @@ mod tests {
             .err()
             .expect("回收站中的作品不应有发布目标");
 
-        assert!(error.contains("分支尚未进入发布状态"), "{error}");
+        assert!(
+            error.to_string().contains("分支尚未进入发布状态"),
+            "{error}"
+        );
     }
 }

@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use crate::app::{
-    command_runtime::{CommandContext, CommandError},
+    command_runtime::CommandContext,
     settings::{
         check_repository_target, prepare_repository, repository_counts, snapshot,
         snapshot_without_repository, validate_settings, AppSettings, SettingsSnapshot,
         CURRENT_SETTINGS_VERSION,
     },
 };
+use crate::error::{keys, AppError};
 
 /// 设置保存与仓库切换的唯一业务入口。设置页、托盘暂停开关与窗口几何捕获都写同一
 /// 份 `SettingsService` 快照；这里只负责命令语义（校验、切仓库、刷新调度器），
@@ -17,28 +18,31 @@ pub(crate) fn save(
     context: &CommandContext,
     settings: AppSettings,
     allow_create: bool,
-) -> Result<SettingsSnapshot, CommandError> {
-    validate_settings(&settings).map_err(CommandError::from)?;
+) -> Result<SettingsSnapshot, AppError> {
+    validate_settings(&settings)?;
     if settings.version != CURRENT_SETTINGS_VERSION {
-        return Err(CommandError::invalid_input("设置版本不受支持"));
+        return Err(AppError::invalid_input(
+            keys::errors::app::usecases::settings::SAVE,
+        ));
     }
     let app_state = context.app_state().clone();
     let paused = settings.pause_automatic_backups;
     let requested_repository = settings.repository_path.trim().to_owned();
     let expected_revision = settings.revision;
     let repository_changed = app_state
-        .repository_path()
-        .map_err(CommandError::from)?
+        .repository_path()?
         .map(|path| path.to_string_lossy().into_owned())
         != Some(requested_repository.clone());
     // 切换/首次配置时先保证目标目录存在再取 owner lock；否则锁库无处落盘。
     // 取锁会写入目标根目录，所以先做只读预检：被拒绝的保存不在用户目录里留文件。
     let target_repository = if repository_changed && !requested_repository.is_empty() {
         let path = PathBuf::from(&requested_repository);
-        check_repository_target(&path, allow_create).map_err(CommandError::from)?;
+        check_repository_target(&path, allow_create)?;
         if !path.exists() {
-            std::fs::create_dir_all(&path)
-                .map_err(|error| CommandError::from(format!("无法创建作品仓库目录：{error}")))?;
+            std::fs::create_dir_all(&path).map_err(|error| {
+                AppError::io(keys::errors::app::usecases::settings::save::MSG_2)
+                    .with_param("error", error)
+            })?;
         }
         Some(path)
     } else {
@@ -50,32 +54,28 @@ pub(crate) fn save(
         target_repository.as_deref(),
         repository_changed,
         || {
-            let current_repository = app_state.repository_path().map_err(CommandError::from)?;
+            let current_repository = app_state.repository_path()?;
             let prepared_repository = prepare_repository(
                 current_repository.as_deref(),
                 &requested_repository,
                 allow_create,
-            )
-            .map_err(CommandError::from)?;
+            )?;
             app_state
                 .settings()
                 .update(Some(expected_revision), |current| {
                     *current = settings.clone();
                     Ok(())
                 })?;
-            app_state.clear_warning().map_err(CommandError::from)?;
-            app_state
-                .set_validated_repository(prepared_repository)
-                .map_err(CommandError::from)?;
+            app_state.clear_warning()?;
+            app_state.set_validated_repository(prepared_repository)?;
             log::info!(
                 "settings saved: repository_changed={repository_changed}, repository_path={}",
                 app_state
-                    .repository_path()
-                    .map_err(CommandError::from)?
+                    .repository_path()?
                     .map(|path| path.display().to_string())
                     .unwrap_or_default()
             );
-            snapshot(&app_state).map_err(CommandError::from)
+            snapshot(&app_state)
         },
     )?;
 
@@ -91,11 +91,8 @@ pub(crate) fn save(
 
 /// 设置快照读取：保持 0.2 的宽松语义——仓库不可读只让自动备份计数为空，
 /// 不阻断设置读取。仓库派生的计数在共享读租约内读取，避免与仓库切换并发。
-pub(crate) fn snapshot_for_command(
-    context: &CommandContext,
-) -> Result<SettingsSnapshot, CommandError> {
-    let mut snapshot =
-        snapshot_without_repository(context.app_state()).map_err(CommandError::from)?;
+pub(crate) fn snapshot_for_command(context: &CommandContext) -> Result<SettingsSnapshot, AppError> {
+    let mut snapshot = snapshot_without_repository(context.app_state())?;
     if let Ok((file_count, pending)) = context.run_read("settings_snapshot", |session| {
         Ok(repository_counts(session.root()))
     }) {
@@ -146,7 +143,7 @@ mod tests {
             save(context, next.clone(), false)
         });
         let error = match rejected {
-            Err(error) => String::from(error),
+            Err(error) => error.to_string(),
             Ok(_) => panic!("missing repository must require confirmation"),
         };
         assert!(error.contains("确认新建仓库"), "{error}");

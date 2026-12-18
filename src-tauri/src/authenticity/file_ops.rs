@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::error::keys;
+use crate::i18n::UiText;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
@@ -22,9 +24,10 @@ use super::{
 pub(crate) fn canonical_existing_file(value: &str, label: &str) -> AuthenticityResult<PathBuf> {
     let path = Path::new(value.trim());
     if !path.is_file() {
-        return Err(AuthenticityError::InvalidInput(format!(
-            "{label}文件不存在"
-        )));
+        return Err(AuthenticityError::InvalidInput(
+            UiText::keyed(keys::errors::authenticity::file_ops::CANONICAL_EXISTING_FILE)
+                .with_param("label", label),
+        ));
     }
     Ok(path.canonicalize()?)
 }
@@ -33,7 +36,9 @@ pub(crate) fn canonical_existing_file(value: &str, label: &str) -> AuthenticityR
 pub(crate) fn absolute_output_path(value: &str) -> AuthenticityResult<PathBuf> {
     let path = Path::new(value.trim());
     if path.as_os_str().is_empty() {
-        return Err(AuthenticityError::InvalidInput("请选择输出路径".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::file_ops::ABSOLUTE_OUTPUT_PATH,
+        )));
     }
     if path.is_absolute() {
         Ok(path.to_path_buf())
@@ -56,7 +61,7 @@ pub(crate) fn sha256_file_with_check(
     let mut file = File::open(path)?;
     crate::digest::sha256_reader(&mut file, cancelled).map_err(|error| match error {
         crate::digest::DigestError::Io(error) => AuthenticityError::Io(error),
-        crate::digest::DigestError::Cancelled => AuthenticityError::Task("认证任务已取消".into()),
+        crate::digest::DigestError::Cancelled => AuthenticityError::cancelled(),
     })
 }
 
@@ -65,9 +70,11 @@ pub(crate) fn sha256_file_with_check(
 /// 目标目录必须已存在：调用方决定是否创建目录，因此「输出目录无效」的错误也由
 /// 调用方的上下文决定。
 pub(crate) fn copy_noclobber(source: &Path, destination: &Path) -> AuthenticityResult<()> {
-    let directory = destination
-        .parent()
-        .ok_or_else(|| AuthenticityError::InvalidInput("输出目录无效".into()))?;
+    let directory = destination.parent().ok_or_else(|| {
+        AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::file_ops::COPY_NOCLOBBER,
+        ))
+    })?;
     let mut input = File::open(source)?;
     let mut temp = NamedTempFile::new_in(directory)?;
     io::copy(&mut input, &mut temp)?;

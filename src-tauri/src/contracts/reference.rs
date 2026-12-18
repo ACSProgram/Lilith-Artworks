@@ -5,6 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::error::{keys, AppError};
 use rusqlite::Connection;
 
 /// 受管理文件的所有者类别。用于清理引用复查时标注「谁还在引用这条路径」。
@@ -63,17 +64,29 @@ pub(crate) fn collect_candidate_files(
     reason: &'static str,
     accept: impl Fn(&str) -> bool,
     files: &mut Vec<ScanCandidateFile>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("无法读取目录 {}：{error}", directory.display())),
+        Err(error) => {
+            return Err(
+                AppError::io(keys::errors::contracts::reference::COLLECT_CANDIDATE_FILES)
+                    .with_param("value", directory.display())
+                    .with_param("error", error),
+            )
+        }
     };
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取目录项：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::contracts::reference::collect_candidate_files::MSG_2)
+                .with_param("error", error)
+        })?;
         let is_file = entry
             .file_type()
-            .map_err(|error| format!("无法读取目录项类型：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::contracts::reference::collect_candidate_files::MSG_3)
+                    .with_param("error", error)
+            })?
             .is_file();
         if !is_file {
             continue;
@@ -111,13 +124,13 @@ pub(crate) struct RedundantFile {
 /// `collect_targets` 用于 anti-join 与孤儿判定；`scan_candidates` 供未引用文件
 /// 扫描复用领域自己的命名与目录布局。新增文件类别时以新方法扩展，不改动已有签名。
 pub(crate) trait ReferenceInventory: Send + Sync {
-    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, String>;
+    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, AppError>;
 
     fn scan_candidates(
         &self,
         _artwork_directory: &Path,
         _files: &mut Vec<ScanCandidateFile>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         Ok(())
     }
 
@@ -125,7 +138,7 @@ pub(crate) trait ReferenceInventory: Send + Sync {
     ///
     /// 这些路径不得同时出现在 [`Self::collect_targets`] 里，否则清理前的引用复查
     /// 会把它们保留下来；扫描据此给出比「未被引用」更准确的原因。
-    fn redundant_targets(&self, _connection: &Connection) -> Result<Vec<RedundantFile>, String> {
+    fn redundant_targets(&self, _connection: &Connection) -> Result<Vec<RedundantFile>, AppError> {
         Ok(Vec::new())
     }
 
@@ -134,7 +147,7 @@ pub(crate) trait ReferenceInventory: Send + Sync {
     /// 实现必须自带「这条记录确实多余」的判定（例如父节点仍持有检查点 snapshot），
     /// **不得**仅因为调用方传入路径就清除一条仍在使用的引用：清理只负责删除文件，
     /// 记录是否还有读者由领域决定。默认实现不做任何事。
-    fn forget_deleted(&self, _connection: &Connection, _paths: &[String]) -> Result<(), String> {
+    fn forget_deleted(&self, _connection: &Connection, _paths: &[String]) -> Result<(), AppError> {
         Ok(())
     }
 }
@@ -153,7 +166,7 @@ impl ReferenceInventories {
     pub(crate) fn collect_targets(
         &self,
         connection: &Connection,
-    ) -> Result<Vec<ManagedFile>, String> {
+    ) -> Result<Vec<ManagedFile>, AppError> {
         let mut targets = HashMap::new();
         for inventory in &self.inventories {
             for target in inventory.collect_targets(connection)? {
@@ -166,7 +179,7 @@ impl ReferenceInventories {
     pub(crate) fn collect_paths(
         &self,
         connection: &Connection,
-    ) -> Result<HashMap<String, ManagedFileOwner>, String> {
+    ) -> Result<HashMap<String, ManagedFileOwner>, AppError> {
         Ok(self
             .collect_targets(connection)?
             .into_iter()
@@ -178,7 +191,7 @@ impl ReferenceInventories {
         &self,
         artwork_directory: &Path,
         files: &mut Vec<ScanCandidateFile>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         for inventory in &self.inventories {
             inventory.scan_candidates(artwork_directory, files)?;
         }
@@ -189,7 +202,7 @@ impl ReferenceInventories {
     pub(crate) fn collect_redundant(
         &self,
         connection: &Connection,
-    ) -> Result<HashMap<String, &'static str>, String> {
+    ) -> Result<HashMap<String, &'static str>, AppError> {
         let mut redundant = HashMap::new();
         for inventory in &self.inventories {
             for file in inventory.redundant_targets(connection)? {
@@ -204,7 +217,7 @@ impl ReferenceInventories {
         &self,
         connection: &Connection,
         paths: &[String],
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         for inventory in &self.inventories {
             inventory.forget_deleted(connection, paths)?;
         }

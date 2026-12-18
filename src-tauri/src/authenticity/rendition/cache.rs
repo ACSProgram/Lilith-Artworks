@@ -11,6 +11,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::keys;
+use crate::i18n::UiText;
 use crate::storage;
 
 use super::super::{
@@ -106,13 +108,17 @@ pub(super) fn load_cached_rendition(
             || !sha256_file_cancelable(&jpeg_path, operation)?
                 .eq_ignore_ascii_case(&metadata.jpeg_sha256)
         {
-            return Err(AuthenticityError::Task("发布预览缓存校验失败".into()));
+            return Err(AuthenticityError::Task(UiText::keyed(
+                keys::errors::authenticity::preview::tile::preview_tile::MSG_4,
+            )));
         }
         let dimensions = image::ImageReader::open(&jpeg_path)?
             .with_guessed_format()?
             .into_dimensions()?;
         if dimensions != (metadata.width, metadata.height) {
-            return Err(AuthenticityError::Task("发布预览缓存尺寸不匹配".into()));
+            return Err(AuthenticityError::Task(UiText::keyed(
+                keys::errors::authenticity::rendition::cache::LOAD_CACHED_RENDITION,
+            )));
         }
         Ok(CachedRendition {
             path: jpeg_path.clone(),

@@ -5,6 +5,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -14,7 +15,10 @@ use super::super::verification_repository::clear_artwork_verification;
 use super::storage::{refresh_storage_metadata, STORAGE_METADATA_SET};
 use crate::history::{CompactionTarget, HistoryCommit, HistoryRecord};
 
-pub(crate) fn load_node(handle: &ArtworkHandle, history_id: &str) -> Result<HistoryRecord, String> {
+pub(crate) fn load_node(
+    handle: &ArtworkHandle,
+    history_id: &str,
+) -> Result<HistoryRecord, AppError> {
     let connection = handle.open_data()?;
     load_node_from(&connection, history_id)
 }
@@ -26,7 +30,7 @@ pub(crate) fn load_node(handle: &ArtworkHandle, history_id: &str) -> Result<Hist
 pub(crate) fn node_storage_path(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, AppError> {
     Ok(handle
         .open_data()?
         .query_row(
@@ -58,7 +62,7 @@ pub(crate) fn node_storage_path(
 pub(crate) fn node_source_path(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, AppError> {
     Ok(handle
         .open_data()?
         .query_row(
@@ -83,7 +87,7 @@ pub(crate) fn node_source_path(
 pub(crate) fn checkpoint_snapshot_holder(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     checkpoint_snapshot_holder_in(&handle.open_data()?, history_id)
 }
 
@@ -91,7 +95,7 @@ pub(crate) fn checkpoint_snapshot_holder(
 fn checkpoint_snapshot_holder_in(
     connection: &Connection,
     history_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM history_nodes
@@ -106,7 +110,7 @@ fn checkpoint_snapshot_holder_in(
 ///
 /// `delta_path` 为 `None` 表示该节点没有可用的反向增量：检查点父节点名下的边
 /// 只登记空路径（它永远不会被读取，取消检查点时才重建），根节点则可能完全没有边。
-fn load_node_from(connection: &Connection, history_id: &str) -> Result<HistoryRecord, String> {
+fn load_node_from(connection: &Connection, history_id: &str) -> Result<HistoryRecord, AppError> {
     connection
         .query_row(
             "SELECT node.id, node.artwork_id, node.parent_id, node.sha256, node.snapshot_path,
@@ -128,7 +132,11 @@ fn load_node_from(connection: &Connection, history_id: &str) -> Result<HistoryRe
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "找不到历史节点".into())
+        .ok_or_else(|| {
+            AppError::not_found(
+                keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+            )
+        })
 }
 
 /// Returns the chain from the nearest descendant snapshot down to `history_id`
@@ -138,7 +146,7 @@ fn load_node_from(connection: &Connection, history_id: &str) -> Result<HistoryRe
 pub(crate) fn materialization_chain(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<Vec<HistoryRecord>, String> {
+) -> Result<Vec<HistoryRecord>, AppError> {
     let connection = handle.open_data()?;
     let target = load_node_from(&connection, history_id)?;
     if target.snapshot_path.is_some() {
@@ -193,10 +201,14 @@ pub(crate) fn materialization_chain(
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage::database_error)?;
     if chain.is_empty() {
-        return Err("历史节点没有可用的后代 snapshot".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::MATERIALIZATION_CHAIN,
+        ));
     }
     if chain.last().map_or(true, |node| node.id != history_id) {
-        return Err("snapshot 后代不在目标历史链上".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::materialization_chain::MSG_2,
+        ));
     }
     Ok(chain)
 }
@@ -213,13 +225,17 @@ pub(crate) fn materialization_chain(
 pub(crate) fn commit(
     handle: &ArtworkHandle,
     commit: HistoryCommit<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     storage::validate_title(commit.title, "历史节点标题")?;
     if commit.note.chars().count() > 500 {
-        return Err("提交备注不能超过 500 个字符".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::repository::graph::COMMIT,
+        ));
     }
     if !matches!(commit.commit_kind, "manual" | "automatic") {
-        return Err("提交类型无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::repository::graph::commit::MSG_2,
+        ));
     }
     storage::validate_sha256(commit.sha256)?;
     // 写前置脏：标记先落根库，作品事务提交后投影重放失败或进程中断也不会漏掉。
@@ -234,9 +250,13 @@ pub(crate) fn commit(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (artwork_id, current_head) = branch.ok_or("找不到分支")?;
+    let (artwork_id, current_head) = branch.ok_or_else(|| {
+        AppError::not_found(keys::errors::authenticity::repository::DEFAULT_CONFIG)
+    })?;
     if current_head.as_deref() != commit.parent_id {
-        return Err("分支 head 已变化，本次提交已取消".into());
+        return Err(AppError::cancelled(
+            keys::errors::history::repository::graph::commit::MSG_3,
+        ));
     }
     let locked: bool = transaction
         .query_row(
@@ -246,7 +266,9 @@ pub(crate) fn commit(
         )
         .map_err(storage::database_error)?;
     if locked {
-        return Err("分支已有最终成品，移除成品后才能继续提交".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::commit::MSG_4,
+        ));
     }
     transaction
         .execute(
@@ -264,10 +286,16 @@ pub(crate) fn commit(
                 commit.note.trim(),
                 commit.commit_kind,
                 commit.created_ms,
-                i64::try_from(commit.logical_size).map_err(|_| "原文件大小超出范围")?,
-                i64::try_from(commit.chunk_file_size).map_err(|_| "Chunk 文件大小超出范围")?,
+                i64::try_from(commit.logical_size).map_err(|_| AppError::invalid_input(
+                    keys::errors::history::repository::graph::commit::MSG_5
+                ))?,
+                i64::try_from(commit.chunk_file_size).map_err(|_| AppError::invalid_input(
+                    keys::errors::history::repository::graph::commit::MSG_6
+                ))?,
                 commit.sha256.to_ascii_uppercase(),
-                i64::try_from(commit.chunk_count).map_err(|_| "块数量超出范围")?,
+                i64::try_from(commit.chunk_count).map_err(|_| AppError::invalid_input(
+                    keys::errors::history::repository::graph::commit::MSG_7
+                ))?,
                 commit.snapshot_path,
                 Option::<String>::None,
                 commit.thumbnail,
@@ -285,7 +313,7 @@ pub(crate) fn commit(
                 transaction.execute(
                     "INSERT INTO history_edges (child_history_id, parent_history_id, delta_path, delta_size)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![commit.id, parent_id, delta_path, i64::try_from(delta_size).map_err(|_| "delta 文件大小超出范围")?]
+                    params![commit.id, parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::commit::MSG_8))?]
                 ).map_err(storage::database_error)?;
             }
             (None, None) if parent_holds_checkpoint => {
@@ -297,7 +325,11 @@ pub(crate) fn commit(
                     )
                     .map_err(storage::database_error)?;
             }
-            _ => return Err("非根历史节点缺少反向 delta".into()),
+            _ => {
+                return Err(AppError::internal(
+                    keys::errors::history::repository::graph::commit::MSG_9,
+                ))
+            }
         }
     }
     // 分支状态、工作文件基线与快速命中计数都写在同一事务里：它们落在同一行，
@@ -306,7 +338,9 @@ pub(crate) fn commit(
     // 两列保持原值。
     let (baseline_size, baseline_fingerprint) = match commit.source_baseline {
         Some(baseline) => (
-            Some(i64::try_from(baseline.size).map_err(|_| "工作文件大小超出范围")?),
+            Some(i64::try_from(baseline.size).map_err(|_| {
+                AppError::invalid_input(keys::errors::history::repository::graph::commit::MSG_10)
+            })?),
             baseline.fingerprint,
         ),
         None => (None, None),
@@ -381,7 +415,9 @@ pub(crate) fn commit(
     // 闸门时是空操作。取消时直接返回错误，事务随 `Transaction` 析构被整体丢弃。
     #[cfg(feature = "headless")]
     if crate::headless::commit_marker() {
-        return Err("提交已取消".into());
+        return Err(AppError::cancelled(
+            keys::errors::history::repository::graph::commit::MSG_11,
+        ));
     }
     transaction.commit().map_err(storage::database_error)?;
     crate::projection::apply_after_write_history(handle);
@@ -392,10 +428,12 @@ pub(crate) fn rename_node(
     handle: &ArtworkHandle,
     history_id: &str,
     title: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     storage::validate_title(title, "历史节点标题")?;
     if title.chars().count() > 500 {
-        return Err("历史节点标题不能超过 500 个字符".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::repository::graph::RENAME_NODE,
+        ));
     }
     let changed = handle
         .open_data()?
@@ -405,13 +443,15 @@ pub(crate) fn rename_node(
         )
         .map_err(storage::database_error)?;
     if changed == 0 {
-        Err("找不到历史节点".into())
+        Err(AppError::not_found(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+        ))
     } else {
         Ok(())
     }
 }
 
-pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Result<(), String> {
+pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Result<(), AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -424,7 +464,9 @@ pub(crate) fn mark_checkpoint(handle: &ArtworkHandle, history_id: &str) -> Resul
         .optional()
         .map_err(storage::database_error)?;
     let Some(artwork_id) = artwork_id else {
-        return Err("找不到历史节点".into());
+        return Err(AppError::not_found(
+            keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED,
+        ));
     };
     transaction
         .execute(
@@ -454,7 +496,7 @@ pub(crate) struct CheckpointReleasePlan {
 pub(crate) fn plan_checkpoint_release(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<Option<CheckpointReleasePlan>, String> {
+) -> Result<Option<CheckpointReleasePlan>, AppError> {
     let connection = handle.open_data()?;
     ensure_checkpoint_releasable(&connection, history_id)?;
     let marked: Option<bool> = connection
@@ -465,7 +507,9 @@ pub(crate) fn plan_checkpoint_release(
         )
         .optional()
         .map_err(storage::database_error)?;
-    if !marked.ok_or("找不到历史节点")? {
+    if !marked.ok_or_else(|| {
+        AppError::not_found(keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED)
+    })? {
         return Ok(None);
     }
     let child: Option<(String, String, i64)> = connection
@@ -480,7 +524,9 @@ pub(crate) fn plan_checkpoint_release(
         .optional()
         .map_err(storage::database_error)?;
     let Some((child_id, delta_path, delta_size)) = child else {
-        return Err("取消检查点时找不到唯一子节点的反向增量".into());
+        return Err(AppError::not_found(
+            keys::errors::history::repository::graph::PLAN_CHECKPOINT_RELEASE,
+        ));
     };
     // 记录里的路径可能已经被垃圾扫描删掉（那时边上的路径还没有清空），以磁盘为准：
     // 文件不在就按「需要重建」处理。
@@ -499,7 +545,7 @@ pub(crate) fn plan_checkpoint_release(
 
 /// 检查点能否取消的共用判定：被分支或分叉钉住的检查点必须保留，且取消后仍然
 /// 要有可用的后代 snapshot，否则这个节点从此无法物化。
-fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Result<(), String> {
+fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Result<(), AppError> {
     let forced: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM branches WHERE head_history_id = ?1 OR created_from_history_id = ?1)
@@ -509,7 +555,9 @@ fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Re
         )
         .map_err(storage::database_error)?;
     if forced {
-        return Err("分支 head、分支起点或分叉点必须保留为检查点".into());
+        return Err(AppError::invalid_input(
+            keys::errors::history::repository::graph::ENSURE_CHECKPOINT_RELEASABLE,
+        ));
     }
     let alternative: bool = connection
         .query_row(
@@ -522,7 +570,9 @@ fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Re
         )
         .map_err(storage::database_error)?;
     if !alternative {
-        return Err("该检查点是恢复祖先历史所需的唯一 snapshot，不能取消".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::ensure_checkpoint_releasable::MSG_2,
+        ));
     }
     Ok(())
 }
@@ -541,7 +591,7 @@ pub(crate) fn unmark_checkpoint(
     handle: &ArtworkHandle,
     history_id: &str,
     rebuilt_delta: Option<(&str, u64)>,
-) -> Result<Option<Vec<String>>, String> {
+) -> Result<Option<Vec<String>>, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -555,7 +605,9 @@ pub(crate) fn unmark_checkpoint(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (marked, snapshot_path, artwork_id) = value.ok_or("找不到历史节点")?;
+    let (marked, snapshot_path, artwork_id) = value.ok_or_else(|| {
+        AppError::not_found(keys::errors::history::deletion_repository::DELETE_SUBTREE_PRECHECKED)
+    })?;
     if !marked {
         return Ok(None);
     }
@@ -571,7 +623,9 @@ pub(crate) fn unmark_checkpoint(
         .optional()
         .map_err(storage::database_error)?;
     let Some((child_id, edge_delta_path)) = child else {
-        return Err("取消检查点时找不到唯一子节点的反向增量".into());
+        return Err(AppError::not_found(
+            keys::errors::history::repository::graph::PLAN_CHECKPOINT_RELEASE,
+        ));
     };
     let mut cleanup_ids = Vec::new();
     match rebuilt_delta {
@@ -583,7 +637,9 @@ pub(crate) fn unmark_checkpoint(
                     params![
                         child_id,
                         relative,
-                        i64::try_from(size).map_err(|_| "增量大小超出范围")?
+                        i64::try_from(size).map_err(|_| AppError::invalid_input(
+                            keys::errors::history::repository::graph::UNMARK_CHECKPOINT
+                        ))?
                     ],
                 )
                 .map_err(storage::database_error)?;
@@ -600,7 +656,9 @@ pub(crate) fn unmark_checkpoint(
             }
         }
         None if edge_delta_path.trim().is_empty() => {
-            return Err("取消检查点时找不到唯一子节点的反向增量".into());
+            return Err(AppError::not_found(
+                keys::errors::history::repository::graph::PLAN_CHECKPOINT_RELEASE,
+            ));
         }
         None => {}
     }
@@ -626,7 +684,9 @@ pub(crate) fn unmark_checkpoint(
         )
         .map_err(storage::database_error)?;
     if stored.is_none() {
-        return Err("取消检查点后无法登记增量存储".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::unmark_checkpoint::MSG_2,
+        ));
     }
     if let Some(relative) = snapshot_path {
         cleanup_ids.extend(cleanup::enqueue_released_repository_files(
@@ -645,7 +705,7 @@ pub(crate) fn unmark_checkpoint(
 pub(crate) fn compaction_target(
     handle: &ArtworkHandle,
     history_id: &str,
-) -> Result<CompactionTarget, String> {
+) -> Result<CompactionTarget, AppError> {
     let connection = handle.open_data()?;
     let row: Option<(String, Option<String>, String, bool, i64)> = connection
         .query_row(
@@ -670,10 +730,13 @@ pub(crate) fn compaction_target(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (artwork_id, parent_id, child_id, checkpoint, count) =
-        row.ok_or("该节点不是可精简的中间节点")?;
+    let (artwork_id, parent_id, child_id, checkpoint, count) = row.ok_or_else(|| {
+        AppError::internal(keys::errors::history::repository::graph::COMPACTION_TARGET)
+    })?;
     if parent_id.is_none() || checkpoint || count != 1 {
-        return Err("只能精简有唯一子节点、且不是分支关键点或检查点的中间节点".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::compaction_target::MSG_2,
+        ));
     }
     Ok(CompactionTarget {
         artwork_id,
@@ -695,7 +758,7 @@ pub(crate) fn apply_compaction(
     target: &CompactionTarget,
     delta_path: &str,
     delta_size: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -708,7 +771,9 @@ pub(crate) fn apply_compaction(
         )
         .map_err(storage::database_error)?;
     if !valid {
-        return Err("历史结构在精简期间发生变化".into());
+        return Err(AppError::internal(
+            keys::errors::history::repository::graph::APPLY_COMPACTION,
+        ));
     }
     let mut paths = Vec::new();
     let mut statement = transaction
@@ -744,7 +809,7 @@ pub(crate) fn apply_compaction(
         .map_err(storage::database_error)?;
     transaction.execute(
         "INSERT INTO history_edges (child_history_id, parent_history_id, delta_path, delta_size) VALUES (?1, ?2, ?3, ?4)",
-        params![target.child_id, target.parent_id, delta_path, i64::try_from(delta_size).map_err(|_| "精简 delta 大小超出范围")?]
+        params![target.child_id, target.parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::apply_compaction::MSG_2))?]
     ).map_err(storage::database_error)?;
     transaction
         .execute("DELETE FROM history_nodes WHERE id = ?1", [&target.node_id])
@@ -847,7 +912,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(rejected, "非根历史节点缺少反向 delta");
+        assert_eq!(rejected.to_string(), "非根历史节点缺少反向 delta");
     }
 
     /// 提交事务只在调用方给出基线时覆盖工作文件两列：没给就保持原值，给出但读不到

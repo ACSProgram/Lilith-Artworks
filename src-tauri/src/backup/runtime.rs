@@ -12,6 +12,7 @@ use std::{
 use serde::Serialize;
 use tauri::AppHandle;
 
+use crate::error::{keys, AppError};
 use crate::{
     app::{
         command_runtime::{OperationId, SharedEventSink},
@@ -41,29 +42,6 @@ impl BackupTaskKind {
     /// 后台任务可以让位于前台命令；前台任务只能由用户主动取消。
     fn is_background(self) -> bool {
         matches!(self, Self::AutomaticBackup | Self::IdleVerify)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum ExclusiveRunError<E> {
-    ShuttingDown,
-    /// 长任务在排队取配额时被取消。
-    Cancelled,
-    /// 长任务排队超过上限仍未取得配额。
-    TimedOut,
-    State(String),
-    Operation(E),
-}
-
-impl<E: std::fmt::Display> std::fmt::Display for ExclusiveRunError<E> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ShuttingDown => formatter.write_str("应用正在退出，操作已取消"),
-            Self::Cancelled => formatter.write_str("操作已取消"),
-            Self::TimedOut => formatter.write_str("等待长任务配额超时，请稍后重试"),
-            Self::State(error) => formatter.write_str(error),
-            Self::Operation(error) => error.fmt(formatter),
-        }
     }
 }
 
@@ -427,12 +405,11 @@ impl BackupState {
 
     /// 请求正在运行的后台任务让位；前台任务不受影响，仍只能由 `request_cancel`
     /// 取消。返回是否实际发出了取消请求。
-    pub(crate) fn cancel_background(&self) -> Result<bool, String> {
-        let active = self
-            .inner
-            .active_tasks
-            .lock()
-            .map_err(|_| "备份状态已损坏")?;
+    pub(crate) fn cancel_background(&self) -> Result<bool, AppError> {
+        let active =
+            self.inner.active_tasks.lock().map_err(|_| {
+                AppError::internal(keys::errors::backup::runtime::CANCEL_BACKGROUND)
+            })?;
         let mut cancelled = false;
         for task in active.iter().filter(|task| task.kind.is_background()) {
             task.cancel.cancel();
@@ -615,29 +592,28 @@ impl BackupState {
     pub(crate) fn run_foreground<T>(
         &self,
         branch_id: Option<&str>,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_foreground_typed(branch_id, operation)
-            .map_err(|error| error.to_string())
     }
 
     /// typed 版本的测试兼容入口：保留 `ExclusiveRunError` 而不是退化成字符串。
     /// 生产调用方都走带 operation id 的入口。
     #[cfg(test)]
-    pub(crate) fn run_foreground_typed<T, E>(
+    pub(crate) fn run_foreground_typed<T>(
         &self,
         branch_id: Option<&str>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_foreground_typed_with_operation_id(None, branch_id, operation)
     }
 
-    pub(crate) fn run_foreground_typed_with_operation_id<T, E>(
+    pub(crate) fn run_foreground_typed_with_operation_id<T>(
         &self,
         operation_id: Option<&str>,
         branch_id: Option<&str>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let mut waiting = self.begin_foreground_wait();
         let _ = self.cancel_background();
         self.run_foreground_after_wait_with_operation_id(
@@ -650,13 +626,13 @@ impl BackupState {
 
     /// 调用方已经登记过前台等待（`begin_foreground_wait` + `cancel_background`）
     /// 时的入口。
-    pub(crate) fn run_foreground_after_wait_with_operation_id<T, E>(
+    pub(crate) fn run_foreground_after_wait_with_operation_id<T>(
         &self,
         operation_id: Option<&str>,
         branch_id: Option<&str>,
         waiting: &mut ForegroundWait,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_task_typed(
             branch_id,
             None,
@@ -677,7 +653,7 @@ impl BackupState {
     /// 这个入口留给测试与不需要 ID 的调用。
     #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_long_task_typed<T, E>(
+    pub(crate) fn run_long_task_typed<T>(
         &self,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
@@ -685,8 +661,8 @@ impl BackupState {
         task_kind: TaskKind,
         waiting: Option<&mut ForegroundWait>,
         wait_cancel: Option<&CancelToken>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_long_task_typed_with_operation_id(
             None,
             branch_id,
@@ -701,7 +677,7 @@ impl BackupState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_long_task_typed_with_operation_id<T, E>(
+    pub(crate) fn run_long_task_typed_with_operation_id<T>(
         &self,
         operation_id: Option<&str>,
         branch_id: Option<&str>,
@@ -711,8 +687,8 @@ impl BackupState {
         waiting: Option<&mut ForegroundWait>,
         wait_cancel: Option<&CancelToken>,
         task_cancel: Option<CancelToken>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_task_typed(
             branch_id,
             artwork_id,
@@ -728,14 +704,14 @@ impl BackupState {
 
     /// 后台任务入口（自动备份、空闲校验）：登记时使用调用方自己的令牌，闭包也拿到
     /// 同一个令牌。后台任务因此只观察「自己是否被要求让位」，不读全仓的取消状态。
-    pub(crate) fn run_background_task_typed<T, E>(
+    pub(crate) fn run_background_task_typed<T>(
         &self,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         kind: BackupTaskKind,
         task_kind: TaskKind,
-        operation: impl FnOnce(CancelToken) -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce(CancelToken) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let cancel = CancelToken::standalone();
         let observed = cancel.clone();
         self.run_task_typed(
@@ -756,30 +732,29 @@ impl BackupState {
         &self,
         branch_id: Option<&str>,
         kind: BackupTaskKind,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_exclusive_typed(branch_id, kind, operation)
-            .map_err(|error| error.to_string())
     }
 
     /// typed 版本的测试兼容入口；生产调用方都走带 operation id 的入口。
     #[cfg(test)]
-    pub(crate) fn run_exclusive_typed<T, E>(
+    pub(crate) fn run_exclusive_typed<T>(
         &self,
         branch_id: Option<&str>,
         kind: BackupTaskKind,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_exclusive_typed_with_operation_id(None, branch_id, kind, operation)
     }
 
-    pub(crate) fn run_exclusive_typed_with_operation_id<T, E>(
+    pub(crate) fn run_exclusive_typed_with_operation_id<T>(
         &self,
         operation_id: Option<&str>,
         branch_id: Option<&str>,
         kind: BackupTaskKind,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_task_typed(
             branch_id,
             None,
@@ -794,15 +769,15 @@ impl BackupState {
     }
 
     /// 作品级交互写：同一作品串行，不同作品并行；不占长任务配额。
-    pub(crate) fn run_interactive_typed<T, E>(
+    pub(crate) fn run_interactive_typed<T>(
         &self,
         operation_id: Option<&str>,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
         kind: BackupTaskKind,
         task_kind: TaskKind,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         self.run_task_typed(
             branch_id,
             artwork_id,
@@ -817,7 +792,7 @@ impl BackupState {
     }
 
     #[allow(clippy::too_many_arguments)] // 参数已按作用域、种类、取消与闭包分组。
-    fn run_task_typed<T, E>(
+    fn run_task_typed<T>(
         &self,
         branch_id: Option<&str>,
         artwork_id: Option<&str>,
@@ -827,10 +802,10 @@ impl BackupState {
         wait_cancel: Option<&CancelToken>,
         operation_id: Option<&str>,
         task_cancel: Option<CancelToken>,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, ExclusiveRunError<E>> {
+        operation: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         if self.inner.shutting_down.load(Ordering::SeqCst) {
-            return Err(ExclusiveRunError::ShuttingDown);
+            return Err(AppError::shutting_down(keys::errors::common::SHUTTING_DOWN));
         }
         let scope = artwork_id
             .map(|id| TaskScope::Artwork(id.to_owned()))
@@ -860,9 +835,15 @@ impl BackupState {
                     &CancelToken::with_source(wait_source),
                 )
                 .map_err(|error| match error {
-                    LongWaitError::ShuttingDown => ExclusiveRunError::ShuttingDown,
-                    LongWaitError::Cancelled => ExclusiveRunError::Cancelled,
-                    LongWaitError::TimedOut => ExclusiveRunError::TimedOut,
+                    LongWaitError::ShuttingDown => {
+                        AppError::shutting_down(keys::errors::common::SHUTTING_DOWN)
+                    }
+                    LongWaitError::Cancelled => {
+                        AppError::cancelled(keys::errors::common::OPERATION_CANCELLED)
+                    }
+                    LongWaitError::TimedOut => {
+                        AppError::busy(keys::errors::common::LONG_TASK_QUOTA_TIMEOUT)
+                    }
                 })?,
             )
         } else {
@@ -871,11 +852,11 @@ impl BackupState {
 
         let artwork_lock = match artwork_id {
             Some(id) => {
-                let mut locks = self
-                    .inner
-                    .artwork_locks
-                    .lock()
-                    .map_err(|_| ExclusiveRunError::State("作品操作锁已损坏".into()))?;
+                let mut locks = self.inner.artwork_locks.lock().map_err(|_| {
+                    AppError::internal(
+                        keys::errors::backup::runtime::ARTWORK_OPERATION_LOCK_POISONED,
+                    )
+                })?;
                 Some(
                     locks
                         .entry(id.to_owned())
@@ -886,24 +867,20 @@ impl BackupState {
             None => None,
         };
         let _artwork_guard = match &artwork_lock {
-            Some(lock) => Some(
-                lock.lock()
-                    .map_err(|_| ExclusiveRunError::State("作品操作锁已损坏".into()))?,
-            ),
+            Some(lock) => Some(lock.lock().map_err(|_| {
+                AppError::internal(keys::errors::backup::runtime::ARTWORK_OPERATION_LOCK_POISONED)
+            })?),
             None => None,
         };
         let _global_guard = if artwork_id.is_none() {
-            Some(
-                self.inner
-                    .operation_lock
-                    .lock()
-                    .map_err(|_| ExclusiveRunError::State("备份操作锁已损坏".into()))?,
-            )
+            Some(self.inner.operation_lock.lock().map_err(|_| {
+                AppError::internal(keys::errors::backup::runtime::OPERATION_LOCK_POISONED)
+            })?)
         } else {
             None
         };
         if self.inner.shutting_down.load(Ordering::SeqCst) {
-            return Err(ExclusiveRunError::ShuttingDown);
+            return Err(AppError::shutting_down(keys::errors::common::SHUTTING_DOWN));
         }
         // 已经取得运行锁，前台命令不再属于"等待中"，让调度器恢复正常调度。
         if let Some(waiting) = foreground_wait {
@@ -918,7 +895,7 @@ impl BackupState {
             operation_id,
             task_cancel,
         );
-        let result = operation().map_err(ExclusiveRunError::Operation);
+        let result = operation();
         task.complete();
         result
     }
@@ -990,12 +967,12 @@ impl BackupState {
         }
     }
 
-    pub(crate) fn status(&self) -> Result<BackupRuntimeStatus, String> {
+    pub(crate) fn status(&self) -> Result<BackupRuntimeStatus, AppError> {
         self.inner
             .runtime
             .lock()
             .map(|value| value.clone())
-            .map_err(|_| "备份状态已损坏".into())
+            .map_err(|_| AppError::internal(keys::errors::backup::runtime::CANCEL_BACKGROUND))
     }
 
     /// 更新指定任务的进度；状态列表与旧的单槽字段同步刷新。
@@ -1046,7 +1023,7 @@ impl BackupState {
     /// `Some(id)` 覆盖两个窗口：任务已登记则直接翻它的令牌；命令还挂在长任务配额
     /// 队列里（尚未登记）则先记下这次取消，配额等待与登记时各兑现一次。两个窗口
     /// 都不认识这个 ID 时返回 `false`（命令已经结束或 ID 不认识）。
-    pub(crate) fn request_cancel(&self, operation_id: Option<&str>) -> Result<bool, String> {
+    pub(crate) fn request_cancel(&self, operation_id: Option<&str>) -> Result<bool, AppError> {
         let cancelled_active = self.cancel_active_tasks(operation_id)?;
         let Some(id) = operation_id else {
             return Ok(cancelled_active);
@@ -1055,7 +1032,9 @@ impl BackupState {
             return Ok(true);
         }
         {
-            let mut operations = self.inner.operations.lock().map_err(|_| "备份状态已损坏")?;
+            let mut operations = self.inner.operations.lock().map_err(|_| {
+                AppError::internal(keys::errors::backup::runtime::CANCEL_BACKGROUND)
+            })?;
             if !operations.opening.contains(id) {
                 return Ok(false);
             }
@@ -1072,12 +1051,11 @@ impl BackupState {
     }
 
     /// 翻掉匹配的已登记任务的令牌，返回是否命中。`None` 表示全部。
-    fn cancel_active_tasks(&self, operation_id: Option<&str>) -> Result<bool, String> {
-        let active = self
-            .inner
-            .active_tasks
-            .lock()
-            .map_err(|_| "备份状态已损坏")?;
+    fn cancel_active_tasks(&self, operation_id: Option<&str>) -> Result<bool, AppError> {
+        let active =
+            self.inner.active_tasks.lock().map_err(|_| {
+                AppError::internal(keys::errors::backup::runtime::CANCEL_BACKGROUND)
+            })?;
         let mut cancelled = false;
         for task in active.iter() {
             if operation_id.is_none_or(|id| task.operation_id == id) {
@@ -1137,12 +1115,12 @@ impl BackupState {
         &self,
         app: AppHandle,
         events: SharedEventSink,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         let mut handle = self
             .inner
             .scheduler_handle
             .lock()
-            .map_err(|_| "备份调度线程状态已损坏")?;
+            .map_err(|_| AppError::internal(keys::errors::backup::runtime::START_SCHEDULER))?;
         if handle.is_some() {
             return Ok(());
         }
@@ -1366,7 +1344,11 @@ mod tests {
         assert_eq!(state.status().unwrap().completion_revision, 0);
 
         state
-            .run_exclusive(None, BackupTaskKind::UserOperation, || Ok::<_, String>(()))
+            .run_exclusive(
+                None,
+                BackupTaskKind::UserOperation,
+                || Ok::<_, AppError>(()),
+            )
             .unwrap();
         let first = state.status().unwrap();
         assert!(!first.busy);
@@ -1374,7 +1356,7 @@ mod tests {
 
         state
             .run_exclusive(None, BackupTaskKind::UserOperation, || {
-                Err::<(), _>("failed".to_string())
+                Err::<(), _>(AppError::internal(keys::errors::common::UNKNOWN))
             })
             .unwrap_err();
         assert_eq!(state.status().unwrap().completion_revision, 2);
@@ -1429,7 +1411,7 @@ mod tests {
                     let task = state.status().unwrap().tasks.remove(0);
                     assert_eq!(task.operation_id, "command-operation");
                     assert!(task.repository_maintenance);
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 },
             )
             .unwrap();
@@ -1489,7 +1471,7 @@ mod tests {
                         thread::yield_now();
                     }
                     cancelled_tx.send(token.observed()).unwrap();
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 },
             )
         });
@@ -1517,7 +1499,7 @@ mod tests {
                 started_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 observed_tx.send(running.cancelled()).unwrap();
-                Ok::<_, String>(())
+                Ok::<_, AppError>(())
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1570,7 +1552,7 @@ mod tests {
                     thread::yield_now();
                 }
                 observed_tx.send(running.cancelled()).unwrap();
-                Ok::<_, String>(())
+                Ok::<_, AppError>(())
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1592,7 +1574,7 @@ mod tests {
             holder.run_exclusive(None, BackupTaskKind::AutomaticBackup, || {
                 started_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                Ok::<_, String>(())
+                Ok::<_, AppError>(())
             })
         });
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1603,7 +1585,7 @@ mod tests {
             waiter
                 .run_foreground(None, || {
                     observed = Some(waiter.foreground_waiting());
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 })
                 .unwrap();
             observed
@@ -1626,12 +1608,16 @@ mod tests {
     fn foreground_wait_is_released_on_failure_and_shutdown() {
         let state = BackupState::default();
         assert!(state
-            .run_foreground(None, || Err::<(), _>("failed".to_string()))
+            .run_foreground(None, || Err::<(), _>(AppError::internal(
+                keys::errors::common::UNKNOWN
+            )))
             .is_err());
         assert_eq!(state.foreground_waiting(), 0);
 
         state.shutdown();
-        assert!(state.run_foreground(None, || Ok::<_, String>(())).is_err());
+        assert!(state
+            .run_foreground(None, || Ok::<_, AppError>(()))
+            .is_err());
         assert_eq!(state.foreground_waiting(), 0);
     }
 
@@ -1650,7 +1636,9 @@ mod tests {
                 }
                 cancel_seen_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                Err::<(), _>("cancelled".into())
+                Err::<(), _>(AppError::cancelled(
+                    keys::errors::common::OPERATION_CANCELLED,
+                ))
             })
         });
         active_started_rx
@@ -1713,7 +1701,7 @@ mod tests {
                     || {
                         a_entered_tx.send(()).unwrap();
                         release_a_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1737,7 +1725,7 @@ mod tests {
                     None,
                     || {
                         b_entered.send(()).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1760,7 +1748,7 @@ mod tests {
                     None,
                     || {
                         same_entered.send(()).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1799,7 +1787,7 @@ mod tests {
                     || {
                         entered_tx.send(()).unwrap();
                         release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1819,7 +1807,7 @@ mod tests {
                     None,
                     || {
                         second_entered_tx.send(()).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1895,7 +1883,7 @@ mod tests {
                     while !token.observed() && Instant::now() < deadline {
                         thread::yield_now();
                     }
-                    Ok::<_, String>(())
+                    Ok::<_, AppError>(())
                 },
             )
         });
@@ -1925,7 +1913,7 @@ mod tests {
                             thread::yield_now();
                         }
                         background_cancelled_tx.send(cancel.is_cancelled()).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1970,7 +1958,7 @@ mod tests {
                     || {
                         holder_started_tx.send(()).unwrap();
                         release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                        Ok::<_, String>(())
+                        Ok::<_, AppError>(())
                     },
                 )
                 .unwrap();
@@ -1996,7 +1984,7 @@ mod tests {
                 None,
                 Some(&token),
                 None,
-                || Ok::<_, String>(()),
+                || Ok::<_, AppError>(()),
             )
         });
 
@@ -2016,7 +2004,10 @@ mod tests {
         );
         let queued_result = queued.join().unwrap();
         assert!(
-            matches!(queued_result, Err(ExclusiveRunError::Cancelled)),
+            matches!(
+                &queued_result,
+                Err(error) if error.code() == crate::error::ErrorCode::Cancelled
+            ),
             "排队期的定向取消必须在配额放行前生效，实际：{queued_result:?}"
         );
         assert_eq!(

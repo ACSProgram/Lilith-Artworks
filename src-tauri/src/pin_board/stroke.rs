@@ -20,6 +20,8 @@
 //! 任一侧改动都要同步另一侧与各自测试。
 
 /// 笔迹固定落在标注层（[`STROKE_LAYER`]），永远在所有图片与文字之上。
+use crate::error::{keys, AppError};
+
 pub(crate) const STROKE_LAYER: u8 = 3;
 /// 单笔点数上限，与前端 `MAX_STROKE_POINTS` 一致。超限由校验拒绝。
 pub(crate) const MAX_STROKE_POINTS: usize = 4096;
@@ -89,34 +91,49 @@ impl StrokeHeader {
 ///
 /// 长度、版本、工具、保留位、点数与逐点数据长度任一不满足都返回明确错误：几何
 /// 来自渲染进程，读侧不能假设它是自己写出的形状。
-pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, String> {
+pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, AppError> {
     if geometry.len() < STROKE_HEADER_BYTES {
-        return Err("笔迹几何数据不完整".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::VALIDATE_GEOMETRY,
+        ));
     }
     if geometry.len() > MAX_STROKE_GEOMETRY_BYTES {
-        return Err(format!(
-            "笔迹几何数据超过上限（{} 字节）",
-            MAX_STROKE_GEOMETRY_BYTES
-        ));
+        return Err(
+            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_2)
+                .with_param("value", MAX_STROKE_GEOMETRY_BYTES),
+        );
     }
     let version = geometry[0];
     if version != STROKE_GEOMETRY_VERSION {
-        return Err(format!("笔迹几何版本不受支持：{version}"));
+        return Err(AppError::repository_invalid(
+            keys::errors::pin_board::stroke::validate_geometry::MSG_3,
+        )
+        .with_param("version", version));
     }
     let tool = geometry[1];
     if tool >= TOOL_COUNT {
-        return Err(format!("未知的笔迹工具：{tool}"));
+        return Err(
+            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_4)
+                .with_param("tool", tool),
+        );
     }
     let flags = geometry[2];
     if flags & FLAG_RESERVED_MASK != 0 {
-        return Err("笔迹几何标志位无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::stroke::validate_geometry::MSG_5,
+        ));
     }
     if geometry[3] != 0 {
-        return Err("笔迹几何的保留字节必须为 0".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::stroke::validate_geometry::MSG_6,
+        ));
     }
     let point_count = u32::from_le_bytes([geometry[4], geometry[5], geometry[6], geometry[7]]);
     if point_count as usize > MAX_STROKE_POINTS {
-        return Err(format!("笔迹点数超过上限（{} 点）", MAX_STROKE_POINTS));
+        return Err(
+            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_7)
+                .with_param("value", MAX_STROKE_POINTS),
+        );
     }
     let header = StrokeHeader {
         tool,
@@ -125,33 +142,42 @@ pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, String>
     };
     if header.is_shape() {
         if point_count != 0 {
-            return Err("形状笔迹不应包含点数据".into());
+            return Err(AppError::internal(
+                keys::errors::pin_board::stroke::validate_geometry::MSG_8,
+            ));
         }
         if geometry.len() != STROKE_HEADER_BYTES {
-            return Err("形状笔迹的几何长度无效".into());
+            return Err(AppError::invalid_input(
+                keys::errors::pin_board::stroke::validate_geometry::MSG_9,
+            ));
         }
         if header.has_pressure() {
-            return Err("形状笔迹不应带压感标志".into());
+            return Err(AppError::internal(
+                keys::errors::pin_board::stroke::validate_geometry::MSG_10,
+            ));
         }
         return Ok(header);
     }
     // 自由笔：点一下抬笔（单点）是合法笔迹，画出来的就是一个圆点。
     if point_count == 0 {
-        return Err("笔迹至少需要一个点".into());
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::validate_geometry::MSG_11,
+        ));
     }
     let expected = STROKE_HEADER_BYTES + point_count as usize * STROKE_POINT_BYTES;
     if geometry.len() != expected {
-        return Err(format!(
-            "笔迹几何长度与点数不符：{} 点应为 {expected} 字节，实际 {} 字节",
-            point_count,
-            geometry.len()
-        ));
+        return Err(
+            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_12)
+                .with_param("value", point_count)
+                .with_param("expected", expected)
+                .with_param("value2", geometry.len()),
+        );
     }
     Ok(header)
 }
 
 /// 校验包围盒与线宽。笔迹、文字与位图的尺寸列同名同义，这里只管笔迹这一侧。
-pub(crate) fn validate_extent(width: f64, height: f64, stroke_width: f64) -> Result<(), String> {
+pub(crate) fn validate_extent(width: f64, height: f64, stroke_width: f64) -> Result<(), AppError> {
     if !width.is_finite()
         || !height.is_finite()
         || width <= 0.0
@@ -159,10 +185,15 @@ pub(crate) fn validate_extent(width: f64, height: f64, stroke_width: f64) -> Res
         || width > MAX_STROKE_EXTENT
         || height > MAX_STROKE_EXTENT
     {
-        return Err("笔迹的包围盒尺寸无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::stroke::VALIDATE_EXTENT,
+        ));
     }
     if !stroke_width.is_finite() || stroke_width <= 0.0 || stroke_width > MAX_STROKE_WIDTH {
-        return Err(format!("笔迹线宽无效（应在 0 到 {MAX_STROKE_WIDTH} 之间）"));
+        return Err(AppError::invalid_input(
+            keys::errors::pin_board::stroke::validate_extent::MSG_2,
+        )
+        .with_param("MAX_STROKE_WIDTH", MAX_STROKE_WIDTH));
     }
     Ok(())
 }
@@ -174,9 +205,12 @@ fn is_hex_color(color: &str) -> bool {
 }
 
 /// 校验 `#RRGGBB` 并返回大写形式。`label` 只参与错误文案（文字/笔迹共用）。
-pub(crate) fn normalise_hex_color(color: &str, label: &str) -> Result<String, String> {
+pub(crate) fn normalise_hex_color(color: &str, label: &str) -> Result<String, AppError> {
     if !is_hex_color(color) {
-        return Err(format!("{label}颜色必须是 #RRGGBB"));
+        return Err(
+            AppError::invalid_input(keys::errors::pin_board::stroke::NORMALISE_HEX_COLOR)
+                .with_param("label", label),
+        );
     }
     Ok(color.to_ascii_uppercase())
 }
@@ -209,21 +243,28 @@ pub(crate) struct StrokeRecord {
 ///
 /// 前端一次解析成 `Map<itemId, StrokeGeometry>`，不经过 JSON。条目顺序按 item id
 /// 升序，便于两侧测试逐字节比对。
-pub(crate) fn encode_batch(records: &[StrokeRecord]) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_batch(records: &[StrokeRecord]) -> Result<Vec<u8>, AppError> {
     let mut buffer = Vec::with_capacity(
         4 + records
             .iter()
             .map(|record| STROKE_RECORD_HEADER_BYTES + record.geometry.len())
             .sum::<usize>(),
     );
-    let count = u32::try_from(records.len()).map_err(|_| "笔迹条目数量超过上限")?;
+    let count = u32::try_from(records.len())
+        .map_err(|_| AppError::internal(keys::errors::pin_board::stroke::ENCODE_BATCH))?;
     buffer.extend_from_slice(&count.to_le_bytes());
     for record in records {
-        let item_id = u32::try_from(record.item_id).map_err(|_| "笔迹条目编号超过上限")?;
-        let color = color_rgb(&record.color)
-            .ok_or_else(|| format!("笔迹条目 {} 的颜色无效", record.item_id))?;
-        let geometry_len = u32::try_from(record.geometry.len())
-            .map_err(|_| format!("笔迹条目 {} 的几何数据超过上限", record.item_id))?;
+        let item_id = u32::try_from(record.item_id).map_err(|_| {
+            AppError::internal(keys::errors::pin_board::stroke::encode_batch::MSG_2)
+        })?;
+        let color = color_rgb(&record.color).ok_or_else(|| {
+            AppError::invalid_input(keys::errors::pin_board::stroke::encode_batch::MSG_3)
+                .with_param("value", record.item_id)
+        })?;
+        let geometry_len = u32::try_from(record.geometry.len()).map_err(|_| {
+            AppError::internal(keys::errors::pin_board::stroke::encode_batch::MSG_4)
+                .with_param("value", record.item_id)
+        })?;
         buffer.extend_from_slice(&item_id.to_le_bytes());
         buffer.push(record.tool);
         buffer.extend_from_slice(&color.to_le_bytes());
@@ -281,14 +322,19 @@ mod tests {
 
     #[test]
     fn rejects_malformed_geometry() {
-        assert!(validate_geometry(&[]).unwrap_err().contains("不完整"));
+        assert!(validate_geometry(&[])
+            .unwrap_err()
+            .to_string()
+            .contains("不完整"));
         assert!(validate_geometry(&pen(0, 1)[..7])
             .unwrap_err()
+            .to_string()
             .contains("不完整"));
 
         // 空点（自由笔没有点）
         assert!(validate_geometry(&pen(0, 0))
             .unwrap_err()
+            .to_string()
             .contains("至少需要一个点"));
 
         // 超上限
@@ -296,6 +342,7 @@ mod tests {
         oversized[4..8].copy_from_slice(&((MAX_STROKE_POINTS as u32) + 1).to_le_bytes());
         assert!(validate_geometry(&oversized)
             .unwrap_err()
+            .to_string()
             .contains("点数超过上限"));
 
         // 长度与点数不符
@@ -303,6 +350,7 @@ mod tests {
         truncated.pop();
         assert!(validate_geometry(&truncated)
             .unwrap_err()
+            .to_string()
             .contains("长度与点数不符"));
 
         // 未知版本 / 未知工具
@@ -310,11 +358,13 @@ mod tests {
         bad_version[0] = 2;
         assert!(validate_geometry(&bad_version)
             .unwrap_err()
+            .to_string()
             .contains("版本不受支持"));
         let mut bad_tool = pen(0, 1);
         bad_tool[1] = 9;
         assert!(validate_geometry(&bad_tool)
             .unwrap_err()
+            .to_string()
             .contains("未知的笔迹工具"));
 
         // 保留位与保留字节
@@ -322,11 +372,13 @@ mod tests {
         bad_flags[2] = 0b1000_0000;
         assert!(validate_geometry(&bad_flags)
             .unwrap_err()
+            .to_string()
             .contains("标志位无效"));
         let mut bad_reserved = pen(0, 1);
         bad_reserved[3] = 1;
         assert!(validate_geometry(&bad_reserved)
             .unwrap_err()
+            .to_string()
             .contains("保留字节"));
 
         // 形状带点数据 / 形状带压感
@@ -334,9 +386,11 @@ mod tests {
         shape_with_points[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert!(validate_geometry(&shape_with_points)
             .unwrap_err()
+            .to_string()
             .contains("不应包含点数据"));
         assert!(validate_geometry(&shape(TOOL_RECT, 0b0000_0100))
             .unwrap_err()
+            .to_string()
             .contains("不应带压感"));
     }
 
@@ -454,9 +508,11 @@ mod tests {
         let out_of_range = record(i64::from(u32::MAX) + 1, "#000000");
         assert!(encode_batch(&[out_of_range])
             .unwrap_err()
+            .to_string()
             .contains("编号超过上限"));
         assert!(encode_batch(&[record(1, "#zzzzzz")])
             .unwrap_err()
+            .to_string()
             .contains("颜色无效"));
     }
 }

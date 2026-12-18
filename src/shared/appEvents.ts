@@ -6,6 +6,8 @@
  * 前端由 `useRuntimeSubscription.ts` 的单一 bridge 消费这一个通道；
  * 命令响应仍负责最终状态。
  */
+import type { UiText } from "./tauri";
+
 export const APP_EVENT_VERSION = 1;
 export const REPOSITORY_MAINTENANCE_EVENT_VERSION = 2;
 export const APP_EVENT_NAME = "app_event";
@@ -17,6 +19,7 @@ export interface CommandErrorSummary {
   kind: string;
   message: string;
   retryable: boolean;
+  text?: UiText;
 }
 
 interface AppEventBase {

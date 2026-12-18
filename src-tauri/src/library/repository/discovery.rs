@@ -10,6 +10,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+use crate::error::{keys, AppError};
 use crate::{platform::path::display_path, storage};
 
 use super::super::{schema, RepositoryPathState};
@@ -18,16 +19,21 @@ pub(crate) fn database_path(root: &Path) -> PathBuf {
     storage::database_path(root)
 }
 
-pub(crate) fn initialize(root: &Path) -> Result<(), String> {
+pub(crate) fn initialize(root: &Path) -> Result<(), AppError> {
     // 重新初始化/打开仓库时作品根缓存整体失效：同一路径可能被换成另一个仓库。
     storage::reset_artwork_root_cache();
     validate_repository_root(root)?;
     let existed = root.exists();
     if existed && !root.is_dir() {
-        return Err("作品仓库路径不是目录".into());
+        return Err(AppError::internal(
+            keys::errors::app::settings::model::validate_settings::MSG_11,
+        ));
     }
     if !existed {
-        fs::create_dir_all(root).map_err(|error| format!("无法创建作品仓库：{error}"))?;
+        fs::create_dir_all(root).map_err(|error| {
+            AppError::io(keys::errors::library::repository::discovery::INITIALIZE)
+                .with_param("error", error)
+        })?;
     }
 
     let database = locate_database(root)?;
@@ -37,8 +43,11 @@ pub(crate) fn initialize(root: &Path) -> Result<(), String> {
             .map(|metadata| metadata.len() == 0)
             .unwrap_or(false);
 
-    let mut connection = Connection::open(&database)
-        .map_err(|error| format!("无法打开作品数据库 {}：{error}", display_path(&database)))?;
+    let mut connection = Connection::open(&database).map_err(|error| {
+        AppError::io(keys::errors::library::repository::discovery::initialize::MSG_2)
+            .with_param("value", display_path(&database))
+            .with_param("error", error)
+    })?;
     storage::configure(&connection)?;
     if create {
         schema::create(&connection)?;
@@ -57,14 +66,19 @@ pub(crate) fn initialize(root: &Path) -> Result<(), String> {
 /// 与 [`initialize`] 的 v6 建库并存：`initialize` 仍供无头夹具与旧版本迁移使用，
 /// 产品入口（开始界面的「新建仓库」）统一走这里，新仓库直接以 v7 落地，不经过
 /// 迁移链。
-pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
+pub(crate) fn initialize_v7(root: &Path) -> Result<(), AppError> {
     storage::reset_artwork_root_cache();
     validate_repository_root(root)?;
     if root.exists() && !root.is_dir() {
-        return Err("作品仓库路径不是目录".into());
+        return Err(AppError::internal(
+            keys::errors::app::settings::model::validate_settings::MSG_11,
+        ));
     }
     if !root.exists() {
-        fs::create_dir_all(root).map_err(|error| format!("无法创建作品仓库：{error}"))?;
+        fs::create_dir_all(root).map_err(|error| {
+            AppError::io(keys::errors::library::repository::discovery::INITIALIZE)
+                .with_param("error", error)
+        })?;
     }
 
     let database = database_path(root);
@@ -73,15 +87,24 @@ pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
         .map(|metadata| metadata.len() > 0)
         .unwrap_or(false)
     {
-        return Err("目标目录已有作品仓库数据库；请直接打开或升级该仓库".into());
+        return Err(AppError::internal(
+            keys::errors::library::repository::discovery::INITIALIZE_V7,
+        ));
     }
-    for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
-    {
+    for entry in fs::read_dir(root).map_err(|error| {
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+            .with_param("error", error)
+    })? {
         let path = entry
-            .map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                    .with_param("error", error)
+            })?
             .path();
         if !is_runtime_artifact(root, &path) {
-            return Err("所选目录非空；新建仓库只接受空目录".into());
+            return Err(AppError::internal(
+                keys::errors::library::repository::discovery::initialize_v7::MSG_3,
+            ));
         }
     }
 
@@ -91,7 +114,7 @@ pub(crate) fn initialize_v7(root: &Path) -> Result<(), String> {
     create_directories(root)
 }
 
-pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
+pub(crate) fn open_existing(root: &Path) -> Result<(), AppError> {
     storage::reset_artwork_root_cache();
     validate_existing_root(root)?;
     let database = locate_database(root)?;
@@ -115,7 +138,7 @@ pub(crate) fn open_existing(root: &Path) -> Result<(), String> {
     create_directories(root)
 }
 
-pub(crate) fn check_existing(root: &Path) -> Result<(), String> {
+pub(crate) fn check_existing(root: &Path) -> Result<(), AppError> {
     validate_existing_root(root)?;
     let database = database_path(root);
     require_database_file(&database)?;
@@ -128,14 +151,19 @@ pub(crate) fn check_existing(root: &Path) -> Result<(), String> {
 }
 
 /// 保存新仓库路径前的只读探测：不创建目录，不改名备用库，也不触碰 schema。
-pub(crate) fn inspect_path(root: &Path) -> Result<RepositoryPathState, String> {
+pub(crate) fn inspect_path(root: &Path) -> Result<RepositoryPathState, AppError> {
     validate_repository_root(root)?;
     let metadata = match fs::metadata(root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RepositoryPathState::Missing);
         }
-        Err(error) => return Err(format!("无法读取作品仓库路径：{error}")),
+        Err(error) => {
+            return Err(
+                AppError::io(keys::errors::library::repository::discovery::INSPECT_PATH)
+                    .with_param("error", error),
+            )
+        }
     };
     if !metadata.is_dir() {
         return Ok(RepositoryPathState::NotDirectory);
@@ -143,10 +171,15 @@ pub(crate) fn inspect_path(root: &Path) -> Result<RepositoryPathState, String> {
     if has_repository_database(root)? {
         return Ok(RepositoryPathState::Repository);
     }
-    for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
-    {
+    for entry in fs::read_dir(root).map_err(|error| {
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+            .with_param("error", error)
+    })? {
         let path = entry
-            .map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                    .with_param("error", error)
+            })?
             .path();
         if !is_runtime_artifact(root, &path) {
             return Ok(RepositoryPathState::NonRepositoryDirectory);
@@ -157,15 +190,20 @@ pub(crate) fn inspect_path(root: &Path) -> Result<RepositoryPathState, String> {
 
 /// 标准文件名或任意备用文件名下是否已有一个可识别的作品数据库。只读打开，
 /// 不执行 WAL 合并与改名——那些属于真正的打开流程。
-fn has_repository_database(root: &Path) -> Result<bool, String> {
+fn has_repository_database(root: &Path) -> Result<bool, AppError> {
     let preferred = database_path(root);
     if preferred.is_file() && is_repository_database(&preferred) {
         return Ok(true);
     }
-    for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
-    {
+    for entry in fs::read_dir(root).map_err(|error| {
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+            .with_param("error", error)
+    })? {
         let path = entry
-            .map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                    .with_param("error", error)
+            })?
             .path();
         if path == preferred || is_runtime_artifact(root, &path) {
             continue;
@@ -193,33 +231,37 @@ fn is_repository_database(path: &Path) -> bool {
     matches!(format, Ok(Some(format)) if format == schema::REPOSITORY_FORMAT)
 }
 
-fn validate_existing_root(root: &Path) -> Result<(), String> {
+fn validate_existing_root(root: &Path) -> Result<(), AppError> {
     validate_repository_root(root)?;
     if !root.exists() {
-        return Err("已配置的作品仓库目录不存在".into());
+        return Err(AppError::not_found(
+            keys::errors::library::repository::discovery::VALIDATE_EXISTING_ROOT,
+        ));
     }
     if !root.is_dir() {
-        return Err("作品仓库路径不是目录".into());
+        return Err(AppError::internal(
+            keys::errors::app::settings::model::validate_settings::MSG_11,
+        ));
     }
     Ok(())
 }
 
-fn require_database_file(database: &Path) -> Result<(), String> {
+fn require_database_file(database: &Path) -> Result<(), AppError> {
     if !database.exists()
         || database
             .metadata()
             .map(|metadata| metadata.len() == 0)
             .unwrap_or(true)
     {
-        return Err(format!(
-            "已配置的作品仓库缺少数据库 {}，请重新选择仓库或从备份恢复",
-            display_path(database)
-        ));
+        return Err(AppError::internal(
+            keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE,
+        )
+        .with_param("value", display_path(database)));
     }
     Ok(())
 }
 
-fn locate_database(root: &Path) -> Result<PathBuf, String> {
+fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
     let preferred = database_path(root);
     if preferred.exists()
         && preferred
@@ -231,10 +273,15 @@ fn locate_database(root: &Path) -> Result<PathBuf, String> {
     }
 
     let mut candidates = Vec::new();
-    for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库内容：{error}"))?
-    {
+    for entry in fs::read_dir(root).map_err(|error| {
+        AppError::io(keys::errors::library::repository::discovery::LOCATE_DATABASE)
+            .with_param("error", error)
+    })? {
         let path = entry
-            .map_err(|error| format!("无法读取作品仓库目录项：{error}"))?
+            .map_err(|error| {
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                    .with_param("error", error)
+            })?
             .path();
         // 跨进程 owner lock 的锁库也是 `.sqlite3`，但它不是作品数据库；初始化时
         // 它已经存在，不能参与备用数据库发现。
@@ -268,16 +315,17 @@ fn locate_database(root: &Path) -> Result<PathBuf, String> {
                 let busy: i64 = connection
                     .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
                     .map_err(|error| {
-                        format!(
-                            "无法合并备用作品数据库 {} 的 WAL：{error}",
-                            display_path(&candidate)
+                        AppError::internal(
+                            keys::errors::library::repository::discovery::locate_database::MSG_2,
                         )
+                        .with_param("value", display_path(&candidate))
+                        .with_param("error", error)
                     })?;
                 if busy != 0 {
-                    return Err(format!(
-                        "备用作品数据库 {} 正在使用，无法完成 WAL 合并",
-                        display_path(&candidate)
-                    ));
+                    return Err(AppError::internal(
+                        keys::errors::library::repository::discovery::locate_database::MSG_3,
+                    )
+                    .with_param("value", display_path(&candidate)));
                 }
             }
             matches
@@ -290,15 +338,20 @@ fn locate_database(root: &Path) -> Result<PathBuf, String> {
                     .map(|metadata| metadata.len() == 0)
                     .unwrap_or(false)
             {
-                fs::remove_file(&preferred)
-                    .map_err(|error| format!("无法移除空数据库占位文件：{error}"))?;
+                fs::remove_file(&preferred).map_err(|error| {
+                    AppError::internal(
+                        keys::errors::library::repository::discovery::locate_database::MSG_4,
+                    )
+                    .with_param("error", error)
+                })?;
                 remove_sqlite_sidecars(&preferred)?;
             }
             fs::rename(&candidate, &preferred).map_err(|error| {
-                format!(
-                    "无法迁移已发现的作品数据库 {}：{error}",
-                    display_path(&candidate)
+                AppError::internal(
+                    keys::errors::library::repository::discovery::locate_database::MSG_5,
                 )
+                .with_param("value", display_path(&candidate))
+                .with_param("error", error)
             })?;
             return Ok(preferred);
         }
@@ -308,16 +361,23 @@ fn locate_database(root: &Path) -> Result<PathBuf, String> {
         Ok(preferred)
     } else {
         let mut has_repository_content = false;
-        for entry in fs::read_dir(root).map_err(|error| format!("无法读取作品仓库内容：{error}"))?
-        {
-            let entry = entry.map_err(|error| format!("无法读取作品仓库内容：{error}"))?;
+        for entry in fs::read_dir(root).map_err(|error| {
+            AppError::io(keys::errors::library::repository::discovery::LOCATE_DATABASE)
+                .with_param("error", error)
+        })? {
+            let entry = entry.map_err(|error| {
+                AppError::io(keys::errors::library::repository::discovery::LOCATE_DATABASE)
+                    .with_param("error", error)
+            })?;
             if !is_runtime_artifact(root, &entry.path()) {
                 has_repository_content = true;
                 break;
             }
         }
         if has_repository_content {
-            Err("所选目录非空，且没有可读取的 Lilith Artworks 数据库".into())
+            Err(AppError::internal(
+                keys::errors::library::repository::discovery::locate_database::MSG_6,
+            ))
         } else {
             Ok(preferred)
         }
@@ -331,17 +391,18 @@ fn is_runtime_artifact(root: &Path, path: &Path) -> bool {
     crate::repository_lock::is_runtime_artifact(relative)
 }
 
-fn remove_sqlite_sidecars(database: &Path) -> Result<(), String> {
+fn remove_sqlite_sidecars(database: &Path) -> Result<(), AppError> {
     // 主文件是数据库本身；清单与 `database_files` 同一来源，含 `-journal`。
     for sidecar in storage::database_files(database).into_iter().skip(1) {
         match fs::remove_file(&sidecar) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
-                    "无法清理 SQLite sidecar {}：{error}",
-                    display_path(&sidecar)
-                ))
+                return Err(AppError::internal(
+                    keys::errors::library::repository::discovery::REMOVE_SQLITE_SIDECARS,
+                )
+                .with_param("value", display_path(&sidecar))
+                .with_param("error", error))
             }
         }
     }
@@ -355,20 +416,27 @@ fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
-fn validate_repository_root(root: &Path) -> Result<(), String> {
+fn validate_repository_root(root: &Path) -> Result<(), AppError> {
     if !root.is_absolute() {
-        return Err("作品仓库必须使用绝对目录路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_9,
+        ));
     }
     if root.parent().is_none() || root.file_name().is_none() {
-        return Err("不能把磁盘或文件系统根目录用作作品仓库".into());
+        return Err(AppError::internal(
+            keys::errors::app::settings::model::validate_settings::MSG_10,
+        ));
     }
     Ok(())
 }
 
-fn create_directories(root: &Path) -> Result<(), String> {
+fn create_directories(root: &Path) -> Result<(), AppError> {
     for relative in ["artworks", "temp"] {
-        fs::create_dir_all(root.join(relative))
-            .map_err(|error| format!("无法创建仓库目录 {relative}：{error}"))?;
+        fs::create_dir_all(root.join(relative)).map_err(|error| {
+            AppError::io(keys::errors::library::repository::discovery::CREATE_DIRECTORIES)
+                .with_param("relative", relative)
+                .with_param("error", error)
+        })?;
     }
     Ok(())
 }
@@ -388,7 +456,7 @@ mod tests {
 
         let error = open_existing(&root).unwrap_err();
 
-        assert!(error.contains("缺少数据库"));
+        assert!(error.to_string().contains("缺少数据库"));
         assert!(!database.exists());
     }
 
@@ -407,7 +475,7 @@ mod tests {
         drop(connection);
 
         let id_error = open_existing(&fixture.root).unwrap_err();
-        assert!(id_error.contains("不是有效 UUID"), "{id_error}");
+        assert!(id_error.to_string().contains("不是有效 UUID"), "{id_error}");
 
         let connection = open(&fixture.root).unwrap();
         connection
@@ -419,7 +487,10 @@ mod tests {
         drop(connection);
 
         let path_error = open_existing(&fixture.root).unwrap_err();
-        assert!(path_error.contains("仓库存储路径无效"), "{path_error}");
+        assert!(
+            path_error.to_string().contains("仓库存储路径无效"),
+            "{path_error}"
+        );
     }
 
     /// 检查点父节点名下的边按设计登记空路径（`delta_path = ''`），表示该边没有
@@ -485,7 +556,10 @@ mod tests {
         drop(connection);
 
         let error = open_existing(&fixture.root).unwrap_err();
-        assert!(error.contains("history_edges.delta_path 无效"), "{error}");
+        assert!(
+            error.to_string().contains("history_edges.delta_path 无效"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -502,7 +576,10 @@ mod tests {
             .unwrap();
         drop(connection);
         let device_error = open_existing(&fixture.root).unwrap_err();
-        assert!(device_error.contains("设备命名空间"), "{device_error}");
+        assert!(
+            device_error.to_string().contains("设备命名空间"),
+            "{device_error}"
+        );
 
         // 仓库内部路径同样拒绝；网络位置（NAS）放行，打开不因网络路径失败。
         let inside = fixture.root.join("artworks").join("artwork.bin");
@@ -515,7 +592,10 @@ mod tests {
             .unwrap();
         drop(connection);
         let inside_error = open_existing(&fixture.root).unwrap_err();
-        assert!(inside_error.contains("作品仓库内部"), "{inside_error}");
+        assert!(
+            inside_error.to_string().contains("作品仓库内部"),
+            "{inside_error}"
+        );
 
         let connection = open(&fixture.root).unwrap();
         connection

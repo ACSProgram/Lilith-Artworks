@@ -11,6 +11,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use crate::error::{keys, AppError};
 use crate::{
     cancel::CancelToken,
     cleanup,
@@ -36,27 +37,36 @@ const SOURCE_FINGERPRINT_VERSION: u8 = 2;
 #[derive(Debug)]
 pub(crate) enum BackupRunError {
     Cancelled,
-    Failed(String),
+    Failed(AppError),
 }
 
 impl std::fmt::Display for BackupRunError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Cancelled => formatter.write_str("备份操作已取消"),
-            Self::Failed(error) => formatter.write_str(error),
+            Self::Cancelled => write!(
+                formatter,
+                "{}",
+                crate::i18n::UiText::keyed(keys::errors::backup::worker::CANCELLED)
+            ),
+            Self::Failed(error) => error.fmt(formatter),
         }
     }
 }
 
-impl From<String> for BackupRunError {
-    fn from(error: String) -> Self {
+impl From<AppError> for BackupRunError {
+    fn from(error: AppError) -> Self {
         Self::Failed(error)
     }
 }
 
-impl From<&str> for BackupRunError {
-    fn from(error: &str) -> Self {
-        Self::Failed(error.into())
+impl From<BackupRunError> for AppError {
+    fn from(error: BackupRunError) -> Self {
+        match error {
+            BackupRunError::Cancelled => {
+                AppError::cancelled(keys::errors::backup::worker::CANCELLED)
+            }
+            BackupRunError::Failed(error) => error,
+        }
     }
 }
 
@@ -179,7 +189,7 @@ fn report_fallback(branch_id: &str, reason: QuickCheckFallback) {
 ///
 /// 路径资格错误（网络位置/设备命名空间）仍作为 `Err` 上报，与「宁可全量」的结论
 /// 区分开；资格判定由调度器负责记录原因，这里只兜底不触碰路径。
-fn quick_check(root: &Path, artwork_id: &str, branch_id: &str) -> Result<QuickCheck, String> {
+fn quick_check(root: &Path, artwork_id: &str, branch_id: &str) -> Result<QuickCheck, AppError> {
     let handle = ArtworkHandle::new(root, artwork_id)?;
     let branch = history::load_branch(&handle, branch_id)?;
     // 没有工作文件或还没有任何提交时无从比较，必须走全量路径建立基线。
@@ -187,7 +197,10 @@ fn quick_check(root: &Path, artwork_id: &str, branch_id: &str) -> Result<QuickCh
         return Ok(QuickCheck::Fallback(QuickCheckFallback::NoBaseline));
     }
     if let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path) {
-        return Err(reason);
+        return Err(
+            AppError::internal(keys::errors::backup::worker::SOURCE_PATH_REJECTED)
+                .with_param("reason", reason),
+        );
     }
     let Some((size, Some(expected))) = history::load_source_metadata(&handle, branch_id)? else {
         return Ok(QuickCheck::Fallback(QuickCheckFallback::NoBaseline));
@@ -230,7 +243,7 @@ pub(crate) fn quick_check_outcome(
     root: &Path,
     artwork_id: &str,
     branch_id: &str,
-) -> Result<QuickCheckOutcome, String> {
+) -> Result<QuickCheckOutcome, AppError> {
     match quick_check(root, artwork_id, branch_id)? {
         QuickCheck::Unchanged => {
             clear_fallback(branch_id);
@@ -258,9 +271,9 @@ fn ensure_source_unchanged(
     after: &SourceMetadata,
 ) -> Result<(), BackupRunError> {
     if before.length != after.length || before.modified != after.modified {
-        return Err(BackupRunError::Failed(
-            "工作文件在读取期间发生变化，本次提交已取消".into(),
-        ));
+        return Err(BackupRunError::Failed(AppError::conflict(
+            keys::errors::backup::worker::SOURCE_CHANGED,
+        )));
     }
     Ok(())
 }
@@ -275,13 +288,14 @@ fn create_snapshot<W>(
     writer: &mut W,
     options: ChunkWriteOptions,
     cancel: &CancelToken,
-) -> Result<ChunkFile, String>
+) -> Result<ChunkFile, AppError>
 where
     W: Write + Seek,
 {
     let task = ChunkTask::cancel(cancel);
-    ChunkFile::create(source, writer, ChunkingConfig::default(), options, &task)
-        .map_err(|error| format!("无法创建文件快照：{error}"))
+    ChunkFile::create(source, writer, ChunkingConfig::default(), options, &task).map_err(|error| {
+        AppError::io(keys::errors::backup::worker::CREATE_SNAPSHOT).with_param("error", error)
+    })
 }
 
 pub(crate) fn run_backup(
@@ -294,7 +308,9 @@ pub(crate) fn run_backup(
     options: ChunkWriteOptions,
 ) -> Result<BackupCommitResult, BackupRunError> {
     if note.chars().count() > 500 {
-        return Err(BackupRunError::Failed("提交备注不能超过 500 个字符".into()));
+        return Err(BackupRunError::Failed(AppError::invalid_input(
+            keys::errors::backup::worker::NOTE_TOO_LONG,
+        )));
     }
     let started = Instant::now();
     // 一次提交只在既有那条结果日志里多带分段耗时：这些边界覆盖了这条路径上
@@ -316,30 +332,32 @@ pub(crate) fn run_backup(
     history::ensure_directories(&handle)?;
     // 未选择工作文件的分支不参与备份：调度已跳过，这里兜底给出明确错误。
     if branch.source_path.trim().is_empty() {
-        return Err(BackupRunError::Failed(
-            "该分支未选择工作文件，无法创建备份".into(),
-        ));
+        return Err(BackupRunError::Failed(AppError::invalid_input(
+            keys::errors::backup::worker::NO_SOURCE_FILE,
+        )));
     }
     // 手动提交允许网络位置（NAS 是合法用法），但设备命名空间一律拒绝：这类路径
     // 指向的是设备对象而不是文件，打开它等同一次未经确认的原生对象访问。
     ensure_not_device_path(&branch.source_path, "分支工作文件").map_err(BackupRunError::Failed)?;
     let source_path = Path::new(&branch.source_path);
     let before = source_metadata(source_path)?;
-    let mut source =
-        File::open(source_path).map_err(|error| format!("无法打开分支工作文件：{error}"))?;
+    let mut source = File::open(source_path).map_err(|error| {
+        AppError::io(keys::errors::backup::worker::RUN_BACKUP).with_param("error", error)
+    })?;
     let artwork_directory = history::artwork_directory(&handle);
     let temp_directory = artwork_directory.join("temp");
-    let mut snapshot_temp = NamedTempFile::new_in(&temp_directory)
-        .map_err(|error| format!("无法创建 snapshot 临时文件：{error}"))?;
+    let mut snapshot_temp = NamedTempFile::new_in(&temp_directory).map_err(|error| {
+        AppError::io(keys::errors::backup::worker::run_backup::MSG_2).with_param("error", error)
+    })?;
     let prepare_ms = phase.elapsed().as_millis();
     phase = Instant::now();
     let snapshot = create_snapshot(&mut source, snapshot_temp.as_file_mut(), options, cancel)?;
     let snapshot_ms = phase.elapsed().as_millis();
     phase = Instant::now();
-    snapshot_temp
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("无法同步 snapshot：{error}"))?;
+    snapshot_temp.as_file().sync_all().map_err(|error| {
+        AppError::internal(keys::errors::backup::worker::run_backup::MSG_3)
+            .with_param("error", error)
+    })?;
     let snapshot_sync_ms = phase.elapsed().as_millis();
     phase = Instant::now();
     ensure_not_cancelled(cancel)?;
@@ -411,16 +429,19 @@ pub(crate) fn run_backup(
         let previous_snapshot = previous
             .snapshot_path
             .as_deref()
-            .ok_or("当前 head 缺少完整 snapshot")?;
+            .ok_or_else(|| AppError::internal(keys::errors::backup::worker::run_backup::MSG_4))?;
         let previous_path = handle.resolve(previous_snapshot)?;
-        let mut previous_file = File::open(&previous_path)
-            .map_err(|error| format!("无法打开当前 snapshot：{error}"))?;
-        let previous_chunk = ChunkFile::open(&mut previous_file)
-            .map_err(|error| format!("无法读取当前 snapshot：{error}"))?;
+        let mut previous_file = File::open(&previous_path).map_err(|error| {
+            AppError::io(keys::errors::backup::worker::run_backup::MSG_5).with_param("error", error)
+        })?;
+        let previous_chunk = ChunkFile::open(&mut previous_file).map_err(|error| {
+            AppError::io(keys::errors::backup::worker::run_backup::MSG_6).with_param("error", error)
+        })?;
         delta_input_bytes = snapshot.delta_payload_bytes(&previous_chunk);
         phase = Instant::now();
-        let mut temp = NamedTempFile::new_in(&temp_directory)
-            .map_err(|error| format!("无法创建 delta 临时文件：{error}"))?;
+        let mut temp = NamedTempFile::new_in(&temp_directory).map_err(|error| {
+            AppError::io(keys::errors::backup::worker::run_backup::MSG_7).with_param("error", error)
+        })?;
         let task = ChunkTask::cancel(cancel);
         snapshot
             .create_reverse_delta(
@@ -430,12 +451,16 @@ pub(crate) fn run_backup(
                 options,
                 &task,
             )
-            .map_err(|error| format!("无法创建反向增量：{error}"))?;
+            .map_err(|error| {
+                AppError::io(keys::errors::backup::worker::run_backup::MSG_8)
+                    .with_param("error", error)
+            })?;
         delta_ms = phase.elapsed().as_millis();
         phase = Instant::now();
-        temp.as_file()
-            .sync_all()
-            .map_err(|error| format!("无法同步 delta：{error}"))?;
+        temp.as_file().sync_all().map_err(|error| {
+            AppError::internal(keys::errors::backup::worker::run_backup::MSG_9)
+                .with_param("error", error)
+        })?;
         delta_sync_ms = phase.elapsed().as_millis();
         let final_path = artwork_directory
             .join("deltas")
@@ -443,7 +468,10 @@ pub(crate) fn run_backup(
         delta_size = Some(
             temp.as_file()
                 .metadata()
-                .map_err(|error| format!("无法读取 delta 大小：{error}"))?
+                .map_err(|error| {
+                    AppError::io(keys::errors::backup::worker::run_backup::MSG_10)
+                        .with_param("error", error)
+                })?
                 .len(),
         );
         delta_relative = Some(handle.logical_path(&final_path)?);
@@ -471,7 +499,10 @@ pub(crate) fn run_backup(
     }
 
     let snapshot_size = fs::metadata(&snapshot_final)
-        .map_err(|error| format!("无法读取 snapshot 大小：{error}"))?
+        .map_err(|error| {
+            AppError::io(keys::errors::backup::worker::run_backup::MSG_11)
+                .with_param("error", error)
+        })?
         .len();
     let commit = HistoryCommit {
         id: &history_id,
@@ -538,12 +569,14 @@ fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), BackupRunError> {
     }
 }
 
-fn source_metadata(path: &Path) -> Result<SourceMetadata, String> {
-    let metadata = path
-        .metadata()
-        .map_err(|error| format!("无法读取工作文件元数据：{error}"))?;
+fn source_metadata(path: &Path) -> Result<SourceMetadata, AppError> {
+    let metadata = path.metadata().map_err(|error| {
+        AppError::io(keys::errors::backup::worker::SOURCE_METADATA).with_param("error", error)
+    })?;
     if !metadata.is_file() {
-        return Err("分支工作路径不是普通文件".into());
+        return Err(AppError::internal(
+            keys::errors::backup::worker::source_metadata::MSG_2,
+        ));
     }
     Ok(SourceMetadata {
         length: metadata.len(),
@@ -552,10 +585,12 @@ fn source_metadata(path: &Path) -> Result<SourceMetadata, String> {
     })
 }
 
-fn publish_temp(temp: NamedTempFile, target: &Path, label: &str) -> Result<(), String> {
-    temp.persist_noclobber(target)
-        .map(|_| ())
-        .map_err(|error| format!("无法发布 {label} 文件：{}", error.error))
+fn publish_temp(temp: NamedTempFile, target: &Path, label: &str) -> Result<(), AppError> {
+    temp.persist_noclobber(target).map(|_| ()).map_err(|error| {
+        AppError::internal(keys::errors::backup::worker::PUBLISH_TEMP)
+            .with_param("label", label)
+            .with_param("value", error.error)
+    })
 }
 
 #[cfg(test)]
@@ -926,7 +961,7 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            matches!(error, BackupRunError::Failed(ref message) if message.contains("未选择工作文件")),
+            matches!(&error, BackupRunError::Failed(failure) if failure.text().key() == Some(keys::errors::backup::worker::NO_SOURCE_FILE.as_str())),
             "{error}"
         );
     }
@@ -1227,7 +1262,7 @@ mod tests {
             super::super::restore::scrub_history(&root, &CancelToken::standalone(), |_, _| {})
                 .unwrap_err();
 
-        assert!(error.contains("delta"), "{error}");
+        assert!(error.to_string().contains("delta"), "{error}");
     }
 
     #[test]
@@ -1452,8 +1487,14 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(restore_error.contains("snapshot"), "{restore_error}");
-        assert!(checkpoint_error.contains("snapshot"), "{checkpoint_error}");
+        assert!(
+            restore_error.to_string().contains("snapshot"),
+            "{restore_error}"
+        );
+        assert!(
+            checkpoint_error.to_string().contains("snapshot"),
+            "{checkpoint_error}"
+        );
         assert!(!output.exists());
     }
 
@@ -1569,7 +1610,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("无法创建文件快照"), "{error}");
+        assert!(error.to_string().contains("无法创建文件快照"), "{error}");
         assert!(
             writer.written() > 0 && writer.written() <= quota,
             "配额内的字节应已落盘：written={}",

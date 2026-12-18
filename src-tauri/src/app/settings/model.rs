@@ -5,6 +5,7 @@
 
 use std::{fs, io::Write, path::Path};
 
+use crate::error::{keys, AppError};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -273,42 +274,57 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<String>) {
     }
 }
 
-pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), String> {
+pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> {
     if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
-        return Err("主题设置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::VALIDATE_SETTINGS,
+        ));
     }
     if !matches!(
         settings.automatic_backup_check_mode.as_str(),
         "quick" | "full"
     ) {
-        return Err("自动备份检查方式设置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_2,
+        ));
     }
     if !matches!(
         settings.concurrency_level.as_str(),
         "low" | "medium" | "high"
     ) {
-        return Err("并发档位设置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_3,
+        ));
     }
     if !matches!(settings.content.density.as_str(), "comfortable" | "compact") {
-        return Err("内容密度设置无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_4,
+        ));
     }
     if !matches!(
         settings.pin_board.texture_cache_level.as_str(),
         "low" | "medium" | "high"
     ) {
-        return Err("素材板纹理缓存等级无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_5,
+        ));
     }
     if !(0.0..=crate::pin_board::arrange::MAX_GAP_RATIO)
         .contains(&settings.pin_board.arrangement_gap_ratio)
     {
-        return Err("素材板阵列间距超出允许范围".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_6,
+        ));
     }
     for (label, shortcut) in [
         ("锁定画板", &settings.pin_board.lock_shortcut),
         ("画板全屏", &settings.pin_board.fullscreen_shortcut),
     ] {
         if !shortcut_is_well_formed(shortcut) {
-            return Err(format!("素材板{label}快捷键格式无效"));
+            return Err(AppError::invalid_input(
+                keys::errors::app::settings::model::validate_settings::MSG_7,
+            )
+            .with_param("label", label));
         }
     }
     if settings.window.width < MIN_WINDOW_WIDTH
@@ -316,40 +332,59 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), String> {
         || settings.window.width > MAX_WINDOW_WIDTH
         || settings.window.height > MAX_WINDOW_HEIGHT
     {
-        return Err("窗口尺寸超出允许范围".into());
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::MSG_8,
+        ));
     }
     if !settings.repository_path.trim().is_empty() {
         let path = Path::new(settings.repository_path.trim());
         if !path.is_absolute() {
-            return Err("作品仓库必须使用绝对目录路径".into());
+            return Err(AppError::invalid_input(
+                keys::errors::app::settings::model::validate_settings::MSG_9,
+            ));
         }
         if path.parent().is_none() || path.file_name().is_none() {
-            return Err("不能把磁盘或文件系统根目录用作作品仓库".into());
+            return Err(AppError::invalid_input(
+                keys::errors::app::settings::model::validate_settings::MSG_10,
+            ));
         }
         if path.exists() && !path.is_dir() {
-            return Err("作品仓库路径不是目录".into());
+            return Err(AppError::invalid_input(
+                keys::errors::app::settings::model::validate_settings::MSG_11,
+            ));
         }
     }
     Ok(())
 }
 
-pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let parent = path.parent().ok_or("设置文件路径无效")?;
-    fs::create_dir_all(parent).map_err(|error| format!("无法创建设置目录：{error}"))?;
-    let mut temporary =
-        NamedTempFile::new_in(parent).map_err(|error| format!("无法创建临时设置：{error}"))?;
-    serde_json::to_writer_pretty(&mut temporary, value)
-        .map_err(|error| format!("无法序列化设置：{error}"))?;
-    temporary
-        .write_all(b"\n")
-        .map_err(|error| format!("无法写入设置：{error}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("无法同步设置：{error}"))?;
-    temporary
-        .persist(path)
-        .map_err(|error| format!("无法替换设置文件：{}", error.error))?;
+pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
+    let parent = path.parent().ok_or_else(|| {
+        AppError::invalid_input(keys::errors::app::settings::commands::OPEN_SETTINGS_DIRECTORY)
+    })?;
+    fs::create_dir_all(parent).map_err(|error| {
+        AppError::io(keys::errors::app::settings::model::WRITE_JSON_ATOMIC)
+            .with_param("error", error)
+    })?;
+    let mut temporary = NamedTempFile::new_in(parent).map_err(|error| {
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_2)
+            .with_param("error", error)
+    })?;
+    serde_json::to_writer_pretty(&mut temporary, value).map_err(|error| {
+        AppError::internal(keys::errors::app::settings::model::write_json_atomic::MSG_3)
+            .with_param("error", error)
+    })?;
+    temporary.write_all(b"\n").map_err(|error| {
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_4)
+            .with_param("error", error)
+    })?;
+    temporary.as_file().sync_all().map_err(|error| {
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_5)
+            .with_param("error", error)
+    })?;
+    temporary.persist(path).map_err(|error| {
+        AppError::internal(keys::errors::app::settings::model::write_json_atomic::MSG_6)
+            .with_param("value", error.error)
+    })?;
     Ok(())
 }
 
@@ -367,7 +402,7 @@ mod tests {
 
         settings.concurrency_level = "turbo".into();
         assert_eq!(
-            validate_settings(&settings).unwrap_err(),
+            validate_settings(&settings).unwrap_err().to_string(),
             "并发档位设置无效"
         );
 

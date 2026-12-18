@@ -12,16 +12,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::error::{keys, AppError};
 use crate::{
     app::{
         scheduling::{TaskBudget, TaskKind},
         AppState,
     },
     cancel::CancelToken,
-    history, repository_lock, storage,
+    history, storage,
 };
 
-use super::super::{runtime::ExclusiveRunError, verify_history_node, BackupState, BackupTaskKind};
+use super::super::{verify_history_node, BackupState, BackupTaskKind};
 use super::policy::{select_due_branch, IDLE_VERIFY_SILENCE_MS, UNAVAILABLE_BACKOFF};
 use super::{acquire_owner, OwnerAttempt};
 
@@ -116,10 +117,10 @@ pub(super) fn select_idle_verify(
 pub(super) enum VerifyBatchError {
     ShuttingDown,
     /// 其它进程占用仓库：本进程没有可等的信号，只能短退避后重试。
-    CrossProcessBusy(String),
+    CrossProcessBusy(AppError),
     /// 长任务配额在排队期间被取消或超时：不是退出也不是仓库故障，本轮让位后重试。
     QuotaUnavailable,
-    Infrastructure(String),
+    Infrastructure(AppError),
 }
 
 /// 本批累计的节点结论，跨作品共享。
@@ -210,7 +211,11 @@ pub(super) fn run_verify_batch(
                 counters.skipped_artworks += 1;
                 continue;
             }
-            Err(error) if error == repository_lock::BUSY_MESSAGE => {
+            Err(error)
+                if error
+                    .text()
+                    .has_key(crate::error::keys::errors::repository_lock::BUSY) =>
+            {
                 return Err(VerifyBatchError::CrossProcessBusy(error));
             }
             // 作品根被另一个仓库持有或作品本身不可读：跳过这个作品，不中止整批。
@@ -251,17 +256,29 @@ pub(super) fn run_verify_batch(
             Ok(()) => {
                 state.set_idle_verify_cursor(Some(artwork_id.as_str()));
             }
-            Err(ExclusiveRunError::ShuttingDown) => {
+            Err(error) if error.code() == crate::error::ErrorCode::ShuttingDown => {
                 return Err(VerifyBatchError::ShuttingDown);
             }
             // 配额排队被取消或超时只说明这一批没排上，不能当成退出信号让调度线程结束。
-            Err(ExclusiveRunError::Cancelled | ExclusiveRunError::TimedOut) => {
+            Err(error)
+                if matches!(
+                    error.text().key(),
+                    Some(k) if k == crate::error::keys::errors::common::OPERATION_CANCELLED.as_str()
+                        || k == crate::error::keys::errors::common::LONG_TASK_QUOTA_TIMEOUT.as_str()
+                ) =>
+            {
                 return Err(VerifyBatchError::QuotaUnavailable);
             }
-            Err(ExclusiveRunError::State(error)) => {
+            Err(error)
+                if matches!(
+                    error.text().key(),
+                    Some(k) if k == crate::error::keys::errors::backup::runtime::OPERATION_LOCK_POISONED.as_str()
+                        || k == crate::error::keys::errors::backup::runtime::ARTWORK_OPERATION_LOCK_POISONED.as_str()
+                ) =>
+            {
                 return Err(VerifyBatchError::Infrastructure(error));
             }
-            Err(ExclusiveRunError::Operation(error)) => {
+            Err(error) => {
                 // 单个作品的结论写入失败：记日志后接着处理其它作品，不让一个坏作品
                 // 卡住整仓的完整性检查。
                 log::warn!("idle integrity check failed on artwork {artwork_id}: {error}");
@@ -311,7 +328,7 @@ fn verify_artwork(
     started: Instant,
     gate: &mut GateProbe,
     counters: &mut BatchCounters,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let remaining = budget
         .idle_verify_batch_nodes
         .saturating_sub(counters.checked as usize);
@@ -424,13 +441,13 @@ fn verify_artwork(
 fn writer_for<'a>(
     writer: &'a mut Option<history::VerificationWriter>,
     handle: &storage::ArtworkHandle,
-) -> Result<&'a mut history::VerificationWriter, String> {
+) -> Result<&'a mut history::VerificationWriter, AppError> {
     if writer.is_none() {
         *writer = Some(history::VerificationWriter::open(handle)?);
     }
     writer
         .as_mut()
-        .ok_or_else(|| "校验结论写入器不可用（内部错误，请报告该缺陷）".to_owned())
+        .ok_or_else(|| AppError::internal(keys::errors::backup::scheduler::idle::WRITER_FOR))
 }
 
 /// 一批内两次根库检查（仓库静默与到期自动备份）的最小间隔。
@@ -468,7 +485,7 @@ fn verify_batch_gate_open(
     had_due_backup: bool,
     task_cancel: Option<&CancelToken>,
     probe: &mut GateProbe,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     if !app_state.idle_integrity_check_enabled()
         || !state.window_idle()
         || state.should_yield_background()
@@ -491,7 +508,7 @@ fn verify_batch_gate_open(
     Ok(probe.history_quiet && !probe.backup_due)
 }
 
-fn automatic_backup_due(root: &Path, state: &BackupState, now: i64) -> Result<bool, String> {
+fn automatic_backup_due(root: &Path, state: &BackupState, now: i64) -> Result<bool, AppError> {
     let branches = history::list_scheduled(root)?;
     Ok(select_due_branch(branches, now, state).0.is_some())
 }

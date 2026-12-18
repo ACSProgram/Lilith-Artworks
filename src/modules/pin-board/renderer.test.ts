@@ -833,6 +833,19 @@ describe("pin-board renderer finalize", () => {
     expect(renderer.onError).not.toHaveBeenCalled();
   });
 
+  it("does not infer a busy repository from the Chinese message alone", async () => {
+    const finalizePinBoard = vi
+      .spyOn(pinBoardApi, "finalizePinBoard")
+      .mockRejectedValue(new Error("仓库正在写入，请稍后重试"));
+    const renderer = finalizeRenderer();
+
+    await expect(renderer.finalize()).resolves.toBe(false);
+
+    expect(finalizePinBoard).toHaveBeenCalledOnce();
+    expect(renderer.finalized).toBe(false);
+    expect(renderer.onError).toHaveBeenCalledOnce();
+  });
+
   it("reports a non-busy settlement failure without retrying", async () => {
     const finalizePinBoard = vi
       .spyOn(pinBoardApi, "finalizePinBoard")

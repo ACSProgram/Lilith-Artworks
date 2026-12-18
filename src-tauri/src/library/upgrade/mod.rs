@@ -22,6 +22,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+use crate::error::{keys, AppError};
 use std::{fs, path::Path};
 
 use serde::Serialize;
@@ -66,15 +67,16 @@ pub(crate) enum UpgradeAction {
 }
 
 impl UpgradeAction {
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: &str) -> Result<Self, AppError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "status" => Ok(Self::Status),
             "build" => Ok(Self::Build),
             "rollback" => Ok(Self::Rollback),
             "continue" => Ok(Self::Continue),
-            other => Err(format!(
-                "--upgrade-decision 只接受 status/build/rollback/continue，收到 {other:?}"
-            )),
+            other => Err(AppError::invalid_input(
+                keys::errors::library::upgrade::r#mod::INVALID_ACTION,
+            )
+            .with_param("other", format!("{other:?}"))),
         }
     }
 }
@@ -165,22 +167,27 @@ pub(crate) fn run(
     request: &UpgradeRequest,
     progress: &dyn Fn(&str, u64, u64),
     cancel: &CancelToken,
-) -> Result<UpgradeReport, String> {
+) -> Result<UpgradeReport, AppError> {
     if !root.is_dir() {
-        return Err("作品仓库目录不存在".into());
+        return Err(AppError::internal(
+            keys::errors::library::upgrade::r#mod::ROOT_MISSING,
+        ));
     }
     let version = storage::repository_schema_version(root)?;
     if version > TARGET_SCHEMA_VERSION {
-        return Err(format!(
-            "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}），已拒绝升级"
-        ));
+        return Err(AppError::repository_invalid(
+            keys::errors::library::upgrade::r#mod::NEWER_SCHEMA,
+        )
+        .with_param("version", version));
     }
 
     match request.action {
         UpgradeAction::Status => return status_report(root, version),
         UpgradeAction::Rollback => {
             if version == TARGET_SCHEMA_VERSION {
-                return Err("升级已经提交，不能回退；旧根库只在自检窗口内保留".into());
+                return Err(AppError::conflict(
+                    keys::errors::library::upgrade::r#mod::ALREADY_COMMITTED_NO_ROLLBACK,
+                ));
             }
             return rollback(root, request);
         }
@@ -188,10 +195,9 @@ pub(crate) fn run(
     }
 
     if request.action == UpgradeAction::Continue && !request.delete_old_version {
-        return Err(
-            "继续并删除旧版会放弃失败作品的历史与发布记录；必须显式传入 --delete-old-version"
-                .into(),
-        );
+        return Err(AppError::invalid_input(
+            keys::errors::library::upgrade::r#mod::CONTINUE_NEEDS_DELETE_OLD,
+        ));
     }
     if version == TARGET_SCHEMA_VERSION {
         return already_upgraded(root, request, progress);
@@ -204,7 +210,7 @@ pub(crate) fn run(
         .unwrap_or_else(storage::new_id);
     let lease =
         MaintenanceLease::acquire(root, "upgrade", &batch_id, request.take_over_expired_lease)
-            .map_err(|error| error.user_message())?;
+            .map_err(|error| error.into_app_error())?;
 
     // 进入租约后再清理构建阶段的中断残留，避免与另一个执行器竞争。
     state::cleanup_stale_residue(root)?;
@@ -219,16 +225,18 @@ pub(crate) fn run(
 
     if let Some(staging) = existing {
         if staging.done.is_some() {
-            return Err("升级完成标记存在但根库仍是旧版本；请检查仓库后再试".into());
+            return Err(AppError::internal(
+                keys::errors::library::upgrade::r#mod::DONE_MARKER_ROOT_OLD,
+            ));
         }
-        let mut current = staging
-            .state
-            .clone()
-            .ok_or("升级暂存缺少状态文件；请先回退清理后重试")?;
+        let mut current = staging.state.clone().ok_or(AppError::internal(
+            keys::errors::library::upgrade::r#mod::STAGING_MISSING_STATE,
+        ))?;
         if current.source_root != source_root {
             log::warn!(
-                "升级暂存已过期：源根库指纹在构建后被修改，废弃暂存并重新构建；batch={}",
-                staging.batch_id
+                "{}",
+                crate::i18n::UiText::keyed(keys::errors::library::upgrade::r#mod::STAGING_EXPIRED)
+                    .with_param("batch", &staging.batch_id)
             );
             // 提交已开始时暂存里记着已移进 `artworks/` 的作品库：丢弃暂存前先清掉它们，
             // 否则重建后的提交会撞上残留的作品库，而线索随暂存一起消失。
@@ -260,7 +268,9 @@ pub(crate) fn run(
                         state::save_state(&staging.directory, &current)?;
                     }
                     if current.authorization.is_none() {
-                        return Err("升级暂存没有提交授权；请回退后重新升级".into());
+                        return Err(AppError::conflict(
+                            keys::errors::library::upgrade::r#mod::STAGING_NO_AUTH,
+                        ));
                     }
                     return commit(root, staging, current, request, progress, &lease);
                 }
@@ -275,7 +285,10 @@ pub(crate) fn run(
                     report.migrated = current.migrated.clone();
                     report.failed = current.failed.clone();
                     report.notes.push(
-                        "上次提交未完成且无法确认授权，已清理已移动的作品库；旧仓库未变".into(),
+                        crate::i18n::UiText::keyed(
+                            keys::errors::library::upgrade::r#mod::PREVIOUS_COMMIT_UNAUTHORIZED,
+                        )
+                        .to_string(),
                     );
                     return Ok(report);
                 }
@@ -359,18 +372,19 @@ pub(crate) fn run(
 /// 只读探测入口：报告当前版本、暂存阶段与需要决策的失败作品，不写任何东西。
 ///
 /// 开始界面用它区分「旧版本可直接升级」与「上次升级停在待决策/待提交」。
-pub(crate) fn status(root: &Path) -> Result<UpgradeReport, String> {
+pub(crate) fn status(root: &Path) -> Result<UpgradeReport, AppError> {
     let version = storage::repository_schema_version(root)?;
     if version > TARGET_SCHEMA_VERSION {
-        return Err(format!(
-            "作品仓库由更新版本的 Lilith Artworks 创建（schema v{version}），已拒绝升级"
-        ));
+        return Err(AppError::repository_invalid(
+            keys::errors::library::upgrade::r#mod::NEWER_SCHEMA,
+        )
+        .with_param("version", version));
     }
     status_report(root, version)
 }
 
 /// 只读状态：当前版本、暂存阶段与需要决策的失败作品。
-fn status_report(root: &Path, version: i64) -> Result<UpgradeReport, String> {
+fn status_report(root: &Path, version: i64) -> Result<UpgradeReport, AppError> {
     let staging = state::find_staging(root)?;
     let mut report = UpgradeReport::new(UpgradeStatus::Status);
     report.target_version = TARGET_SCHEMA_VERSION;
@@ -410,9 +424,12 @@ fn status_report(root: &Path, version: i64) -> Result<UpgradeReport, String> {
                 committed: true,
             });
         } else {
-            report
-                .notes
-                .push("检测到没有状态文件的升级暂存；启动清理会删除它".into());
+            report.notes.push(
+                crate::i18n::UiText::keyed(
+                    keys::errors::library::upgrade::r#mod::ORPHAN_STAGING_NOTE,
+                )
+                .to_string(),
+            );
         }
     }
     if version == TARGET_SCHEMA_VERSION {
@@ -426,7 +443,7 @@ fn status_report(root: &Path, version: i64) -> Result<UpgradeReport, String> {
     Ok(report)
 }
 
-fn failed_artworks_in_root(root: &Path) -> Result<Vec<UpgradeFailure>, String> {
+fn failed_artworks_in_root(root: &Path) -> Result<Vec<UpgradeFailure>, AppError> {
     let connection = storage::open_repository(root)?;
     let mut statement = connection
         .prepare(
@@ -452,7 +469,7 @@ fn already_upgraded(
     root: &Path,
     request: &UpgradeRequest,
     progress: &dyn Fn(&str, u64, u64),
-) -> Result<UpgradeReport, String> {
+) -> Result<UpgradeReport, AppError> {
     let active = state::read_root_batch_id(root)?;
     let mut staging = state::find_staging(root)?;
     // 根库已经替换、但进程在写 done.json 之前中断：以根库批次标识为准补写标记。
@@ -508,7 +525,13 @@ fn already_upgraded(
                     match state::cleanup_committed(root) {
                         Ok(removed) if removed > 0 => report.old_root_kept = false,
                         Ok(_) => {}
-                        Err(error) => report.notes.push(format!("清理旧根库备份失败：{error}")),
+                        Err(error) => report.notes.push(
+                            crate::i18n::UiText::keyed(
+                                keys::errors::library::upgrade::r#mod::CLEANUP_BACKUP_FAILED,
+                            )
+                            .with_param("error", error)
+                            .to_string(),
+                        ),
                     }
                 }
             }
@@ -521,14 +544,14 @@ fn already_upgraded(
     Ok(report)
 }
 
-fn rollback(root: &Path, request: &UpgradeRequest) -> Result<UpgradeReport, String> {
+fn rollback(root: &Path, request: &UpgradeRequest) -> Result<UpgradeReport, AppError> {
     let Some(staging) = state::find_staging(root)? else {
         return Ok(UpgradeReport::new(UpgradeStatus::NothingToRollBack));
     };
     let batch_id = staging.batch_id.clone();
     let lease =
         MaintenanceLease::acquire(root, "upgrade", &batch_id, request.take_over_expired_lease)
-            .map_err(|error| error.user_message())?;
+            .map_err(|error| error.into_app_error())?;
     let Some(staging) = state::find_staging(root)? else {
         return Ok(UpgradeReport::new(UpgradeStatus::NothingToRollBack));
     };
@@ -550,7 +573,7 @@ fn rollback_staging(
     staging: &Staging,
     current: Option<&UpgradeState>,
     lease: &MaintenanceLease,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     // 删除已移动的作品库同样是破坏性步骤：租约被别人接管时必须先停手。
     lease.checkpoint()?;
     if let Some(current) = current {
@@ -592,26 +615,34 @@ fn discard_staging(
     staging: &Staging,
     current: &UpgradeState,
     lease: &MaintenanceLease,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     lease.checkpoint()?;
     let mut problems = Vec::new();
     for artwork_id in moved_artwork_candidates(current) {
         if let Err(error) = remove_moved_artwork_database(root, artwork_id) {
             log::warn!("丢弃升级暂存时无法清理作品 {artwork_id} 的作品库：{error}");
-            problems.push(format!("作品 {artwork_id} 的作品库未清理（{error}）"));
+            problems.push(
+                crate::i18n::UiText::keyed(keys::errors::library::upgrade::r#mod::DISCARD_PARTIAL)
+                    .with_param("artworkId", artwork_id)
+                    .with_param("error", error)
+                    .to_string(),
+            );
         }
     }
     if let Err(error) = state::remove_staging(&staging.directory) {
-        problems.push(error);
+        problems.push(error.to_string());
     }
     if problems.is_empty() {
         Ok(())
     } else {
-        Err(format!("升级残留未能全部清理：{}", problems.join("；")))
+        Err(
+            AppError::internal(keys::errors::library::upgrade::r#mod::DISCARD_RESIDUE)
+                .with_param("problems", problems.join("；")),
+        )
     }
 }
 
-fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), String> {
+fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), AppError> {
     let path = storage::artwork_database_path(root, artwork_id)?;
     if !path.is_file() {
         return Ok(());
@@ -656,7 +687,7 @@ fn build_staging(
     total: usize,
     progress: &dyn Fn(&str, u64, u64),
     cancel: &CancelToken,
-) -> Result<schema::SplitReport, String> {
+) -> Result<schema::SplitReport, AppError> {
     let source_database = storage::database_path(root);
     let working_copy = directory.join(WORKING_COPY_FILE_NAME);
     let v6_source = if source_version == CURRENT_SOURCE_VERSION {
@@ -706,9 +737,11 @@ fn commit(
     request: &UpgradeRequest,
     progress: &dyn Fn(&str, u64, u64),
     lease: &MaintenanceLease,
-) -> Result<UpgradeReport, String> {
+) -> Result<UpgradeReport, AppError> {
     if current.authorization.is_none() {
-        return Err("升级暂存没有提交授权；请回退后重新升级".into());
+        return Err(AppError::conflict(
+            keys::errors::library::upgrade::r#mod::STAGING_NO_AUTH,
+        ));
     }
 
     progress("核对源仓库", 0, 1);
@@ -718,9 +751,10 @@ fn commit(
             .err()
             .map(|error| format!("；{error}"))
             .unwrap_or_default();
-        return Err(format!(
-            "旧仓库在暂存后被修改，升级暂存已废弃；请重新运行升级（不会用旧快照覆盖新写入）{residue}"
-        ));
+        return Err(
+            AppError::conflict(keys::errors::library::upgrade::r#mod::SOURCE_MODIFIED)
+                .with_param("residue", residue),
+        );
     }
     progress("核对源仓库", 1, 1);
 
@@ -732,10 +766,11 @@ fn commit(
             .err()
             .map(|error| format!("；{error}"))
             .unwrap_or_default();
-        return Err(format!(
-            "升级期间检测到作品载荷发生变化（{}），已中止提交；旧仓库未变{residue}",
-            changed.join("、")
-        ));
+        return Err(
+            AppError::conflict(keys::errors::library::upgrade::r#mod::PAYLOAD_CHANGED)
+                .with_param("changed", changed.join("、"))
+                .with_param("residue", residue),
+        );
     }
     progress("核对作品载荷", 1, 1);
 
@@ -792,9 +827,10 @@ fn commit(
         platform_file::replace_file_with_backup(&target, &replacement, &backup)
     };
     if let Err(error) = replaced {
-        return Err(format!(
-            "替换根库失败；旧仓库未变，已移动的作品库可在下次启动或回退时清理：{error}"
-        ));
+        return Err(
+            AppError::io(keys::errors::library::upgrade::r#mod::REPLACE_ROOT_FAILED)
+                .with_param("error", error),
+        );
     }
     progress("替换根库", 1, 1);
     fault::hit(fault::AFTER_REPLACE)?;
@@ -850,14 +886,20 @@ fn commit(
     Ok(report)
 }
 
-fn move_artwork_database(root: &Path, staging: &Staging, artwork_id: &str) -> Result<(), String> {
+fn move_artwork_database(root: &Path, staging: &Staging, artwork_id: &str) -> Result<(), AppError> {
     let source = staging.artwork_database_path(artwork_id);
     if !source.is_file() {
-        return Err(format!("升级暂存缺少作品 {artwork_id} 的作品库"));
+        return Err(AppError::internal(
+            keys::errors::library::upgrade::r#mod::STAGING_MISSING_ARTWORK_DB,
+        )
+        .with_param("artworkId", artwork_id));
     }
     let directory = storage::artwork_directory(root, artwork_id)?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("无法创建作品 {artwork_id} 的目录：{error}"))?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::r#mod::CREATE_ARTWORK_DIR_FAILED)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+    })?;
     let destination = storage::artwork_database_path(root, artwork_id)?;
     if destination.exists() {
         // 上次提交已经移动过（状态文件可能来不及记录，或记录后被中断）。核对身份即可，
@@ -865,15 +907,18 @@ fn move_artwork_database(root: &Path, staging: &Staging, artwork_id: &str) -> Re
         storage::open_artwork_database(&destination, artwork_id, None)?;
         return Ok(());
     }
-    fs::rename(&source, &destination)
-        .map_err(|error| format!("无法把作品 {artwork_id} 的作品库移入仓库目录：{error}"))
+    fs::rename(&source, &destination).map_err(|error| {
+        AppError::io(keys::errors::library::upgrade::r#mod::MOVE_ARTWORK_DB_FAILED)
+            .with_param("artworkId", artwork_id)
+            .with_param("error", error)
+    })
 }
 
 fn ensure_disk_space(
     root: &Path,
     source_version: i64,
     source_root: &DatabaseFingerprint,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let Some(available) = platform_file::available_bytes(root) else {
         log::warn!("无法读取目标卷可用空间，跳过升级磁盘预检");
         return Ok(());
@@ -893,24 +938,26 @@ fn ensure_disk_space(
         .saturating_add(source_bytes)
         .saturating_add(DISK_SPACE_MARGIN_BYTES);
     if available < required {
-        return Err(format!(
-            "升级所需磁盘空间不足：预计需要 {} MiB，目标卷可用 {} MiB；请清理空间后重试",
-            required / (1024 * 1024),
-            available / (1024 * 1024)
-        ));
+        return Err(
+            AppError::io(keys::errors::library::upgrade::r#mod::DISK_SPACE_INSUFFICIENT)
+                .with_param("required", required / (1024 * 1024))
+                .with_param("available", available / (1024 * 1024)),
+        );
     }
     Ok(())
 }
 
-fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), String> {
+fn ensure_not_cancelled(cancel: &CancelToken) -> Result<(), AppError> {
     if cancel.is_cancelled() {
-        Err("升级已取消".into())
+        Err(AppError::cancelled(
+            keys::errors::library::upgrade::r#mod::CANCELLED,
+        ))
     } else {
         Ok(())
     }
 }
 
-fn checkpoint_database(database: &Path) -> Result<(), String> {
+fn checkpoint_database(database: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(database)?;
     let (busy, _log, _checkpointed): (i64, i64, i64) = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -919,10 +966,10 @@ fn checkpoint_database(database: &Path) -> Result<(), String> {
         .map_err(storage::database_error)?;
     drop(connection);
     if busy != 0 {
-        return Err(format!(
-            "数据库 WAL 无法合并（仍有连接占用）：{}",
-            crate::platform::path::display_path(database)
-        ));
+        return Err(
+            AppError::io(keys::errors::library::upgrade::r#mod::WAL_CHECKPOINT_BUSY)
+                .with_param("database", crate::platform::path::display_path(database)),
+        );
     }
     remove_sidecars(database);
     Ok(())
@@ -940,10 +987,12 @@ fn remove_sidecars(database: &Path) {
 ///
 /// 投影重放失败只记日志：待投影行仍在，下一次打开或后台修复会继续收敛；自检的通过
 /// 判据是数据可读，不是投影瞬时最新。
-pub(crate) fn self_check(root: &Path) -> Result<(), String> {
+pub(crate) fn self_check(root: &Path) -> Result<(), AppError> {
     fault::hit(fault::SELF_CHECK)?;
     if storage::repository_schema_version(root)? != TARGET_SCHEMA_VERSION {
-        return Err("自检只适用于已升级的 v7 仓库".into());
+        return Err(AppError::internal(
+            keys::errors::library::upgrade::r#mod::SELF_CHECK_NOT_V7,
+        ));
     }
     super::validate_v7_repository(root)?;
     super::list_tree(root)?;
@@ -954,11 +1003,11 @@ pub(crate) fn self_check(root: &Path) -> Result<(), String> {
 }
 
 /// 启动清理入口：删除没有状态文件、没有完成标记或停在构建阶段的暂存。
-pub(crate) fn cleanup_stale_residue(root: &Path) -> Result<usize, String> {
+pub(crate) fn cleanup_stale_residue(root: &Path) -> Result<usize, AppError> {
     state::cleanup_stale_residue(root)
 }
 
 /// 自检通过、正常退出时调用：删除与当前根库批次标识一致的完成暂存。
-pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, String> {
+pub(crate) fn cleanup_committed(root: &Path) -> Result<usize, AppError> {
     state::cleanup_committed(root)
 }

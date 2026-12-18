@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    fmt,
     fs::{self, File},
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -10,6 +9,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
+use crate::error::{keys, AppError};
 use crate::platform::path::{
     display_path, equivalence_key, path_namespace, source_path_key, storage_root_key, PathNamespace,
 };
@@ -162,12 +162,16 @@ fn accumulate_managed_directory(directory: &Path, usage: &mut ManagedUsage) {
 ///
 /// junction 不需要单独判定：它是 name-surrogate 重解析点，Rust 的
 /// `FileType::is_symlink()` 对它同样为真，`symlink_metadata` 也不跟随它。
-pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>, AppError> {
     let database = artwork_root.join(ARTWORK_DATABASE_NAME);
-    let metadata =
-        fs::symlink_metadata(&database).map_err(|error| format!("无法读取作品库文件：{error}"))?;
+    let metadata = fs::symlink_metadata(&database).map_err(|error| {
+        AppError::io(keys::errors::storage::MANAGED_PAYLOAD_FILES).with_param("error", error)
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(format!("作品库不是普通文件：{}", display_path(&database)));
+        return Err(
+            AppError::internal(keys::errors::storage::managed_payload_files::MSG_2)
+                .with_param("value", display_path(&database)),
+        );
     }
     let mut files = Vec::new();
     // 只走目录型条目，跳过写入过程的暂存目录 `temp/`。
@@ -180,10 +184,10 @@ pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>,
             continue;
         };
         if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "作品包含不受支持的符号链接：{}",
-                display_path(&path)
-            ));
+            return Err(
+                AppError::internal(keys::errors::storage::managed_payload_files::MSG_3)
+                    .with_param("value", display_path(&path)),
+            );
         }
         if metadata.is_dir() {
             collect_managed_files(&path, &mut files)?;
@@ -194,21 +198,27 @@ pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>,
     Ok(files)
 }
 
-fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), AppError> {
     let mut entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取作品目录：{error}"))?
+        .map_err(|error| {
+            AppError::io(keys::errors::cleanup::COLLECT_SCAN_FILES).with_param("error", error)
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("无法读取作品目录项：{error}"))?;
+        .map_err(|error| {
+            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+                .with_param("error", error)
+        })?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("无法读取作品目录项属性：{error}"))?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            AppError::io(keys::errors::storage::COLLECT_MANAGED_FILES).with_param("error", error)
+        })?;
         if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "作品包含不受支持的符号链接：{}",
-                display_path(&path)
-            ));
+            return Err(
+                AppError::internal(keys::errors::storage::managed_payload_files::MSG_3)
+                    .with_param("value", display_path(&path)),
+            );
         }
         if metadata.is_dir() {
             let name = path.file_name().and_then(|name| name.to_str());
@@ -243,11 +253,17 @@ fn is_database_sidecar_name(name: &str) -> bool {
 /// 移除目录本身。作品锁库只是本应用的运行时产物，留在已清理干净的作品根里不该让
 /// 文件夹永远判不空；清理执行时会把它们一并删掉。非 UTF-8 名字按“有内容”处理，
 /// 宁可保留目录。
-pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Result<bool, String> {
-    let entries = fs::read_dir(directory)
-        .map_err(|error| format!("无法读取文件夹 {}：{error}", display_path(directory)))?;
+pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Result<bool, AppError> {
+    let entries = fs::read_dir(directory).map_err(|error| {
+        AppError::io(keys::errors::storage::DIRECTORY_IS_EMPTY_IGNORING_SYSTEM_FILES)
+            .with_param("value", display_path(directory))
+            .with_param("error", error)
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("无法读取文件夹内容：{error}"))?;
+        let entry = entry.map_err(|error| {
+            AppError::io(keys::errors::storage::directory_is_empty_ignoring_system_files::MSG_2)
+                .with_param("error", error)
+        })?;
         let name = entry.file_name();
         match name.to_str() {
             Some(name)
@@ -277,7 +293,7 @@ fn internal_artwork_directory(root: &Path, artwork_id: &str) -> PathBuf {
 /// 作品根：库内是 `artworks/<id>/`，外置是根库 `artworks.storage_root` 记录的绝对路径。
 ///
 /// 判据只有 `storage_root` 是否为 `NULL`，不根据目录是否存在去猜。
-pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> Result<PathBuf, AppError> {
     let storage_root = with_artwork_roots(root, |session| session.roots.get(artwork_id).cloned())?;
     Ok(match storage_root {
         Some(Some(storage_root)) => PathBuf::from(storage_root),
@@ -287,7 +303,7 @@ pub(crate) fn artwork_directory(root: &Path, artwork_id: &str) -> Result<PathBuf
     })
 }
 
-pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> Result<PathBuf, AppError> {
     Ok(artwork_directory(root, artwork_id)?.join(ARTWORK_DATABASE_NAME))
 }
 
@@ -296,7 +312,7 @@ pub(crate) fn artwork_database_path(root: &Path, artwork_id: &str) -> Result<Pat
 /// 库内作品仍来自 `artworks/<id>/`；外置作品来自根库 `storage_root`。两种来源合并成
 /// 一个列表，作品 `temp/` 清扫与垃圾扫描不再各自判断来源。v6 单库没有 `storage_root`，
 /// 直接枚举 `artworks/` 下的目录，ID 取目录名。
-pub(crate) fn artwork_root_entries(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+pub(crate) fn artwork_root_entries(root: &Path) -> Result<Vec<(String, PathBuf)>, AppError> {
     let mut entries = with_artwork_roots(root, |session| {
         if session.schema_version == SPLIT_SCHEMA_VERSION {
             session
@@ -363,7 +379,7 @@ fn lock_artwork_root_cache() -> std::sync::MutexGuard<'static, Option<ArtworkRoo
 fn load_artwork_root_session(
     root: &Path,
     repository: String,
-) -> Result<ArtworkRootSession, String> {
+) -> Result<ArtworkRootSession, AppError> {
     let connection = open_repository(root)?;
     let schema_version: i64 = connection
         .query_row(
@@ -398,7 +414,7 @@ fn load_artwork_root_session(
 fn with_artwork_roots<T>(
     root: &Path,
     read: impl FnOnce(&ArtworkRootSession) -> T,
-) -> Result<T, String> {
+) -> Result<T, AppError> {
     let repository = equivalence_key(display_path(root).trim_end_matches(['\\', '/']));
     let mut cache = lock_artwork_root_cache();
     let needs_load = cache
@@ -434,12 +450,11 @@ pub(crate) fn logical_path_in_artwork(
     artwork_root: &Path,
     artwork_id: &str,
     physical: &Path,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let relative = physical.strip_prefix(artwork_root).map_err(|_| {
-        format!(
-            "文件 {} 不在作品 {artwork_id} 的作品根内",
-            display_path(physical)
-        )
+        AppError::internal(keys::errors::storage::LOGICAL_PATH_IN_ARTWORK)
+            .with_param("value", display_path(physical))
+            .with_param("artworkId", artwork_id)
     })?;
     let relative = relative.to_string_lossy().replace('\\', "/");
     if relative.is_empty() {
@@ -455,15 +470,17 @@ pub(crate) fn resolve_artwork_logical_path(
     artwork_root: &Path,
     artwork_id: &str,
     logical: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     validate_repository_relative_path(logical)?;
     let prefix = format!("artworks/{artwork_id}");
     let rest = if logical == prefix {
         ""
     } else {
-        logical
-            .strip_prefix(&format!("{prefix}/"))
-            .ok_or_else(|| format!("路径 {logical} 不属于作品 {artwork_id}"))?
+        logical.strip_prefix(&format!("{prefix}/")).ok_or_else(|| {
+            AppError::internal(keys::errors::storage::RESOLVE_ARTWORK_LOGICAL_PATH)
+                .with_param("logical", logical)
+                .with_param("artworkId", artwork_id)
+        })?
     };
     if rest.is_empty() {
         return Ok(artwork_root.to_path_buf());
@@ -479,20 +496,24 @@ pub(crate) fn resolve_managed_artwork_path(
     artwork_root: &Path,
     artwork_id: &str,
     logical: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     let prefix = format!("artworks/{artwork_id}/");
-    let rest = logical
-        .strip_prefix(&prefix)
-        .ok_or_else(|| "作品清理路径必须位于作品根内".to_owned())?;
+    let rest = logical.strip_prefix(&prefix).ok_or_else(|| {
+        AppError::invalid_input(keys::errors::storage::RESOLVE_MANAGED_ARTWORK_PATH)
+    })?;
     let first = rest.split('/').next().unwrap_or_default();
     if !is_managed_artwork_entry(first) {
-        return Err("作品清理路径超出受管条目范围".into());
+        return Err(AppError::invalid_input(
+            keys::errors::storage::resolve_managed_artwork_path::MSG_2,
+        ));
     }
     let path = resolve_artwork_logical_path(artwork_root, artwork_id, logical)?;
     if let Ok(root) = artwork_root.canonicalize() {
         if let Ok(canonical) = path.canonicalize() {
             if canonical != root && !canonical.starts_with(&root) {
-                return Err("作品清理路径越出作品根边界".into());
+                return Err(AppError::internal(
+                    keys::errors::storage::resolve_managed_artwork_path::MSG_3,
+                ));
             }
         }
     }
@@ -572,7 +593,7 @@ pub(crate) struct ExternalArtworkRecord {
 /// 读取根库里全部外置作品行（含回收站），按标题与 ID 排序。
 pub(crate) fn external_artwork_records(
     connection: &Connection,
-) -> Result<Vec<ExternalArtworkRecord>, String> {
+) -> Result<Vec<ExternalArtworkRecord>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT n.id, n.title, a.storage_root, n.trashed_ms, a.migration_failed_reason
@@ -636,24 +657,25 @@ pub(crate) fn artwork_id_in_relative_path(path: &str) -> Option<&str> {
     (!artwork_id.is_empty()).then_some(artwork_id)
 }
 
-/// 根库能被 SQLite 打开、但读不到 `repository_meta` 时的统一文案。
-const MISSING_SCHEMA_MESSAGE: &str = "作品仓库数据库缺少 schema 元数据，可能已损坏；请从备份恢复";
-
 /// 读取根库的 schema 版本，不迁移、不创建、不写内容。
 ///
 /// 批 6 用它在运行期分流 v6 单库与 v7 每作品一库：只有版本号相同才走多库
 /// 路径，不根据 `artwork.sqlite3` 是否存在来猜（升级残留也会出现同名文件）。
-pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, String> {
+pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, AppError> {
     let path = database_path(root);
     if !path.exists() {
-        return Err("作品仓库数据库不存在，可能已被移动或删除；请从备份恢复".into());
+        return Err(AppError::not_found(
+            keys::errors::storage::REPOSITORY_SCHEMA_VERSION,
+        ));
     }
     if path
         .metadata()
         .map(|metadata| metadata.len() == 0)
         .unwrap_or(false)
     {
-        return Err("作品仓库数据库为空，数据可能已损坏；请从备份恢复".into());
+        return Err(AppError::internal(
+            keys::errors::storage::repository_schema_version::MSG_2,
+        ));
     }
     open_database(&path)?
         .query_row(
@@ -665,122 +687,21 @@ pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, String> {
             // 损坏的根库仍能被 SQLite 打开，但缺少 `repository_meta`。直接暴露
             // “no such table” 会让用户以为程序出错，这里明确指向仓库数据缺失并
             // 给出恢复动作；不重建空库，避免静默丢弃历史。
-            rusqlite::Error::QueryReturnedNoRows => MISSING_SCHEMA_MESSAGE.into(),
+            rusqlite::Error::QueryReturnedNoRows => {
+                AppError::internal(keys::errors::storage::MISSING_SCHEMA_MESSAGE)
+            }
             rusqlite::Error::SqliteFailure(_, Some(ref message))
                 if message.contains("no such table: repository_meta") =>
             {
-                MISSING_SCHEMA_MESSAGE.into()
+                AppError::internal(keys::errors::storage::MISSING_SCHEMA_MESSAGE)
             }
             other => database_error(other),
         })
 }
 
 /// 当前仓库是否已经拆成 v7 每作品一库。
-pub(crate) fn is_split_repository(root: &Path) -> Result<bool, String> {
+pub(crate) fn is_split_repository(root: &Path) -> Result<bool, AppError> {
     Ok(repository_schema_version(root)? == SPLIT_SCHEMA_VERSION)
-}
-
-/// 领域拒绝的稳定分类。命令层据此给出 `kind` / `code`，不依赖用户文案里的关键词。
-///
-/// `Legacy` 表示领域层没有给出分类：命令层仍按既有兜底表理解这句旧文案。新代码要在
-/// 明确的拒绝点给出分类，只有跨模块的既有字符串错误才会落到 `Legacy`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ErrorClass {
-    Legacy,
-    Conflict,
-    RepositoryInvalid,
-    Busy,
-}
-
-/// 带分类的领域错误：文案保持原样，分类只走结构化通道。
-///
-/// 它既能换成 `String`（中间层仍可返回 `Result<_, String>`），也能在命令边界换成
-/// `CommandError`；分类在明确拒绝点标出，而不是事后按中文措辞猜。
-#[derive(Debug, Clone)]
-pub(crate) struct ClassifiedError {
-    class: ErrorClass,
-    message: String,
-}
-
-impl ClassifiedError {
-    pub(crate) fn new(class: ErrorClass, message: impl Into<String>) -> Self {
-        Self {
-            class,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn class(&self) -> ErrorClass {
-        self.class
-    }
-
-    pub(crate) fn message(&self) -> &str {
-        &self.message
-    }
-
-    pub(crate) fn legacy(message: impl Into<String>) -> Self {
-        Self::new(ErrorClass::Legacy, message)
-    }
-
-    pub(crate) fn conflict(message: impl Into<String>) -> Self {
-        Self::new(ErrorClass::Conflict, message)
-    }
-
-    pub(crate) fn repository_invalid(message: impl Into<String>) -> Self {
-        Self::new(ErrorClass::RepositoryInvalid, message)
-    }
-
-    /// 分类通道的读侧：测试断言文案时不必先转成字符串。
-    #[cfg(test)]
-    pub(crate) fn contains(&self, needle: &str) -> bool {
-        self.message.contains(needle)
-    }
-}
-
-impl fmt::Display for ClassifiedError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ClassifiedError {}
-
-impl From<String> for ClassifiedError {
-    fn from(message: String) -> Self {
-        Self::legacy(message)
-    }
-}
-
-impl From<&str> for ClassifiedError {
-    fn from(message: &str) -> Self {
-        Self::legacy(message)
-    }
-}
-
-impl From<ClassifiedError> for String {
-    fn from(error: ClassifiedError) -> Self {
-        error.message
-    }
-}
-
-/// 数据库错误的分类：锁冲突是暂时占用，命令层要给出可重试的 `repository_busy`，
-/// 不能按文案再猜一次。
-fn database_error_class(error: &rusqlite::Error) -> ErrorClass {
-    match error {
-        rusqlite::Error::SqliteFailure(inner, _)
-            if matches!(
-                inner.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            ) =>
-        {
-            ErrorClass::Busy
-        }
-        _ => ErrorClass::Legacy,
-    }
-}
-
-fn classified_database_error(error: rusqlite::Error) -> ClassifiedError {
-    ClassifiedError::new(database_error_class(&error), database_error(error))
 }
 
 /// 数据库主文件与它的 SQLite sidecar（`-wal` / `-shm` / `-journal`）。
@@ -800,19 +721,26 @@ pub(crate) fn database_files(database: &Path) -> Vec<PathBuf> {
 /// 删除数据库主文件与 sidecar；不存在的文件视为已清理。
 ///
 /// `label` 只进错误文案（升级工作副本 / 升级暂存文件），让失败时能看出是哪一步。
-pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), AppError> {
     for path in database_files(database) {
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("无法清理{label} {}：{error}", display_path(&path))),
+            Err(error) => {
+                return Err(
+                    AppError::internal(keys::errors::storage::REMOVE_DATABASE_FILES)
+                        .with_param("label", label)
+                        .with_param("value", display_path(&path))
+                        .with_param("error", error),
+                )
+            }
         }
     }
     Ok(())
 }
 
 /// 打开仓库根库。根级仓储（作品树、根投影、根队列）只经这里取连接。
-pub(crate) fn open_repository(root: &Path) -> Result<Connection, ClassifiedError> {
+pub(crate) fn open_repository(root: &Path) -> Result<Connection, AppError> {
     open_database(&database_path(root))
 }
 
@@ -824,7 +752,7 @@ pub(crate) fn open_repository(root: &Path) -> Result<Connection, ClassifiedError
 pub(crate) fn read_repository_id_set(
     connection: &Connection,
     key: &str,
-) -> Result<Option<Vec<String>>, String> {
+) -> Result<Option<Vec<String>>, AppError> {
     let value: Option<String> = connection
         .query_row(
             "SELECT value FROM repository_meta WHERE key = ?1",
@@ -851,7 +779,7 @@ pub(crate) fn write_repository_id_set(
     connection: &Connection,
     key: &str,
     ids: &[String],
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     connection
         .execute(
             "INSERT INTO repository_meta (key, value) VALUES (?1, ?2)
@@ -866,9 +794,9 @@ pub(crate) fn write_repository_id_set(
 ///
 /// 由 [`open_repository`]、[`ArtworkHandle::open`] 与拆库升级路径（打开旧库、工作
 /// 副本与暂存作品库）使用：领域模块不得自行拼作品库路径或直接 `Connection::open`。
-pub(crate) fn open_database(database: &Path) -> Result<Connection, ClassifiedError> {
+pub(crate) fn open_database(database: &Path) -> Result<Connection, AppError> {
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(classified_database_error)?;
+        .map_err(database_error)?;
     configure(&connection)?;
     Ok(connection)
 }
@@ -877,8 +805,8 @@ pub(crate) fn open_database(database: &Path) -> Result<Connection, ClassifiedErr
 ///
 /// 只用于新仓库初始化与拆库暂存的空白根库/作品库；普通命令一律经
 /// [`open_repository`] 或 [`open_database`] 打开既有文件，不隐式创建。
-pub(crate) fn create_database(database: &Path) -> Result<Connection, ClassifiedError> {
-    let connection = Connection::open(database).map_err(classified_database_error)?;
+pub(crate) fn create_database(database: &Path) -> Result<Connection, AppError> {
+    let connection = Connection::open(database).map_err(database_error)?;
     configure(&connection)?;
     Ok(connection)
 }
@@ -902,7 +830,7 @@ pub(crate) struct ArtworkHandle {
 }
 
 impl ArtworkHandle {
-    pub(crate) fn new(root: &Path, artwork_id: &str) -> Result<Self, String> {
+    pub(crate) fn new(root: &Path, artwork_id: &str) -> Result<Self, AppError> {
         validate_uuid(artwork_id, "作品 ID")?;
         let (schema_version, storage_root) = with_artwork_roots(root, |session| {
             (
@@ -971,7 +899,7 @@ impl ArtworkHandle {
     }
 
     /// 逻辑路径 → 物理路径（`artworks/<id>/<rest>` → `<作品根>/<rest>`）。
-    pub(crate) fn resolve(&self, logical: &str) -> Result<PathBuf, String> {
+    pub(crate) fn resolve(&self, logical: &str) -> Result<PathBuf, AppError> {
         if self.legacy_paths {
             return resolve_path(&self.repository_root, logical);
         }
@@ -979,7 +907,7 @@ impl ArtworkHandle {
     }
 
     /// 物理路径 → 逻辑路径，写库时使用，保证库内作品的结果与过去逐字节一致。
-    pub(crate) fn logical_path(&self, physical: &Path) -> Result<String, String> {
+    pub(crate) fn logical_path(&self, physical: &Path) -> Result<String, AppError> {
         if self.legacy_paths {
             return relative_path(&self.repository_root, physical);
         }
@@ -991,7 +919,7 @@ impl ArtworkHandle {
     /// v6 单库仓库的作品数据仍在根库；v7 拆库后由作品库承载。判据是构造句柄时
     /// 读到的根库版本（`legacy_paths`），不在这里再开一次根库：版本号是唯一判据——
     /// 升级残留或未提交的作品库不会让旧仓库误走多库路径。
-    pub(crate) fn open_data(&self) -> Result<Connection, ClassifiedError> {
+    pub(crate) fn open_data(&self) -> Result<Connection, AppError> {
         if self.legacy_paths {
             open_repository(&self.repository_root)
         } else {
@@ -1003,7 +931,7 @@ impl ArtworkHandle {
     ///
     /// 身份不一致（同一个文件夹里是另一个作品）通常意味着盘或文件夹插错；版本不一致
     /// 意味着旧程序读新库或新程序读未升级的库。两者都不猜测、不回落到“空作品”。
-    pub(crate) fn open(&self) -> Result<Connection, ClassifiedError> {
+    pub(crate) fn open(&self) -> Result<Connection, AppError> {
         open_artwork_database(
             &self.database_path(),
             &self.artwork_id,
@@ -1015,8 +943,8 @@ impl ArtworkHandle {
     #[allow(dead_code)] // 拆库后的跨领域编排入口；批 6 尚未有调用方。
     pub(crate) fn with_transaction<T>(
         &self,
-        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let mut connection = self.open()?;
         let transaction = connection.transaction().map_err(database_error)?;
         let value = operation(&transaction)?;
@@ -1030,9 +958,11 @@ impl ArtworkHandle {
 /// 用于在删改之前确认「这个作品根仍属于入队时那件作品」。连接以读写方式打开是
 /// 为了满足 WAL 恢复（只读打开在 `-wal` 残留时会直接失败），但不切换
 /// `journal_mode`：被核对的文件夹可能是另一件作品的根，核对本身不该改动它。
-pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, String> {
+pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, AppError> {
     if !database.is_file() {
-        return Err("作品库文件不存在，无法核对作品身份".into());
+        return Err(AppError::not_found(
+            keys::errors::cleanup::VERIFY_EXTERNAL_ARTWORK_IDENTITY,
+        ));
     }
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(database_error)?;
@@ -1047,7 +977,7 @@ pub(crate) fn read_artwork_identity(database: &Path) -> Result<String, String> {
         )
         .optional()
         .map_err(database_error)?;
-    identity.ok_or_else(|| "作品数据库缺少 artwork_meta 身份记录，无法核对作品身份".into())
+    identity.ok_or_else(|| AppError::internal(keys::errors::storage::READ_ARTWORK_IDENTITY))
 }
 
 /// 例外侧访问作品库的唯一入口：打开数据库，再核对身份与可选版本。
@@ -1059,7 +989,7 @@ pub(crate) fn open_artwork_database(
     database: &Path,
     expected_artwork_id: &str,
     expected_version: Option<i64>,
-) -> Result<Connection, ClassifiedError> {
+) -> Result<Connection, AppError> {
     let connection = open_database(database)?;
     verify_artwork_database(&connection, expected_artwork_id, expected_version)?;
     Ok(connection)
@@ -1072,7 +1002,7 @@ pub(crate) fn verify_artwork_database(
     connection: &Connection,
     expected_artwork_id: &str,
     expected_version: Option<i64>,
-) -> Result<(), ClassifiedError> {
+) -> Result<(), AppError> {
     verify_artwork_meta(connection, expected_artwork_id)?;
     if let Some(expected) = expected_version {
         verify_artwork_version(connection, expected)?;
@@ -1081,10 +1011,7 @@ pub(crate) fn verify_artwork_database(
 }
 
 /// 核对作品库身份：库内 `artwork_id` 必须等于调用方认定为该作品的那个 ID。
-fn verify_artwork_meta(
-    connection: &Connection,
-    expected_artwork_id: &str,
-) -> Result<(), ClassifiedError> {
+fn verify_artwork_meta(connection: &Connection, expected_artwork_id: &str) -> Result<(), AppError> {
     let identity: Option<String> = connection
         .query_row(
             "SELECT value FROM artwork_meta WHERE key = 'artwork_id'",
@@ -1092,16 +1019,17 @@ fn verify_artwork_meta(
             |row| row.get(0),
         )
         .optional()
-        .map_err(classified_database_error)?;
+        .map_err(database_error)?;
     match identity {
         Some(id) if id == expected_artwork_id => Ok(()),
         // 同一个位置上登记的作品对不上：仍是记录冲突，保留既有分类与文案。
-        Some(id) => Err(ClassifiedError::conflict(format!(
-            "作品数据库身份不匹配：目录登记为 {expected_artwork_id}，库内记录为 {id}；\
-             请确认作品文件夹是否放在正确的磁盘或位置上"
-        ))),
-        None => Err(ClassifiedError::legacy(
-            "作品数据库缺少 artwork_meta 身份记录",
+        Some(id) => Err(
+            AppError::conflict(keys::errors::storage::VERIFY_ARTWORK_META)
+                .with_param("expected", expected_artwork_id)
+                .with_param("id", id),
+        ),
+        None => Err(AppError::internal(
+            keys::errors::storage::VERIFY_ARTWORK_META_MISSING,
         )),
     }
 }
@@ -1111,7 +1039,7 @@ fn verify_artwork_meta(
 /// 高于根库说明它由更新版本创建，低于根库说明它尚未升级；两种情况下按旧列读取
 /// 都会写坏数据，因此直接拒绝并给出可行动的方向。两个方向都属于仓库失效
 /// （`repository_invalid`），不能落到默认的内部错误。
-fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), ClassifiedError> {
+fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), AppError> {
     let version: Option<i64> = connection
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM artwork_meta WHERE key = 'schema_version'",
@@ -1119,24 +1047,29 @@ fn verify_artwork_version(connection: &Connection, expected: i64) -> Result<(), 
             |row| row.get(0),
         )
         .optional()
-        .map_err(classified_database_error)?;
-    let version =
-        version.ok_or_else(|| ClassifiedError::legacy("作品数据库缺少 artwork_meta 版本记录"))?;
+        .map_err(database_error)?;
+    let version = version.ok_or_else(|| {
+        AppError::repository_invalid(keys::errors::storage::VERIFY_ARTWORK_VERSION_MISSING)
+    })?;
     if version == expected {
         return Ok(());
     }
     if version > expected {
-        Err(ClassifiedError::repository_invalid(format!(
-            "该作品由更新版本的软件创建（v{version}，当前仓库 v{expected}）；请先升级仓库后再打开"
-        )))
+        Err(
+            AppError::repository_invalid(keys::errors::storage::VERIFY_ARTWORK_VERSION_NEWER)
+                .with_param("version", version)
+                .with_param("expected", expected),
+        )
     } else {
-        Err(ClassifiedError::repository_invalid(format!(
-            "该作品尚未升级（v{version}，当前仓库 v{expected}）；请先完成仓库升级"
-        )))
+        Err(
+            AppError::repository_invalid(keys::errors::storage::VERIFY_ARTWORK_VERSION_OLDER)
+                .with_param("version", version)
+                .with_param("expected", expected),
+        )
     }
 }
 
-pub(crate) fn configure(connection: &Connection) -> Result<(), ClassifiedError> {
+pub(crate) fn configure(connection: &Connection) -> Result<(), AppError> {
     connection
         .execute_batch(
             // `busy_timeout` 要在其它语句之前：切 `journal_mode` 需要取锁，另一个
@@ -1147,50 +1080,79 @@ pub(crate) fn configure(connection: &Connection) -> Result<(), ClassifiedError> 
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;",
         )
-        .map_err(classified_database_error)?;
+        .map_err(database_error)?;
     Ok(())
 }
 
-pub(crate) fn now_ms() -> Result<i64, String> {
+pub(crate) fn now_ms() -> Result<i64, AppError> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("系统时间无效：{error}"))?;
-    i64::try_from(duration.as_millis()).map_err(|_| "系统时间超出范围".into())
+        .map_err(|error| {
+            AppError::invalid_input(keys::errors::storage::NOW_MS).with_param("error", error)
+        })?;
+    i64::try_from(duration.as_millis())
+        .map_err(|_| AppError::invalid_input(keys::errors::storage::now_ms::MSG_2))
 }
 
 pub(crate) fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
-pub(crate) fn database_error(error: rusqlite::Error) -> String {
-    format!("作品数据库操作失败：{error}")
+pub(crate) fn database_error(error: rusqlite::Error) -> AppError {
+    database_error_with_key(error, keys::errors::storage::DATABASE_ERROR)
 }
 
-pub(crate) fn validate_title(value: &str, label: &str) -> Result<(), String> {
+/// 数据库错误按分类映射：锁冲突是可重试的 `repository_busy`，其余保持内部错误。
+/// `key` 决定用户文案模板，参数统一为 `{error}`。
+pub(crate) fn database_error_with_key(error: rusqlite::Error, key: crate::i18n::UiKey) -> AppError {
+    let busy = matches!(
+        &error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if matches!(
+                inner.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    );
+    if busy {
+        AppError::busy(key).with_param("error", error)
+    } else {
+        AppError::internal(key).with_param("error", error)
+    }
+}
+
+pub(crate) fn validate_title(value: &str, label: &str) -> Result<(), AppError> {
     let title = value.trim();
     if title.is_empty() {
-        return Err(format!("{label}不能为空"));
+        return Err(
+            AppError::invalid_input(keys::errors::storage::VALIDATE_TITLE)
+                .with_param("label", label),
+        );
     }
     if title.chars().count() > 160 {
-        return Err(format!("{label}不能超过 160 个字符"));
+        return Err(
+            AppError::invalid_input(keys::errors::storage::validate_title::MSG_2)
+                .with_param("label", label),
+        );
     }
     Ok(())
 }
 
-pub(crate) fn validate_sha256(value: &str) -> Result<(), String> {
+pub(crate) fn validate_sha256(value: &str) -> Result<(), AppError> {
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("SHA-256 必须是 64 位十六进制字符串".into());
+        return Err(AppError::invalid_input(
+            keys::errors::storage::VALIDATE_SHA256,
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn validate_uuid(value: &str, label: &str) -> Result<(), String> {
-    Uuid::parse_str(value)
-        .map(|_| ())
-        .map_err(|_| format!("{label}不是有效 UUID"))
+pub(crate) fn validate_uuid(value: &str, label: &str) -> Result<(), AppError> {
+    Uuid::parse_str(value).map(|_| ()).map_err(|_| {
+        AppError::internal(keys::errors::storage::VALIDATE_UUID).with_param("label", label)
+    })
 }
 
-pub(crate) fn validate_repository_relative_path(value: &str) -> Result<(), String> {
+pub(crate) fn validate_repository_relative_path(value: &str) -> Result<(), AppError> {
     let path = Path::new(value);
     if value.is_empty()
         || path.is_absolute()
@@ -1198,7 +1160,9 @@ pub(crate) fn validate_repository_relative_path(value: &str) -> Result<(), Strin
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err("仓库存储路径无效".into());
+        return Err(AppError::invalid_input(
+            keys::errors::storage::VALIDATE_REPOSITORY_RELATIVE_PATH,
+        ));
     }
     Ok(())
 }
@@ -1234,18 +1198,27 @@ pub(crate) fn validate_branch_source_path(
     root: &Path,
     value: &str,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if value.trim().is_empty() {
         return Ok(());
     }
     if !Path::new(value).is_absolute() {
-        return Err(format!("{label}必须是绝对路径"));
+        return Err(
+            AppError::invalid_input(keys::errors::storage::VALIDATE_BRANCH_SOURCE_PATH)
+                .with_param("label", label),
+        );
     }
     if path_namespace(value) == PathNamespace::Device {
-        return Err(format!("{label}不能是设备命名空间路径"));
+        return Err(
+            AppError::internal(keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH)
+                .with_param("label", label),
+        );
     }
     if is_inside_repository(root, value) {
-        return Err(format!("{label}不能位于作品仓库内部"));
+        return Err(
+            AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
+                .with_param("label", label),
+        );
     }
     Ok(())
 }
@@ -1293,7 +1266,7 @@ fn canonicalize_existing_ancestor(path: &Path) -> Option<PathBuf> {
 ///
 /// 不加唯一索引：v7 DDL 已冻结，加索引也是 schema 变更；导入与“转库内”都在全仓
 /// 写闸门内串行，应用层查重足够，手工改坏的仓库由这里挡住。
-pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Result<(), String> {
+pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Result<(), AppError> {
     let mut statement = connection
         .prepare(
             "SELECT id, storage_root, migration_failed_reason FROM artworks
@@ -1321,38 +1294,53 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
             continue;
         };
         if migration_failed_reason.is_some() {
-            return Err(format!(
-                "作品 {artwork_id} 同时登记了外置位置与迁移失败原因"
-            ));
+            return Err(
+                AppError::internal(keys::errors::storage::VALIDATE_STORAGE_ROOTS)
+                    .with_param("artworkId", artwork_id),
+            );
         }
         let path = Path::new(&value);
         if !path.is_absolute() {
-            return Err(format!("作品 {artwork_id} 的外置位置必须是绝对路径"));
+            return Err(AppError::invalid_input(
+                keys::errors::storage::validate_storage_roots::MSG_2,
+            )
+            .with_param("artworkId", artwork_id));
         }
         if path_namespace(&value) == PathNamespace::Device {
-            return Err(format!(
-                "作品 {artwork_id} 的外置位置不能是设备命名空间路径"
-            ));
+            return Err(
+                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_3)
+                    .with_param("artworkId", artwork_id),
+            );
         }
         if path.parent().is_none() || path.file_name().is_none() {
-            return Err(format!("作品 {artwork_id} 的外置位置不能是磁盘根目录"));
+            return Err(
+                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_4)
+                    .with_param("artworkId", artwork_id),
+            );
         }
         // 路径存在时按真实位置判定：junction 或符号链接可以指向仓库内部，词法前缀
         // 却看不出这一点，写进记录后再打开就变成了“库内作品挂在库外”。
         let key = resolved_storage_root_key(path);
         if key_is_within(&root_key, &key) {
-            return Err(format!("作品 {artwork_id} 的外置位置不能位于仓库目录内"));
+            return Err(
+                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_5)
+                    .with_param("artworkId", artwork_id),
+            );
         }
         for (other_id, other_key) in &seen {
             if *other_key == key {
-                return Err(format!(
-                    "作品 {artwork_id} 与 {other_id} 指向同一个外置位置"
-                ));
+                return Err(AppError::internal(
+                    keys::errors::storage::validate_storage_roots::MSG_6,
+                )
+                .with_param("artworkId", artwork_id)
+                .with_param("otherId", other_id));
             }
             if key_is_within(other_key, &key) || key_is_within(&key, other_key) {
-                return Err(format!(
-                    "作品 {artwork_id} 与 {other_id} 的外置位置互相嵌套"
-                ));
+                return Err(AppError::internal(
+                    keys::errors::storage::validate_storage_roots::MSG_7,
+                )
+                .with_param("artworkId", artwork_id)
+                .with_param("otherId", other_id));
             }
         }
         seen.push((artwork_id, key));
@@ -1368,25 +1356,36 @@ pub(crate) fn validate_storage_root_candidate(
     root: &Path,
     value: &str,
     operation: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let path = Path::new(value);
     if !path.is_absolute() {
-        return Err("作品文件夹必须使用绝对路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::storage::VALIDATE_STORAGE_ROOT_CANDIDATE,
+        ));
     }
     match path_namespace(value) {
         PathNamespace::Local => {}
         PathNamespace::Network => {
-            return Err(format!(
-                "作品文件夹位于网络位置，暂不支持{operation}；请先复制到本地磁盘"
+            return Err(AppError::internal(
+                keys::errors::storage::validate_storage_root_candidate::MSG_2,
+            )
+            .with_param("operation", operation))
+        }
+        PathNamespace::Device => {
+            return Err(AppError::internal(
+                keys::errors::storage::validate_storage_root_candidate::MSG_3,
             ))
         }
-        PathNamespace::Device => return Err("作品文件夹不能是设备命名空间路径".into()),
     }
     if path.parent().is_none() || path.file_name().is_none() {
-        return Err("不能把磁盘根目录作为作品文件夹".into());
+        return Err(AppError::internal(
+            keys::errors::storage::validate_storage_root_candidate::MSG_4,
+        ));
     }
     if is_inside_repository(root, value) {
-        return Err("作品文件夹不能位于作品仓库内部".into());
+        return Err(AppError::internal(
+            keys::errors::storage::validate_storage_root_candidate::MSG_5,
+        ));
     }
     Ok(())
 }
@@ -1395,36 +1394,53 @@ pub(crate) fn verify_file_sha256(
     path: &Path,
     expected_sha256: &str,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     validate_sha256(expected_sha256)?;
-    let mut file = File::open(path).map_err(|error| format!("无法读取{label}：{error}"))?;
-    let actual = crate::digest::sha256_reader_without_cancel(&mut file)
-        .map_err(|error| format!("无法校验{label}：{error}"))?;
+    let mut file = File::open(path).map_err(|error| {
+        AppError::io(keys::errors::storage::VERIFY_FILE_SHA256)
+            .with_param("label", label)
+            .with_param("error", error)
+    })?;
+    let actual = crate::digest::sha256_reader_without_cancel(&mut file).map_err(|error| {
+        AppError::internal(keys::errors::storage::verify_file_sha256::MSG_2)
+            .with_param("label", label)
+            .with_param("error", error)
+    })?;
     if actual.eq_ignore_ascii_case(expected_sha256) {
         Ok(())
     } else {
-        Err(format!("{label}已损坏或被替换，SHA-256 与仓库记录不匹配"))
+        Err(
+            AppError::conflict(keys::errors::storage::verify_file_sha256::MSG_3)
+                .with_param("label", label),
+        )
     }
 }
 
 pub(crate) fn normalize_source_path(
     root: &Path,
     source_path: &Path,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), AppError> {
     if !source_path.is_absolute() {
-        return Err("分支工作文件必须使用绝对路径".into());
+        return Err(AppError::invalid_input(
+            keys::errors::storage::NORMALIZE_SOURCE_PATH,
+        ));
     }
     if !source_path.is_file() {
-        return Err("分支工作文件不存在或不是普通文件".into());
+        return Err(AppError::not_found(
+            keys::errors::storage::normalize_source_path::MSG_2,
+        ));
     }
-    let canonical = source_path
-        .canonicalize()
-        .map_err(|error| format!("无法访问分支工作文件：{error}"))?;
-    let repository = root
-        .canonicalize()
-        .map_err(|error| format!("无法访问作品仓库：{error}"))?;
+    let canonical = source_path.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::storage::normalize_source_path::MSG_3).with_param("error", error)
+    })?;
+    let repository = root.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::backup::restore::validate_output_path::MSG_5)
+            .with_param("error", error)
+    })?;
     if canonical.starts_with(&repository) {
-        return Err("分支工作文件不能位于作品仓库内部".into());
+        return Err(AppError::internal(
+            keys::errors::storage::normalize_source_path::MSG_4,
+        ));
     }
     let display = display_path(&canonical);
     let key = source_path_key(&display);
@@ -1435,38 +1451,51 @@ pub(crate) fn ensure_outside_repository(
     root: &Path,
     path: &Path,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     if !path.is_absolute() {
-        return Err(format!("{label}必须使用绝对路径"));
+        return Err(
+            AppError::invalid_input(keys::errors::storage::ENSURE_OUTSIDE_REPOSITORY)
+                .with_param("label", label),
+        );
     }
-    let repository = root
-        .canonicalize()
-        .map_err(|error| format!("无法访问作品仓库：{error}"))?;
+    let repository = root.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::backup::restore::validate_output_path::MSG_5)
+            .with_param("error", error)
+    })?;
     let existing = path
         .ancestors()
         .find(|candidate| candidate.exists())
-        .ok_or_else(|| format!("无法解析{label}"))?;
-    let canonical_existing = existing
-        .canonicalize()
-        .map_err(|error| format!("无法访问{label}：{error}"))?;
-    let suffix = path
-        .strip_prefix(existing)
-        .map_err(|_| format!("无法解析{label}"))?;
+        .ok_or_else(|| {
+            AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
+                .with_param("label", label)
+        })?;
+    let canonical_existing = existing.canonicalize().map_err(|error| {
+        AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
+            .with_param("label", label)
+            .with_param("error", error)
+    })?;
+    let suffix = path.strip_prefix(existing).map_err(|_| {
+        AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
+            .with_param("label", label)
+    })?;
     let resolved = canonical_existing.join(suffix);
     if resolved.starts_with(repository) {
-        return Err(format!("{label}不能位于作品仓库内部"));
+        return Err(
+            AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
+                .with_param("label", label),
+        );
     }
     Ok(())
 }
 
-pub(crate) fn relative_path(root: &Path, path: &Path) -> Result<String, String> {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> Result<String, AppError> {
     let relative = path
         .strip_prefix(root)
-        .map_err(|_| "存储文件不在作品仓库内")?;
+        .map_err(|_| AppError::internal(keys::errors::storage::RELATIVE_PATH))?;
     Ok(relative.to_string_lossy().replace('\\', "/"))
 }
 
-pub(crate) fn resolve_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_path(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
     validate_repository_relative_path(relative)?;
     Ok(root.join(relative))
 }
@@ -1527,7 +1556,10 @@ mod tests {
             let error = ArtworkHandle::new(&root, id)
                 .err()
                 .unwrap_or_else(|| panic!("ID {id:?} 应被拒绝"));
-            assert!(error.contains("作品 ID"), "ID {id:?} 应被拒绝：{error}");
+            assert!(
+                error.to_string().contains("作品 ID"),
+                "ID {id:?} 应被拒绝：{error}"
+            );
         }
         assert!(ArtworkHandle::new(&root, TEST_ARTWORK_ID).is_ok());
     }
@@ -1577,7 +1609,7 @@ mod tests {
         create_artwork_database(&root, mismatched, TEST_ARTWORK_ID);
         let handle = ArtworkHandle::new(&root, mismatched).unwrap();
         let error = handle.open().unwrap_err();
-        assert!(error.contains("身份不匹配"), "{error}");
+        assert!(error.to_string().contains("身份不匹配"), "{error}");
 
         // 非 UUID 的作品 ID 在构造句柄时就被拒绝。
         assert!(ArtworkHandle::new(&root, "not-a-uuid").is_err());
@@ -1606,7 +1638,7 @@ mod tests {
             .with_transaction(|transaction| {
                 transaction
                     .execute("CREATE TABLE probe (value TEXT NOT NULL)", [])
-                    .map_err(|error| error.to_string())?;
+                    .map_err(crate::storage::database_error)?;
                 Ok(())
             })
             .unwrap();
@@ -1614,8 +1646,8 @@ mod tests {
         let failed = handle.with_transaction(|transaction| {
             transaction
                 .execute("INSERT INTO probe (value) VALUES ('discarded')", [])
-                .map_err(|error| error.to_string())?;
-            Err::<(), String>("rollback".into())
+                .map_err(crate::storage::database_error)?;
+            Err::<(), AppError>(AppError::internal(keys::errors::common::UNKNOWN))
         });
         assert!(failed.is_err());
 
@@ -1636,7 +1668,10 @@ mod tests {
         let output = root.join("exports").join("signed.jpg");
         let error = ensure_outside_repository(&root, &output, "发布输出路径").unwrap_err();
 
-        assert!(error.contains("不能位于作品仓库内部"), "{error}");
+        assert!(
+            error.to_string().contains("不能位于作品仓库内部"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1658,7 +1693,7 @@ mod tests {
 
         let error = verify_file_sha256(&path, &"A".repeat(64), "受控文件").unwrap_err();
 
-        assert!(error.contains("已损坏或被替换"), "{error}");
+        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
     }
 
     #[test]
@@ -1693,14 +1728,17 @@ mod tests {
 
         let relative =
             validate_branch_source_path(&root, "artwork.psd", "分支工作文件").unwrap_err();
-        assert!(relative.contains("绝对路径"), "{relative}");
+        assert!(relative.to_string().contains("绝对路径"), "{relative}");
         let device =
             validate_branch_source_path(&root, r"\\.\PhysicalDrive0", "分支工作文件").unwrap_err();
-        assert!(device.contains("设备命名空间"), "{device}");
+        assert!(device.to_string().contains("设备命名空间"), "{device}");
         let inside = root.join("artworks").join("artwork.psd");
         let inside_error =
             validate_branch_source_path(&root, &display_path(&inside), "分支工作文件").unwrap_err();
-        assert!(inside_error.contains("作品仓库内部"), "{inside_error}");
+        assert!(
+            inside_error.to_string().contains("作品仓库内部"),
+            "{inside_error}"
+        );
     }
 
     /// 最小的 v7 根库：建 `repository_meta` / `artworks`，供作品根解析使用。
@@ -1780,7 +1818,7 @@ mod tests {
             &format!("artworks/{TEST_ARTWORK_ID}/notes/user.psd"),
         )
         .unwrap_err();
-        assert!(outside.contains("受管条目"), "{outside}");
+        assert!(outside.to_string().contains("受管条目"), "{outside}");
         assert!(resolve_managed_artwork_path(
             &artwork_root,
             TEST_ARTWORK_ID,
@@ -1820,7 +1858,7 @@ mod tests {
                 .unwrap()
                 .open()
                 .unwrap_err();
-            assert!(error.contains(expected), "v{version}: {error}");
+            assert!(error.to_string().contains(expected), "v{version}: {error}");
         }
     }
 
@@ -1836,7 +1874,7 @@ mod tests {
         );
         let connection = Connection::open(database_path(&root)).unwrap();
         let nested_error = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(nested_error.contains("嵌套"), "{nested_error}");
+        assert!(nested_error.to_string().contains("嵌套"), "{nested_error}");
         connection
             .execute(
                 "UPDATE artworks SET storage_root = ?1 WHERE id = 'other-id'",
@@ -1844,7 +1882,10 @@ mod tests {
             )
             .unwrap();
         let collision = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(collision.contains("同一个外置位置"), "{collision}");
+        assert!(
+            collision.to_string().contains("同一个外置位置"),
+            "{collision}"
+        );
         connection
             .execute(
                 "UPDATE artworks SET storage_root = NULL, migration_failed_reason = 'failed'
@@ -1862,7 +1903,7 @@ mod tests {
             )
             .unwrap();
         let inside = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(inside.contains("仓库目录内"), "{inside}");
+        assert!(inside.to_string().contains("仓库目录内"), "{inside}");
     }
 
     /// junction 与符号链接同口径：`symlink_metadata` 不跟随它，`is_symlink()` 对它
@@ -1904,9 +1945,9 @@ mod tests {
         assert_eq!(usage.files, 1);
 
         let error = managed_payload_files(&artwork_root).unwrap_err();
-        assert!(error.contains("符号链接"), "{error}");
+        assert!(error.to_string().contains("符号链接"), "{error}");
         assert!(
-            error.contains(&display_path(&junction)),
+            error.to_string().contains(&display_path(&junction)),
             "拒绝时必须点名是哪个条目：{error}"
         );
     }
@@ -1928,7 +1969,7 @@ mod tests {
         let connection = Connection::open(database_path(&root)).unwrap();
 
         let error = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(error.contains("仓库目录内"), "{error}");
+        assert!(error.to_string().contains("仓库目录内"), "{error}");
     }
 
     /// 作品库 sidecar 的名单必须包含 `-journal`：强杀或断电会留下它，清理按

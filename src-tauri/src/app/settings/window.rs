@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 
 use super::model::{MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use super::state::AppState;
+use crate::error::{keys, AppError};
 
 /// 恢复窗口位置的最低门槛：窗口矩形同某块显示器的重叠不足这个范围时，视为落在
 /// 已经不存在的显示器上，改为居中，避免窗口开到屏幕外让用户以为程序没启动。
@@ -97,10 +98,15 @@ fn plausible_window_size(width: u32, height: u32) -> bool {
         && (MIN_WINDOW_HEIGHT..=MAX_WINDOW_HEIGHT).contains(&height)
 }
 
-pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), AppError> {
     let state = app.state::<AppState>();
-    let settings = state.settings().read().map_err(|_| "设置状态已损坏")?;
-    let window = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    let settings = state
+        .settings()
+        .read()
+        .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))?;
+    let window = app.get_webview_window("main").ok_or_else(|| {
+        AppError::not_found(keys::errors::app::settings::window::RESTORE_WINDOW_SETTINGS)
+    })?;
     // 这里再夹紧一次：来自更高版本的设置文件不会走 `sanitize_settings`，保证无论
     // 来源如何都不会把越界尺寸喂给窗口。
     let width = settings
@@ -113,7 +119,10 @@ pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), String> {
         .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
     window
         .set_size(PhysicalSize::new(width, height))
-        .map_err(|error| format!("无法恢复窗口大小：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_2)
+                .with_param("error", error)
+        })?;
     // 只有保存的坐标仍落在当前某块显示器上时才恢复位置：保存时的显示器可能已经
     // 断开，直接恢复会让窗口开在屏幕外，用户会以为程序没有启动。
     let saved_position =
@@ -123,22 +132,31 @@ pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), String> {
     match saved_position {
         Some((x, y)) => window
             .set_position(PhysicalPosition::new(x, y))
-            .map_err(|error| format!("无法恢复窗口位置：{error}"))?,
-        None => window
-            .center()
-            .map_err(|error| format!("无法居中主窗口：{error}"))?,
+            .map_err(|error| {
+                AppError::internal(
+                    keys::errors::app::settings::window::restore_window_settings::MSG_3,
+                )
+                .with_param("error", error)
+            })?,
+        None => window.center().map_err(|error| {
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_4)
+                .with_param("error", error)
+        })?,
     }
     if settings.window.maximized {
-        window
-            .maximize()
-            .map_err(|error| format!("无法恢复最大化状态：{error}"))?;
+        window.maximize().map_err(|error| {
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_5)
+                .with_param("error", error)
+        })?;
     }
     Ok(())
 }
 
-pub(crate) fn capture_window_settings(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn capture_window_settings(app: &AppHandle) -> Result<(), AppError> {
     let state = app.state::<AppState>();
-    let window = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    let window = app.get_webview_window("main").ok_or_else(|| {
+        AppError::not_found(keys::errors::app::settings::window::RESTORE_WINDOW_SETTINGS)
+    })?;
     let maximized = window.is_maximized().unwrap_or(false);
     // 最小化时窗口矩形是任务栏图标（约 237×39、坐标 -32000），最大化时是铺满屏幕的
     // 矩形：把它们写进设置会让下次启动的尺寸校验失败，进而整份设置回落默认，所以只在
@@ -155,7 +173,7 @@ pub(crate) fn capture_window_settings(app: &AppHandle) -> Result<(), String> {
         None => state
             .settings()
             .read_with(|settings| (settings.window.width, settings.window.height))
-            .map_err(|_| "设置状态已损坏")?,
+            .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))?,
     };
     let position = inspectable
         .then(|| window.outer_position().ok())
@@ -179,7 +197,6 @@ pub(crate) fn capture_window_settings(app: &AppHandle) -> Result<(), String> {
             Ok(())
         })
         .map(|_| ())
-        .map_err(String::from)
 }
 
 #[cfg(test)]

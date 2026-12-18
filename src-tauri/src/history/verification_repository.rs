@@ -7,6 +7,7 @@ use std::{collections::HashMap, path::Path};
 
 use rusqlite::params;
 
+use crate::error::{keys, AppError};
 use crate::storage::{self, ArtworkHandle};
 
 use super::{
@@ -22,7 +23,7 @@ use super::{
 /// 边记录时兜底。
 pub(crate) fn artwork_verification_inventory(
     handle: &ArtworkHandle,
-) -> Result<Vec<VerifyChainNode>, String> {
+) -> Result<Vec<VerifyChainNode>, AppError> {
     let connection = handle.open_data()?;
     collect_verify_nodes(
         &connection,
@@ -42,7 +43,7 @@ pub(crate) fn artwork_verification_inventory(
 pub(crate) fn branch_verification_inventory(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<Vec<VerifyChainNode>, String> {
+) -> Result<Vec<VerifyChainNode>, AppError> {
     let connection = handle.open_data()?;
     collect_verify_nodes(
         &connection,
@@ -69,7 +70,7 @@ fn collect_verify_nodes(
     connection: &rusqlite::Connection,
     sql: &str,
     params: &[&dyn rusqlite::ToSql],
-) -> Result<Vec<VerifyChainNode>, String> {
+) -> Result<Vec<VerifyChainNode>, AppError> {
     let mut statement = connection.prepare(sql).map_err(storage::database_error)?;
     let nodes = statement
         .query_map(params, |row| {
@@ -97,7 +98,7 @@ fn collect_verify_nodes(
 pub(crate) fn list_pending_verify_nodes(
     root: &Path,
     limit: usize,
-) -> Result<Vec<VerifyNodeTarget>, String> {
+) -> Result<Vec<VerifyNodeTarget>, AppError> {
     if storage::is_split_repository(root)? {
         let batch = limit.min(i64::MAX as usize) as i64;
         let mut targets = Vec::new();
@@ -183,7 +184,7 @@ pub(crate) fn list_pending_verify_nodes(
 }
 
 /// 读根库里全部作品的调度摘要；没有摘要行的作品不在返回值里，调用方按「未知」处理。
-fn load_summaries(root: &Path) -> Result<HashMap<String, ArtworkScheduleSummary>, String> {
+fn load_summaries(root: &Path) -> Result<HashMap<String, ArtworkScheduleSummary>, AppError> {
     let connection = storage::open_repository(root)?;
     super::schedule_summary::load_all(&connection)
 }
@@ -193,7 +194,7 @@ fn load_summaries(root: &Path) -> Result<HashMap<String, ArtworkScheduleSummary>
 /// 空闲校验按作品轮转：批次大小按作品分配，不必为了决定「这一批查谁」而把整仓
 /// 的待查节点读进内存。离线或作品库不可用的作品不进入这个列表——它们本来就
 /// 取不到结论写入口。
-pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, AppError> {
     if storage::is_split_repository(root)? {
         // 只读根库每作品摘要：不再逐作品打开作品库取 `MIN(created_ms)`。缺行与
         // 「未知」都没有可用的最旧时间，按 `None` 排在最前（`Option` 的序即
@@ -251,7 +252,7 @@ pub(crate) fn pending_verify_artworks(root: &Path) -> Result<Vec<String>, String
 /// 只读根库每作品摘要，不打开作品库；缺行（旧仓库或摘要从未回写）与回写失败留下的
 /// 「未知」都按「可能有候选」保守返回 `true`。它只用于调度器决定是否进入空闲校验，
 /// 真正校验哪些作品仍由 [`pending_verify_artworks`] 与 `run_verify_batch` 打开作品库确认。
-pub(crate) fn has_pending_verify_nodes(root: &Path) -> Result<bool, String> {
+pub(crate) fn has_pending_verify_nodes(root: &Path) -> Result<bool, AppError> {
     if storage::is_split_repository(root)? {
         let summaries = load_summaries(root)?;
         for artwork_id in crate::library::active_artwork_ids(root)? {
@@ -275,7 +276,7 @@ pub(crate) fn list_pending_verify_nodes_for_artwork(
     root: &Path,
     artwork_id: &str,
     limit: usize,
-) -> Result<Vec<VerifyNodeTarget>, String> {
+) -> Result<Vec<VerifyNodeTarget>, AppError> {
     let batch = limit.min(i64::MAX as usize) as i64;
     if storage::is_split_repository(root)? {
         let handle = ArtworkHandle::new(root, artwork_id)?;
@@ -329,7 +330,7 @@ pub(crate) fn list_pending_verify_nodes_for_artwork(
 }
 
 /// 与 [`list_pending_verify_nodes`] 同一口径的只读计数，供设置页展示。
-pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
+pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, AppError> {
     if storage::is_split_repository(root)? {
         let mut total = 0usize;
         for artwork_id in crate::library::active_artwork_ids(root)? {
@@ -374,7 +375,7 @@ pub(crate) fn count_pending_verify_nodes(root: &Path) -> Result<usize, String> {
 pub(crate) fn clear_branch_verify_errors(
     handle: &ArtworkHandle,
     branch_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let connection = handle.open_data()?;
     let exists: bool = connection
         .query_row(
@@ -384,7 +385,9 @@ pub(crate) fn clear_branch_verify_errors(
         )
         .map_err(storage::database_error)?;
     if !exists {
-        return Err("找不到分支".into());
+        return Err(AppError::not_found(
+            keys::errors::authenticity::repository::DEFAULT_CONFIG,
+        ));
     }
     connection
         .execute(
@@ -437,7 +440,7 @@ pub(crate) struct VerificationWriter {
 }
 
 impl VerificationWriter {
-    pub(crate) fn open(handle: &ArtworkHandle) -> Result<Self, String> {
+    pub(crate) fn open(handle: &ArtworkHandle) -> Result<Self, AppError> {
         let summary_target = handle.is_split().then(|| {
             (
                 handle.repository_root().to_path_buf(),
@@ -455,7 +458,7 @@ impl VerificationWriter {
         &mut self,
         history_id: &str,
         verified_ms: i64,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         self.push(PendingVerification {
             history_id: history_id.to_owned(),
             verified_ms: Some(verified_ms),
@@ -463,7 +466,7 @@ impl VerificationWriter {
         })
     }
 
-    pub(crate) fn record_error(&mut self, history_id: &str, error: &str) -> Result<(), String> {
+    pub(crate) fn record_error(&mut self, history_id: &str, error: &str) -> Result<(), AppError> {
         self.push(PendingVerification {
             history_id: history_id.to_owned(),
             verified_ms: None,
@@ -471,7 +474,7 @@ impl VerificationWriter {
         })
     }
 
-    fn push(&mut self, entry: PendingVerification) -> Result<(), String> {
+    fn push(&mut self, entry: PendingVerification) -> Result<(), AppError> {
         self.pending.push(entry);
         if self.pending.len() >= VERIFICATION_BATCH_SIZE {
             self.commit_pending()?;
@@ -479,7 +482,7 @@ impl VerificationWriter {
         Ok(())
     }
 
-    fn commit_pending(&mut self) -> Result<(), String> {
+    fn commit_pending(&mut self) -> Result<(), AppError> {
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -491,11 +494,14 @@ impl VerificationWriter {
             let changed = transaction
                 .execute(
                     "UPDATE history_nodes SET verified_ms = ?2, verify_error = ?3 WHERE id = ?1",
-                    params![entry.history_id, entry.verified_ms, entry.verify_error],
+                    params![&entry.history_id, entry.verified_ms, entry.verify_error],
                 )
                 .map_err(storage::database_error)?;
             if changed == 0 {
-                return Err(format!("找不到历史节点 {}", entry.history_id));
+                return Err(AppError::not_found(
+                    keys::errors::history::verification_repository::COMMIT_PENDING,
+                )
+                .with_param("value", &entry.history_id));
             }
         }
         transaction.commit().map_err(storage::database_error)?;
@@ -504,7 +510,7 @@ impl VerificationWriter {
     }
 
     /// 提交最后一批。取消路径不会调用它，因此未完成批次不会落库。
-    pub(crate) fn finish(mut self) -> Result<(), String> {
+    pub(crate) fn finish(mut self) -> Result<(), AppError> {
         self.commit_pending()?;
         // 校验结论改变待校验集合：按作品库权威值回写根库摘要。失败只记日志——
         // 重算或回写失败都会尽力标成「未知」，读侧按可能有候选处理，下一次历史
@@ -525,7 +531,10 @@ impl VerificationWriter {
                 super::schedule_summary::mark_unknown_logged(connection, &artwork_id);
                 Err(error.clone())
             }
-            (_, Err(error)) => Err(format!("根库不可用：{error}")),
+            (_, Err(error)) => Err(AppError::internal(
+                keys::errors::history::verification_repository::FINISH,
+            )
+            .with_param("error", error)),
         };
         if let Err(error) = result {
             log::warn!("回写作品 {artwork_id} 的校验摘要失败，下一次重算会改准：{error}");
@@ -541,7 +550,7 @@ pub(crate) fn mark_node_verified(
     handle: &ArtworkHandle,
     history_id: &str,
     verified_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     record_node_verification(handle, history_id, Some(verified_ms), None)
 }
 
@@ -552,7 +561,7 @@ pub(crate) fn mark_node_verify_error(
     handle: &ArtworkHandle,
     history_id: &str,
     error: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     record_node_verification(handle, history_id, None, Some(error))
 }
 
@@ -564,7 +573,7 @@ fn record_node_verification(
     history_id: &str,
     verified_ms: Option<i64>,
     error: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let changed = handle
         .open_data()?
         .execute(
@@ -573,7 +582,10 @@ fn record_node_verification(
         )
         .map_err(storage::database_error)?;
     if changed == 0 {
-        return Err(format!("找不到历史节点 {history_id}"));
+        return Err(AppError::not_found(
+            keys::errors::history::repository::storage::STORE_THUMBNAIL,
+        )
+        .with_param("historyId", history_id));
     }
     Ok(())
 }
@@ -587,7 +599,7 @@ pub(crate) struct NodeVerificationState {
 pub(crate) fn node_verification_states(
     connection: &rusqlite::Connection,
     artwork_id: &str,
-) -> Result<HashMap<String, NodeVerificationState>, String> {
+) -> Result<HashMap<String, NodeVerificationState>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT id, parent_id, verify_error, verified_ms
@@ -697,7 +709,7 @@ pub(crate) fn derive_branch_verification(
 pub(crate) fn clear_artwork_verification(
     transaction: &rusqlite::Transaction<'_>,
     artwork_id: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "UPDATE history_nodes SET verified_ms = NULL, verify_error = NULL

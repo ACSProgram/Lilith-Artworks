@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
+use crate::error::{keys, AppError};
 use crate::{
     cleanup,
     storage::{self, ArtworkHandle},
@@ -41,7 +42,7 @@ pub(crate) fn get_publication(
     branch_id: &str,
     models_ready: bool,
     model_info: (String, Option<String>, Option<String>),
-) -> Result<BranchPublication, String> {
+) -> Result<BranchPublication, AppError> {
     let connection = handle.open_data()?;
     let artwork_title = artwork_title(handle)?;
     let artifact = super::publication_repository::find_artifact(handle, branch_id)?;
@@ -62,7 +63,7 @@ pub(crate) fn get_publication(
 /// 作品标题是根库事实：v7 作品库里没有 `library_nodes`，认证表也不能 JOIN 它。
 ///
 /// 作品已永久删除时记录也已级联，标题退化为空串只影响展示。
-fn artwork_title(handle: &ArtworkHandle) -> Result<String, String> {
+fn artwork_title(handle: &ArtworkHandle) -> Result<String, AppError> {
     Ok(
         crate::library::artwork_facts(handle.repository_root(), handle.artwork_id())?
             .map(|facts| facts.title)
@@ -74,7 +75,7 @@ fn load_config(
     connection: &Connection,
     branch_id: &str,
     artwork_title: &str,
-) -> Result<CertificationConfig, String> {
+) -> Result<CertificationConfig, AppError> {
     let stored = connection
         .query_row(
             "SELECT branch_id, title, creator, rights_statement, authentication_content,
@@ -110,8 +111,10 @@ fn load_config(
         .map_err(storage::database_error)?;
     match stored {
         Some((mut config, json)) => {
-            config.additional_regions = serde_json::from_str(&json)
-                .map_err(|error| format!("认证区域配置无效：{error}"))?;
+            config.additional_regions = serde_json::from_str(&json).map_err(|error| {
+                AppError::invalid_input(keys::errors::authenticity::repository::LOAD_CONFIG)
+                    .with_param("error", error)
+            })?;
             Ok(config)
         }
         None => default_config(connection, branch_id, artwork_title),
@@ -123,7 +126,7 @@ fn default_config(
     connection: &Connection,
     branch_id: &str,
     artwork_title: &str,
-) -> Result<CertificationConfig, String> {
+) -> Result<CertificationConfig, AppError> {
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM branches WHERE id = ?1)",
@@ -132,7 +135,9 @@ fn default_config(
         )
         .map_err(storage::database_error)?;
     if !exists {
-        return Err("找不到分支".into());
+        return Err(AppError::not_found(
+            keys::errors::authenticity::repository::DEFAULT_CONFIG,
+        ));
     }
     let title = artwork_title.to_owned();
     Ok(CertificationConfig {
@@ -157,7 +162,7 @@ pub(crate) fn insert_record(
     handle: &ArtworkHandle,
     record: &NewCertificationRecord<'_>,
     cleanup_ids: &[String],
-) -> Result<CertificationRecord, String> {
+) -> Result<CertificationRecord, AppError> {
     // 根库事实在事务外取：v6 单库时根库就是当前文件，写事务里再开读连接会撞 WAL 快照。
     let artwork_title = artwork_title(handle)?;
     crate::projection::mark_dirty(handle)?;
@@ -188,7 +193,7 @@ pub(crate) fn insert_record(
                 record.config.rights_statement.trim(),
                 record.config.authentication_content.trim(),
                 serde_json::to_string(&record.config.additional_regions)
-                    .map_err(|error| format!("无法保存水印区域：{error}"))?,
+                    .map_err(|error| AppError::internal(keys::errors::authenticity::repository::INSERT_RECORD).with_param("error", error))?,
                 super::c2pa::ASSERTION_LABEL,
                 record.c2pa_manifest_json,
                 record.validation_state,
@@ -205,7 +210,9 @@ pub(crate) fn insert_record(
     )?
     .into_iter()
     .next()
-    .ok_or_else(|| "发布记录写入后无法回读".to_owned())?;
+    .ok_or_else(|| {
+        AppError::internal(keys::errors::authenticity::repository::insert_record::MSG_2)
+    })?;
     transaction.commit().map_err(storage::database_error)?;
     crate::projection::apply_after_write(handle);
     Ok(inserted)
@@ -215,7 +222,7 @@ fn save_config(
     transaction: &Transaction<'_>,
     config: &CertificationConfig,
     updated_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     transaction
         .execute(
             "INSERT INTO certification_configs
@@ -253,8 +260,10 @@ fn save_config(
                 config.jpeg_quality,
                 config.background_color,
                 config.watermark_strength,
-                serde_json::to_string(&config.additional_regions)
-                    .map_err(|error| format!("无法保存水印区域：{error}"))?,
+                serde_json::to_string(&config.additional_regions).map_err(|error| {
+                    AppError::internal(keys::errors::authenticity::repository::INSERT_RECORD)
+                        .with_param("error", error)
+                })?,
                 updated_ms,
             ],
         )
@@ -270,7 +279,7 @@ fn save_config(
 pub(crate) fn records_by_identifier(
     root: &Path,
     identifier: &str,
-) -> Result<Vec<LocatedRecord>, String> {
+) -> Result<Vec<LocatedRecord>, AppError> {
     if !storage::is_split_repository(root)? {
         return query_records(
             &storage::open_repository(root)?,
@@ -334,7 +343,7 @@ pub(crate) fn records_by_identifier(
 pub(crate) fn search_records(
     root: &Path,
     query: &str,
-) -> Result<Vec<CertificationRecordSummary>, String> {
+) -> Result<Vec<CertificationRecordSummary>, AppError> {
     let pattern = format!("%{}%", query.trim());
     if !storage::is_split_repository(root)? {
         let connection = storage::open_repository(root)?;
@@ -366,7 +375,7 @@ pub(crate) fn search_records(
 
 /// v6 单库的搜索结果只有 `certification_records`，回收站状态另外从
 /// `library_nodes` 取：拆库后这段查询不在作品库里，不能与记录查询合并。
-fn trashed_artwork_ids(connection: &Connection) -> Result<HashSet<String>, String> {
+fn trashed_artwork_ids(connection: &Connection) -> Result<HashSet<String>, AppError> {
     let mut statement = connection
         .prepare("SELECT id FROM library_nodes WHERE kind = 'artwork' AND trashed_ms IS NOT NULL")
         .map_err(storage::database_error)?;
@@ -396,7 +405,11 @@ struct IndexRow {
 }
 
 /// 根库投影查询，join 作品树与分支投影取展示标题与回收站状态。
-fn index_rows(connection: &Connection, clause: &str, value: &str) -> Result<Vec<IndexRow>, String> {
+fn index_rows(
+    connection: &Connection,
+    clause: &str,
+    value: &str,
+) -> Result<Vec<IndexRow>, AppError> {
     let sql = format!(
         "SELECT index_row.record_id, index_row.artwork_id, index_row.branch_id,
                 index_row.watermark_id, index_row.title, index_row.creator,
@@ -443,7 +456,7 @@ fn load_full_record(
     root: &Path,
     artwork_id: &str,
     record_id: &str,
-) -> Result<Option<CertificationRecord>, String> {
+) -> Result<Option<CertificationRecord>, AppError> {
     let handle = ArtworkHandle::new(root, artwork_id)?;
     let connection = handle.open()?;
     let artwork_title = artwork_title(&handle)?;
@@ -525,7 +538,7 @@ pub(crate) fn certification_storage_path(
     handle: &ArtworkHandle,
     branch_id: &str,
     record_id: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     let artwork_id: String = handle
         .open_data()?
         .query_row(
@@ -535,9 +548,13 @@ pub(crate) fn certification_storage_path(
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or("找不到发布记录所属分支")?;
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::authenticity::repository::CERTIFICATION_STORAGE_PATH)
+        })?;
     if artwork_id != handle.artwork_id() {
-        return Err("找不到发布记录所属分支".into());
+        return Err(AppError::not_found(
+            keys::errors::authenticity::repository::CERTIFICATION_STORAGE_PATH,
+        ));
     }
     Ok(super::publication_repository::certification_copy_path(
         handle, branch_id, record_id,
@@ -547,7 +564,7 @@ pub(crate) fn certification_storage_path(
 pub(crate) fn record_source_path(
     handle: &ArtworkHandle,
     record_id: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     let stored: Option<(String, String)> = handle
         .open_data()?
         .query_row(
@@ -557,13 +574,15 @@ pub(crate) fn record_source_path(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (stored_path, output_sha256) = stored.ok_or("找不到发布记录")?;
+    let (stored_path, output_sha256) = stored.ok_or_else(|| {
+        AppError::not_found(keys::errors::authenticity::repository::RECORD_SOURCE_PATH)
+    })?;
     let path = handle.resolve(&stored_path)?;
     storage::verify_file_sha256(&path, &output_sha256, "认证仓库副本")?;
     Ok(path)
 }
 
-pub(crate) fn record_branch(handle: &ArtworkHandle, record_id: &str) -> Result<String, String> {
+pub(crate) fn record_branch(handle: &ArtworkHandle, record_id: &str) -> Result<String, AppError> {
     handle
         .open_data()?
         .query_row(
@@ -573,7 +592,9 @@ pub(crate) fn record_branch(handle: &ArtworkHandle, record_id: &str) -> Result<S
         )
         .optional()
         .map_err(storage::database_error)?
-        .ok_or_else(|| "找不到发布记录".to_owned())
+        .ok_or_else(|| {
+            AppError::not_found(keys::errors::authenticity::repository::RECORD_SOURCE_PATH)
+        })
 }
 
 /// 删除单条发布记录：事务内为仓库内认证 JPG 副本登记带哈希的清理意图，
@@ -581,7 +602,7 @@ pub(crate) fn record_branch(handle: &ArtworkHandle, record_id: &str) -> Result<S
 pub(crate) fn remove_record(
     handle: &ArtworkHandle,
     record_id: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     crate::projection::mark_dirty(handle)?;
     let mut connection = handle.open_data()?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -593,7 +614,9 @@ pub(crate) fn remove_record(
         )
         .optional()
         .map_err(storage::database_error)?;
-    let (stored_path, output_sha256) = stored.ok_or("找不到发布记录")?;
+    let (stored_path, output_sha256) = stored.ok_or_else(|| {
+        AppError::not_found(keys::errors::authenticity::repository::RECORD_SOURCE_PATH)
+    })?;
     let cleanup_id = cleanup::enqueue_repository_file_with_hash(
         &transaction,
         &stored_path,
@@ -607,7 +630,9 @@ pub(crate) fn remove_record(
         )
         .map_err(storage::database_error)?;
     if deleted != 1 {
-        return Err("找不到发布记录".into());
+        return Err(AppError::not_found(
+            keys::errors::authenticity::repository::RECORD_SOURCE_PATH,
+        ));
     }
     transaction.commit().map_err(storage::database_error)?;
     crate::projection::apply_after_write(handle);
@@ -618,7 +643,7 @@ fn records_for_branch(
     connection: &Connection,
     artwork_title: &str,
     branch_id: &str,
-) -> Result<Vec<CertificationRecord>, String> {
+) -> Result<Vec<CertificationRecord>, AppError> {
     query_artwork_records(
         connection,
         artwork_title,
@@ -636,7 +661,7 @@ fn query_artwork_records(
     artwork_title: &str,
     clause: &str,
     value: &str,
-) -> Result<Vec<CertificationRecord>, String> {
+) -> Result<Vec<CertificationRecord>, AppError> {
     let sql = format!(
         "SELECT record.id, b.artwork_id, ?2, record.branch_id, b.title,
                 record.history_id, record.watermark_id,
@@ -663,7 +688,7 @@ fn query_records(
     connection: &Connection,
     clause: &str,
     value: &str,
-) -> Result<Vec<CertificationRecord>, String> {
+) -> Result<Vec<CertificationRecord>, AppError> {
     let sql = format!(
         "SELECT record.id, b.artwork_id, artwork.title, record.branch_id, b.title,
                 record.history_id, record.watermark_id,
@@ -764,7 +789,7 @@ mod tests {
 
         let error = record_source_path(&handle, "record").unwrap_err();
 
-        assert!(error.contains("已损坏或被替换"), "{error}");
+        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
     }
 
     #[test]
@@ -781,7 +806,7 @@ mod tests {
 
         assert_eq!(record_branch(&handle, "record").unwrap(), "branch");
         assert_eq!(
-            record_branch(&handle, "missing").unwrap_err(),
+            record_branch(&handle, "missing").unwrap_err().to_string(),
             "找不到发布记录"
         );
 

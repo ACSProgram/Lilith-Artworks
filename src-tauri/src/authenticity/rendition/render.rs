@@ -16,6 +16,8 @@ use super::cache::{
     cache_paths, prune_preview_cache, replace_cache_file, CachedRendition, RenditionCacheMetadata,
 };
 use super::{auth_checkpoint, elapsed_ms, ensure_not_cancelled, flatten_to_rgb, parse_background};
+use crate::error::keys;
+use crate::i18n::UiText;
 
 pub(crate) fn render_cached_rendition(
     repository_root: &Path,
@@ -49,9 +51,11 @@ pub(crate) fn render_cached_rendition(
     let render_ms = elapsed_ms(render_started);
     let encode_started = Instant::now();
     let (jpeg_path, metadata_path) = cache_paths(repository_root, token)?;
-    let directory = jpeg_path
-        .parent()
-        .ok_or_else(|| AuthenticityError::Task("发布预览缓存目录无效".into()))?;
+    let directory = jpeg_path.parent().ok_or_else(|| {
+        AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::rendition::render::RENDER_CACHED_RENDITION,
+        ))
+    })?;
     let mut encoded = NamedTempFile::new_in(directory)?;
     JpegEncoder::new_with_quality(encoded.as_file_mut(), config.jpeg_quality)
         .encode_image(&rendition)?;

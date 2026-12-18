@@ -2,6 +2,7 @@ use std::{fs, path::Path};
 
 use rusqlite::Connection;
 
+use crate::error::{keys, AppError};
 use crate::{
     contracts::{
         collect_candidate_files, ManagedFile, ManagedFileOwner, ReferenceInventory,
@@ -21,7 +22,7 @@ use super::publication_repository::{artwork_artifacts_directory, certification_c
 pub(crate) struct ArtifactReferenceInventory;
 
 impl ReferenceInventory for ArtifactReferenceInventory {
-    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, String> {
+    fn collect_targets(&self, connection: &Connection) -> Result<Vec<ManagedFile>, AppError> {
         let mut statement = connection
             .prepare(
                 "SELECT source_path, 0 FROM final_artifacts
@@ -64,19 +65,31 @@ impl ReferenceInventory for ArtifactReferenceInventory {
         &self,
         artwork_directory: &Path,
         files: &mut Vec<ScanCandidateFile>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppError> {
         let artifacts = artwork_artifacts_directory(artwork_directory);
         let branches = match fs::read_dir(&artifacts) {
             Ok(branches) => branches,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("无法读取成品目录 {}：{error}", artifacts.display())),
+            Err(error) => {
+                return Err(
+                    AppError::io(keys::errors::authenticity::contracts::SCAN_CANDIDATES)
+                        .with_param("value", artifacts.display())
+                        .with_param("error", error),
+                )
+            }
         };
         for entry in branches {
-            let entry = entry.map_err(|error| format!("无法读取成品目录项：{error}"))?;
+            let entry = entry.map_err(|error| {
+                AppError::io(keys::errors::authenticity::contracts::scan_candidates::MSG_2)
+                    .with_param("error", error)
+            })?;
             // `DirEntry::file_type` 不跟随符号链接：指向目录的链接不算分支目录。
             let is_directory = entry
                 .file_type()
-                .map_err(|error| format!("无法读取成品目录项类型：{error}"))?
+                .map_err(|error| {
+                    AppError::io(keys::errors::authenticity::contracts::scan_candidates::MSG_3)
+                        .with_param("error", error)
+                })?
                 .is_dir();
             if !is_directory {
                 continue;

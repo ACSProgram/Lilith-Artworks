@@ -15,6 +15,19 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+- Errors across the Rust backend are now structured end to end. Domain and
+  use-case functions return `AppError` with a stable `ErrorCode` that alone
+  decides `kind` and retryability, and command boundaries (including the
+  headless entry) return a `CommandError` carrying `code`, `kind`, `retryable`
+  and `text`; `message` stays the Chinese rendering for logs and fallbacks. Error
+  copy moves into `locales/zh-CN/errors.json` with a generated `keys.rs` index,
+  guarded by `check-i18n.mjs` (catalog checks, Rust error-channel scan,
+  migration audit and self-test) in local CI and the Windows workflow. The
+  frontend command-error normalization keeps the structured fields, so pin-board
+  background settlement and renderer retry decisions use `retryable` and `code`
+  instead of matching Chinese messages, and settings-save conflicts are reported
+  as retryable `settings_conflict` errors.
+
 ## 0.4.0-beta.1 - 2026-12-18
 
 ### Added

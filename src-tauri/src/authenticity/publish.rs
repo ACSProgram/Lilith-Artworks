@@ -8,6 +8,8 @@ use std::{fs, path::Path, time::Instant};
 
 use zeroize::Zeroizing;
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{
     cleanup,
     platform::path::display_path,
@@ -38,6 +40,15 @@ pub(crate) fn publish(
     handle: &ArtworkHandle,
     state: &AuthenticityState,
     operation: &AuthenticityOperation,
+    request: PublishBranchRequest,
+) -> Result<PublishResult, AppError> {
+    publish_inner(handle, state, operation, request).map_err(AppError::from)
+}
+
+fn publish_inner(
+    handle: &ArtworkHandle,
+    state: &AuthenticityState,
+    operation: &AuthenticityOperation,
     mut request: PublishBranchRequest,
 ) -> AuthenticityResult<PublishResult> {
     let root = handle.repository_root();
@@ -50,35 +61,35 @@ pub(crate) fn publish(
     request.config.authentication_content = request.config.authentication_content.trim().to_owned();
     normalize_config(&mut request.config, &request.branch_id);
     validate_publish_request(&request, &private_key)?;
-    let target = publication_repository::publication_target(handle, &request.branch_id)
-        .map_err(AuthenticityError::Task)?;
+    let target = publication_repository::publication_target(handle, &request.branch_id)?;
     let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
     let output = absolute_output_path(&request.output_path)?;
-    storage::ensure_outside_repository(root, &output, "发布输出路径")
-        .map_err(AuthenticityError::InvalidInput)?;
+    storage::ensure_outside_repository(root, &output, "发布输出路径")?;
     if output.exists() {
-        return Err(AuthenticityError::InvalidInput(
-            "输出文件已存在；请选择新的文件名".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::PUBLISH,
+        )));
     }
     if input == output {
-        return Err(AuthenticityError::InvalidInput(
-            "输出路径不能覆盖最终成品".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::publish::MSG_2,
+        )));
     }
     if output
         .extension()
         .and_then(|value| value.to_str())
         .is_none_or(|value| !is_jpeg_extension(&value.to_ascii_lowercase()))
     {
-        return Err(AuthenticityError::InvalidInput(
-            "发布版输出必须使用 .jpg 或 .jpeg 扩展名".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::publish::MSG_3,
+        )));
     }
 
-    let parent = output
-        .parent()
-        .ok_or_else(|| AuthenticityError::InvalidInput("输出目录无效".into()))?;
+    let parent = output.parent().ok_or_else(|| {
+        AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::file_ops::COPY_NOCLOBBER,
+        ))
+    })?;
     fs::create_dir_all(parent)?;
     let temp_dir = tempfile::tempdir_in(parent)?;
     let signed_path = temp_dir.path().join("signed.jpg");
@@ -134,54 +145,40 @@ pub(crate) fn publish(
     let output_path = display_path(&output);
     let output_sha256 = sha256_file_cancelable(&signed_path, operation)?;
     let output_bytes = fs::metadata(&signed_path)?.len();
-    let created_ms = storage::now_ms().map_err(AuthenticityError::Task)?;
+    let created_ms = storage::now_ms()?;
     let stored_destination =
-        repository::certification_storage_path(handle, &request.branch_id, &record_id)
-            .map_err(AuthenticityError::Task)?;
-    let stored_relative = handle
-        .logical_path(&stored_destination)
-        .map_err(AuthenticityError::Task)?;
+        repository::certification_storage_path(handle, &request.branch_id, &record_id)?;
+    let stored_relative = handle.logical_path(&stored_destination)?;
     ensure_not_cancelled(operation)?;
     // 清理意图提交后必须走完原子发布/恢复序列：在中间中断会把部分成功暴露给调用方。
     let (external_id, stored_id) = {
         // 库外输出清理意图只能进根队列（v7 作品库队列拒绝 external_file），
         // 作品库内副本清理意图进所属作品库。两个库无法共用事务，先提交根队列，
         // 作品库入队失败时回滚根队列意图再返回。
-        let mut root_connection = storage::open_repository(root)
-            .map_err(|error| AuthenticityError::Task(error.into()))?;
+        let mut root_connection = storage::open_repository(root)?;
         let root_transaction = root_connection
             .transaction()
-            .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+            .map_err(storage::database_error)?;
         let external_id = cleanup::enqueue_external_file(
             &root_transaction,
             &output_path,
             &output_sha256,
             "publish_certification",
-        )
-        .map_err(AuthenticityError::Task)?;
-        root_transaction
-            .commit()
-            .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+        )?;
+        root_transaction.commit().map_err(storage::database_error)?;
         let stored_id = (|| {
             // 认证副本的清理意图进作品队列：失败路径要凭标记找到它（撤销或重放），
             // 所以入队之前先在根库置脏。
-            cleanup::mark_cleanup_dirty(handle).map_err(AuthenticityError::Task)?;
-            let mut connection = handle
-                .open_data()
-                .map_err(|error| AuthenticityError::Task(error.into()))?;
-            let transaction = connection
-                .transaction()
-                .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+            cleanup::mark_cleanup_dirty(handle)?;
+            let mut connection = handle.open_data()?;
+            let transaction = connection.transaction().map_err(storage::database_error)?;
             let stored_id = cleanup::enqueue_repository_file_with_hash(
                 &transaction,
                 &stored_relative,
                 &output_sha256,
                 "publish_certification",
-            )
-            .map_err(AuthenticityError::Task)?;
-            transaction
-                .commit()
-                .map_err(|error| AuthenticityError::Task(storage::database_error(error)))?;
+            )?;
+            transaction.commit().map_err(storage::database_error)?;
             Ok::<String, AuthenticityError>(stored_id)
         })();
         let stored_id = match stored_id {
@@ -203,17 +200,19 @@ pub(crate) fn publish(
             Ok(()) => error.to_string(),
             Err(cleanup_error) => format!("{}；无法撤销清理登记：{}", error, cleanup_error),
         };
-        return Err(AuthenticityError::Task(message));
+        return Err(AuthenticityError::Task(UiText::legacy(message)));
     }
-    let stored_directory = stored_destination
-        .parent()
-        .ok_or_else(|| AuthenticityError::Task("认证副本目录无效".into()))?;
+    let stored_directory = stored_destination.parent().ok_or_else(|| {
+        AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::publish::publish::MSG_4,
+        ))
+    })?;
     if let Err(error) = fs::create_dir_all(stored_directory)
         .map_err(AuthenticityError::Io)
         .and_then(|()| copy_noclobber(&output, &stored_destination))
     {
         let message = recover_failed_publication(root, &cleanup_ids, error.to_string());
-        return Err(AuthenticityError::Task(message));
+        return Err(AuthenticityError::Task(UiText::legacy(message)));
     }
     let inserted = repository::insert_record(
         handle,
@@ -240,16 +239,14 @@ pub(crate) fn publish(
     let record = match inserted {
         Ok(record) => record,
         Err(error) => {
-            return Err(AuthenticityError::Task(recover_failed_publication(
-                root,
-                &cleanup_ids,
-                error,
+            return Err(AuthenticityError::Task(UiText::legacy(
+                recover_failed_publication(root, &cleanup_ids, error.to_string()),
             )));
         }
     };
     // 记录已写入，库外输出成为用户成品：只移除根库的清理意图，不能再让清理
     // 队列删除它。作品库内的副本清理意图已在 insert_record 的事务里移除。
-    cleanup::complete_external(root, &external_id).map_err(AuthenticityError::Task)?;
+    cleanup::complete_external(root, &external_id)?;
     Ok(PublishResult {
         record,
         watermark_warnings,
@@ -298,14 +295,14 @@ fn validate_signed_manifest(
     identifier: &str,
 ) -> AuthenticityResult<()> {
     if !manifest.present {
-        return Err(AuthenticityError::Task(
-            "签名完成后未能回读 C2PA 清单".into(),
-        ));
+        return Err(AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::publish::VALIDATE_SIGNED_MANIFEST,
+        )));
     }
     if !manifest.validation_accepted {
-        return Err(AuthenticityError::Task(
-            "签名后的 C2PA 清单未通过完整性验证".into(),
-        ));
+        return Err(AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::publish::validate_signed_manifest::MSG_2,
+        )));
     }
     let expected = c2pa::ClaimExpectation {
         record_id,
@@ -316,9 +313,9 @@ fn validate_signed_manifest(
         authentication_content: config.authentication_content.trim(),
     };
     if !c2pa::matches_expectation(manifest, &expected) {
-        return Err(AuthenticityError::Task(
-            "签名后的 C2PA 声明与本次发布参数不匹配".into(),
-        ));
+        return Err(AuthenticityError::Task(UiText::keyed(
+            keys::errors::authenticity::publish::validate_signed_manifest::MSG_3,
+        )));
     }
     Ok(())
 }
@@ -328,12 +325,14 @@ fn validate_publish_request(
     private_key: &str,
 ) -> AuthenticityResult<()> {
     if private_key.trim().is_empty() {
-        return Err(AuthenticityError::InvalidInput("请粘贴 PEM 私钥".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::VALIDATE_PUBLISH_REQUEST,
+        )));
     }
     if request.config.trustmark_enabled && request.config.additional_regions.is_empty() {
-        return Err(AuthenticityError::InvalidInput(
-            "启用 TrustMark 前请先框选水印区域".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::validate_publish_request::MSG_2,
+        )));
     }
     validate_publication_config(&request.config)?;
     Ok(())
@@ -342,18 +341,24 @@ fn validate_publish_request(
 pub(crate) fn validate_publication_config(config: &CertificationConfig) -> AuthenticityResult<()> {
     c2pa::supported_signing_algorithm(&config.signing_algorithm)?;
     if config.title.trim().is_empty() {
-        return Err(AuthenticityError::InvalidInput("作品标题不能为空".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::VALIDATE_PUBLICATION_CONFIG,
+        )));
     }
     if config.creator.trim().is_empty() {
-        return Err(AuthenticityError::InvalidInput("创作者不能为空".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::validate_publication_config::MSG_2,
+        )));
     }
     if !Path::new(&config.certificate_path).is_file() {
-        return Err(AuthenticityError::InvalidInput("证书链文件不存在".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::validate_publication_config::MSG_3,
+        )));
     }
     if !(1..=100).contains(&config.jpeg_quality) {
-        return Err(AuthenticityError::InvalidInput(
-            "JPEG 质量必须在 1 到 100 之间".into(),
-        ));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::publish::validate_publication_config::MSG_4,
+        )));
     }
     Ok(())
 }

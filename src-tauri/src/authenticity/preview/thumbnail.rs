@@ -5,6 +5,8 @@
 
 use std::{fs, io::Cursor, path::PathBuf};
 
+use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{codecs::jpeg::JpegEncoder, DynamicImage, GenericImageView};
 
@@ -85,9 +87,15 @@ pub(crate) fn publication_original_preview(
 }
 
 /// 记录、成品与外部图片的 PNG 缩略图；返回源图尺寸而不是缩略图尺寸。
-pub(crate) fn make_preview(path: PathBuf) -> AuthenticityResult<PreviewImage> {
+pub(crate) fn make_preview(path: PathBuf) -> Result<PreviewImage, AppError> {
+    make_preview_inner(path).map_err(AppError::from)
+}
+
+fn make_preview_inner(path: PathBuf) -> AuthenticityResult<PreviewImage> {
     if !path.is_file() {
-        return Err(AuthenticityError::InvalidInput("预览图片不存在".into()));
+        return Err(AuthenticityError::InvalidInput(UiText::keyed(
+            keys::errors::authenticity::preview::thumbnail::MAKE_PREVIEW,
+        )));
     }
     let source = image_resource::open(&path)?;
     let (width, height) = source.dimensions();

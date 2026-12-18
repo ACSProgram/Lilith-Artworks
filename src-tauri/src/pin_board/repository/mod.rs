@@ -65,8 +65,6 @@ const ITEM_KIND_TEXT: i64 = 1;
 const ITEM_KIND_STROKE: i64 = 2;
 /// 条目四角的完整 UV：新条目的纹理铺满整个四边形。
 const FULL_UV: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-/// 保存、结算与新增条目共用的修订冲突文案。
-const BOARD_REVISION_CONFLICT: &str = "画板已被其他窗口或程序修改，请重新打开后再编辑";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

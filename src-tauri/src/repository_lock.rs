@@ -41,26 +41,13 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
+use crate::error::ErrorCode;
+use crate::error::{keys, AppError};
 
 /// 专用锁数据库的仓库内相对名。点号开头，避免出现在用户可见的文件列表里。
 pub(crate) const LOCK_FILE_NAME: &str = ".lilith-write-lock.sqlite3";
 /// owner 元数据侧车文件。它不是锁；锁始终是上面的 SQLite 数据库。
 pub(crate) const OWNER_FILE_NAME: &str = ".lilith-write-owner.json";
-/// 写者持锁时第二个写进程得到的稳定文案（与 0.2 的哨兵保持一致）。
-pub(crate) const BUSY_MESSAGE: &str = "仓库正在被另一个进程写入；不支持同一仓库的多进程写入";
-/// 进程内排队超时或本进程写者占位时的文案：与「另一个进程写入」明确区分，避免同
-/// 进程竞争时把用户指向一个并不存在的问题。
-pub(crate) const WRITE_WAIT_TIMEOUT_MESSAGE: &str = "仓库正在写入，请稍后重试";
-/// 内容级只读命令在写者持锁时的拒绝文案。
-pub(crate) const CONTENT_READ_BUSY_MESSAGE: &str = "仓库正在被写入，请稍后重试";
-/// 升级维护租约有效时的拒绝文案。
-pub(crate) const MAINTENANCE_BUSY_MESSAGE: &str = "仓库正在进行升级，请等待升级结束后重试";
-/// 维护租约心跳过期时的提示：上一次升级可能已中断，需要用户确认后接管。
-pub(crate) const MAINTENANCE_STALE_MESSAGE: &str =
-    "检测到已中断的升级（维护租约已过期）；确认没有其它程序在升级后可接管";
-/// 维护租约在本次升级期间被别人接管时的中止文案：本进程必须立即停手。
-pub(crate) const MAINTENANCE_TAKEN_OVER_MESSAGE: &str =
-    "本次升级的维护租约已被另一个进程接管，已中止以避免同时改写仓库";
 /// 心跳间隔。仅用于诊断元数据；锁的存活不依赖它。
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// 维护租约心跳间隔：升级执行器持有期间按这个频率刷新。
@@ -169,12 +156,6 @@ pub(crate) struct MaintenanceStatus {
 pub(crate) const ARTWORK_LOCK_FILE_NAME: &str = ".lilith-artwork-lock.sqlite3";
 /// 作品锁的诊断侧车文件。它不是锁；锁始终是上面的 SQLite 数据库。
 pub(crate) const ARTWORK_OWNER_FILE_NAME: &str = ".lilith-artwork-owner.json";
-/// 同一个外置作品被另一个仓库打开时的稳定文案。
-pub(crate) const ARTWORK_BUSY_MESSAGE: &str =
-    "作品文件夹正在被另一个仓库使用；同一个作品不能同时被两个仓库打开";
-/// 外置作品根不可达时的稳定文案：盘未连接或文件夹被移动。
-pub(crate) const ARTWORK_OFFLINE_MESSAGE: &str =
-    "作品文件夹当前不可达（盘可能未连接）；请连接或重新定位后再试";
 
 #[derive(Debug)]
 pub(crate) enum OwnerLockError {
@@ -200,20 +181,30 @@ pub(crate) enum OwnerLockError {
     TimedOut,
     /// 排队期间取消令牌被置位。
     Cancelled,
-    Io(String),
+    Io(AppError),
 }
 
 impl OwnerLockError {
-    pub(crate) fn user_message(&self) -> String {
+    /// 锁层失败到领域 typed 错误：分类只由 ErrorCode 决定，文案取 keyed 表。
+    pub(crate) fn into_app_error(self) -> AppError {
         match self {
-            Self::Busy(_) => BUSY_MESSAGE.to_owned(),
-            Self::MaintenanceBusy(_) => MAINTENANCE_BUSY_MESSAGE.to_owned(),
-            Self::MaintenanceStale(_) => MAINTENANCE_STALE_MESSAGE.to_owned(),
-            Self::ArtworkBusy(_) => ARTWORK_BUSY_MESSAGE.to_owned(),
-            Self::ArtworkOffline(_) => ARTWORK_OFFLINE_MESSAGE.to_owned(),
-            Self::InProcessBusy | Self::TimedOut => WRITE_WAIT_TIMEOUT_MESSAGE.to_owned(),
-            Self::Cancelled => "操作已取消".to_owned(),
-            Self::Io(message) => message.clone(),
+            Self::Busy(_) => AppError::busy(keys::errors::repository_lock::BUSY),
+            Self::MaintenanceBusy(_) => {
+                AppError::busy(keys::errors::repository_lock::MAINTENANCE_BUSY)
+            }
+            Self::MaintenanceStale(_) => {
+                AppError::busy(keys::errors::repository_lock::MAINTENANCE_STALE)
+            }
+            Self::ArtworkBusy(_) => AppError::busy(keys::errors::repository_lock::ARTWORK_BUSY),
+            Self::ArtworkOffline(_) => AppError::new(
+                ErrorCode::ArtworkOffline,
+                keys::errors::repository_lock::ARTWORK_OFFLINE,
+            ),
+            Self::InProcessBusy | Self::TimedOut => {
+                AppError::busy(keys::errors::repository_lock::WRITE_WAIT_TIMEOUT)
+            }
+            Self::Cancelled => AppError::cancelled(keys::errors::repository_lock::CANCELLED),
+            Self::Io(error) => error,
         }
     }
 }
@@ -226,10 +217,11 @@ fn artwork_root_lock_error(artwork_root: &Path, error: std::io::Error) -> OwnerL
     if crate::storage::artwork_root_unreachable(&error) {
         return OwnerLockError::ArtworkOffline(artwork_root.to_string_lossy().into_owned());
     }
-    OwnerLockError::Io(format!(
-        "无法访问作品文件夹 {}：{error}",
-        crate::platform::path::display_path(artwork_root)
-    ))
+    OwnerLockError::Io(
+        AppError::io(keys::errors::repository_lock::IO_ACCESS_ARTWORK_FOLDER)
+            .with_param("path", crate::platform::path::display_path(artwork_root))
+            .with_param("error", error),
+    )
 }
 
 /// 进程内写入优先级。声明顺序即优先级顺序（越小越紧急），闸门队列按它排序。
@@ -946,7 +938,10 @@ impl ArtworkLock {
                 }
                 OwnerLockError::ArtworkBusy(owner)
             } else {
-                OwnerLockError::Io(format!("无法取得作品文件夹锁：{error}"))
+                OwnerLockError::Io(
+                    AppError::io(keys::errors::repository_lock::IO_ARTWORK_LOCK)
+                        .with_param("error", error),
+                )
             });
         }
         let owner = ArtworkOwner {
@@ -1046,10 +1041,15 @@ fn read_artwork_owner(artwork_root: &Path) -> Option<ArtworkOwner> {
     serde_json::from_str(&text).ok()
 }
 
-fn write_artwork_owner_file(path: &Path, owner: &ArtworkOwner) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(owner)
-        .map_err(|error| format!("无法序列化作品锁元数据：{error}"))?;
-    fs::write(path, bytes).map_err(|error| format!("无法写入作品锁元数据：{error}"))
+fn write_artwork_owner_file(path: &Path, owner: &ArtworkOwner) -> Result<(), AppError> {
+    let bytes = serde_json::to_vec_pretty(owner).map_err(|error| {
+        AppError::internal(keys::errors::repository_lock::WRITE_ARTWORK_OWNER_FILE)
+            .with_param("error", error)
+    })?;
+    fs::write(path, bytes).map_err(|error| {
+        AppError::io(keys::errors::repository_lock::write_artwork_owner_file::MSG_2)
+            .with_param("error", error)
+    })
 }
 
 fn open_artwork_lock_database(artwork_root: &Path) -> Result<Connection, OwnerLockError> {
@@ -1058,10 +1058,18 @@ fn open_artwork_lock_database(artwork_root: &Path) -> Result<Connection, OwnerLo
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )
-    .map_err(|error| OwnerLockError::Io(format!("无法打开作品文件夹锁：{error}")))?;
-    connection
-        .busy_timeout(Duration::ZERO)
-        .map_err(|error| OwnerLockError::Io(format!("无法配置作品文件夹锁：{error}")))?;
+    .map_err(|error| {
+        OwnerLockError::Io(
+            AppError::io(keys::errors::repository_lock::IO_OPEN_ARTWORK_LOCK)
+                .with_param("error", error),
+        )
+    })?;
+    connection.busy_timeout(Duration::ZERO).map_err(|error| {
+        OwnerLockError::Io(
+            AppError::io(keys::errors::repository_lock::IO_CONFIGURE_ARTWORK_LOCK)
+                .with_param("error", error),
+        )
+    })?;
     Ok(connection)
 }
 
@@ -1178,7 +1186,9 @@ impl RepositoryOwnerLock {
         cancel: &CancelToken,
     ) -> Result<Self, OwnerLockError> {
         if !root.is_dir() {
-            return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
+            return Err(OwnerLockError::Io(AppError::not_found(
+                keys::errors::repository_lock::REPOSITORY_DIR_MISSING,
+            )));
         }
         let gate = acquire_write_gate_scoped(root, artwork_id, priority, wait, cancel)
             .map_err(owner_lock_gate_error)?;
@@ -1192,7 +1202,9 @@ impl RepositoryOwnerLock {
         gate: Option<WriteGateGuard>,
     ) -> Result<Self, OwnerLockError> {
         if !root.is_dir() {
-            return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
+            return Err(OwnerLockError::Io(AppError::not_found(
+                keys::errors::repository_lock::REPOSITORY_DIR_MISSING,
+            )));
         }
         // 维护租约在升级期间拒绝一切新写者；升级执行器自己不经过 owner lock。
         match maintenance_status(root).map_err(OwnerLockError::Io)? {
@@ -1243,7 +1255,10 @@ impl RepositoryOwnerLock {
                 return Err(OwnerLockError::Busy(owner));
             }
             Err(error) => {
-                return Err(OwnerLockError::Io(format!("无法取得仓库写锁：{error}")));
+                return Err(OwnerLockError::Io(
+                    AppError::io(keys::errors::repository_lock::IO_REPOSITORY_LOCK)
+                        .with_param("error", error),
+                ));
             }
         }
 
@@ -1404,7 +1419,9 @@ impl MaintenanceLease {
         take_over_expired: bool,
     ) -> Result<Self, OwnerLockError> {
         if !root.is_dir() {
-            return Err(OwnerLockError::Io("作品仓库目录不存在".to_owned()));
+            return Err(OwnerLockError::Io(AppError::not_found(
+                keys::errors::repository_lock::REPOSITORY_DIR_MISSING,
+            )));
         }
         let connection = open_lock_database(root).map_err(OwnerLockError::Io)?;
         match connection.execute_batch("BEGIN IMMEDIATE;") {
@@ -1422,7 +1439,10 @@ impl MaintenanceLease {
                 return Err(OwnerLockError::Busy(owner));
             }
             Err(error) => {
-                return Err(OwnerLockError::Io(format!("无法取得升级维护租约：{error}")));
+                return Err(OwnerLockError::Io(
+                    AppError::io(keys::errors::repository_lock::IO_MAINTENANCE_LEASE)
+                        .with_param("error", error),
+                ));
             }
         }
 
@@ -1451,7 +1471,7 @@ impl MaintenanceLease {
             started_ms: now,
             heartbeat_ms: now,
         };
-        let written = (|| -> Result<(), String> {
+        let written = (|| -> Result<(), AppError> {
             connection
                 .execute_batch(
                     "CREATE TABLE IF NOT EXISTS maintenance (
@@ -1463,7 +1483,9 @@ impl MaintenanceLease {
                        heartbeat_ms INTEGER NOT NULL
                      );",
                 )
-                .map_err(|error| format!("无法创建维护租约表：{error}"))?;
+                .map_err(|error| {
+                    AppError::io(keys::errors::repository_lock::ACQUIRE).with_param("error", error)
+                })?;
             connection
                 .execute(
                     "INSERT INTO maintenance (id, pid, role, batch_id, started_ms, heartbeat_ms)
@@ -1482,10 +1504,14 @@ impl MaintenanceLease {
                         record.heartbeat_ms
                     ],
                 )
-                .map_err(|error| format!("无法写入维护租约：{error}"))?;
-            connection
-                .execute_batch("COMMIT;")
-                .map_err(|error| format!("无法提交维护租约：{error}"))
+                .map_err(|error| {
+                    AppError::io(keys::errors::repository_lock::acquire::MSG_2)
+                        .with_param("error", error)
+                })?;
+            connection.execute_batch("COMMIT;").map_err(|error| {
+                AppError::internal(keys::errors::repository_lock::acquire::MSG_3)
+                    .with_param("error", error)
+            })
         })();
         drop(connection);
         if let Err(error) = written {
@@ -1546,9 +1572,11 @@ impl MaintenanceLease {
     /// 只有两种情况会让它失败：心跳线程已经发现记录不属于本批次（别的进程接管，
     /// 或用户清掉了过期租约），以及此刻直接读到记录被替换或消失。心跳过期本身
     /// **不**是失败条件——记录仍写着本批次，就说明还没有人接管，本进程可以继续。
-    pub(crate) fn checkpoint(&self) -> Result<(), String> {
+    pub(crate) fn checkpoint(&self) -> Result<(), AppError> {
         if self.taken_over() {
-            return Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned());
+            return Err(AppError::internal(
+                keys::errors::repository_lock::MAINTENANCE_TAKEN_OVER,
+            ));
         }
         match read_maintenance(&self.root)? {
             Some(record) if record.batch_id == self.batch_id => Ok(()),
@@ -1559,7 +1587,9 @@ impl MaintenanceLease {
                     self.batch_id,
                     record.batch_id
                 );
-                Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned())
+                Err(AppError::internal(
+                    keys::errors::repository_lock::MAINTENANCE_TAKEN_OVER,
+                ))
             }
             None => {
                 self.signal.taken_over.store(true, Ordering::SeqCst);
@@ -1567,7 +1597,9 @@ impl MaintenanceLease {
                     "[maintenance] lease record disappeared while holding it: batch_id={}",
                     self.batch_id
                 );
-                Err(MAINTENANCE_TAKEN_OVER_MESSAGE.to_owned())
+                Err(AppError::internal(
+                    keys::errors::repository_lock::MAINTENANCE_TAKEN_OVER,
+                ))
             }
         }
     }
@@ -1609,14 +1641,17 @@ impl Drop for MaintenanceLease {
 /// 属于我」与「心跳时间被写进记录」不会分开成立。
 fn refresh_lease(root: &Path, batch_id: &str, signal: &MaintenanceSignal) -> bool {
     let refreshed_at = now_ms();
-    let outcome = (|| -> Result<bool, String> {
+    let outcome = (|| -> Result<bool, AppError> {
         let connection = open_lock_database(root)?;
         let updated = connection
             .execute(
                 "UPDATE maintenance SET heartbeat_ms = ?1 WHERE id = 1 AND batch_id = ?2",
                 rusqlite::params![refreshed_at, batch_id],
             )
-            .map_err(|error| format!("无法刷新维护租约心跳：{error}"))?;
+            .map_err(|error| {
+                AppError::internal(keys::errors::repository_lock::REFRESH_LEASE)
+                    .with_param("error", error)
+            })?;
         Ok(updated > 0)
     })();
     match outcome {
@@ -1644,7 +1679,7 @@ fn refresh_lease(root: &Path, batch_id: &str, signal: &MaintenanceSignal) -> boo
     }
 }
 
-fn clear_maintenance(root: &Path, batch_id: &str) -> Result<(), String> {
+fn clear_maintenance(root: &Path, batch_id: &str) -> Result<(), AppError> {
     let path = root.join(LOCK_FILE_NAME);
     if !path.is_file() {
         return Ok(());
@@ -1655,12 +1690,15 @@ fn clear_maintenance(root: &Path, batch_id: &str) -> Result<(), String> {
             "DELETE FROM maintenance WHERE id = 1 AND batch_id = ?1",
             [batch_id],
         )
-        .map_err(|error| format!("无法清除维护租约：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::repository_lock::CLEAR_MAINTENANCE)
+                .with_param("error", error)
+        })?;
     Ok(())
 }
 
 /// 读取当前维护租约；锁库或表尚不存在时返回 `None`。
-pub(crate) fn maintenance_status(root: &Path) -> Result<Option<MaintenanceStatus>, String> {
+pub(crate) fn maintenance_status(root: &Path) -> Result<Option<MaintenanceStatus>, AppError> {
     let Some(record) = read_maintenance(root)? else {
         return Ok(None);
     };
@@ -1672,17 +1710,22 @@ pub(crate) fn maintenance_status(root: &Path) -> Result<Option<MaintenanceStatus
 ///
 /// 用于「上次升级被强杀、根库已经是 v7」的场景：此时升级执行器没有可重建的
 /// 集合，只能由开始界面显式清除中断标记后继续打开仓库。
-pub(crate) fn clear_expired_maintenance(root: &Path) -> Result<(), String> {
+pub(crate) fn clear_expired_maintenance(root: &Path) -> Result<(), AppError> {
     let Some(status) = maintenance_status(root)? else {
         return Ok(());
     };
     if !status.expired {
-        return Err(MAINTENANCE_BUSY_MESSAGE.to_owned());
+        return Err(AppError::busy(
+            keys::errors::repository_lock::MAINTENANCE_BUSY,
+        ));
     }
     let connection = open_lock_database(root)?;
     connection
         .execute("DELETE FROM maintenance WHERE id = 1", [])
-        .map_err(|error| format!("无法清除过期的维护租约：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::repository_lock::CLEAR_EXPIRED_MAINTENANCE)
+                .with_param("error", error)
+        })?;
     log::warn!(
         "[maintenance] cleared expired lease: {}",
         status.record.describe()
@@ -1691,7 +1734,7 @@ pub(crate) fn clear_expired_maintenance(root: &Path) -> Result<(), String> {
 }
 
 /// 打开仓库前的维护租约检查：升级期间或上次升级中断时拒绝。
-pub(crate) fn ensure_no_maintenance(root: &Path) -> Result<(), String> {
+pub(crate) fn ensure_no_maintenance(root: &Path) -> Result<(), AppError> {
     match maintenance_status(root)? {
         None => Ok(()),
         Some(status) if status.expired => {
@@ -1699,34 +1742,43 @@ pub(crate) fn ensure_no_maintenance(root: &Path) -> Result<(), String> {
                 "[maintenance] refusing repository open: {}",
                 status.record.describe()
             );
-            Err(MAINTENANCE_STALE_MESSAGE.to_owned())
+            Err(AppError::busy(
+                keys::errors::repository_lock::MAINTENANCE_STALE,
+            ))
         }
         Some(status) => {
             log::warn!(
                 "[maintenance] refusing repository open while upgrading: {}",
                 status.record.describe()
             );
-            Err(MAINTENANCE_BUSY_MESSAGE.to_owned())
+            Err(AppError::busy(
+                keys::errors::repository_lock::MAINTENANCE_BUSY,
+            ))
         }
     }
 }
 
-fn read_maintenance(root: &Path) -> Result<Option<MaintenanceRecord>, String> {
+fn read_maintenance(root: &Path) -> Result<Option<MaintenanceRecord>, AppError> {
     let path = root.join(LOCK_FILE_NAME);
     if !path.is_file() {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| format!("无法读取维护租约：{error}"))?;
+    let connection =
+        Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| {
+            AppError::io(keys::errors::repository_lock::READ_MAINTENANCE).with_param("error", error)
+        })?;
     connection
         .busy_timeout(Duration::from_millis(1_000))
-        .map_err(|error| format!("无法配置维护租约读取：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::repository_lock::read_maintenance::MSG_2)
+                .with_param("error", error)
+        })?;
     read_maintenance_connection(&connection)
 }
 
 fn read_maintenance_connection(
     connection: &Connection,
-) -> Result<Option<MaintenanceRecord>, String> {
+) -> Result<Option<MaintenanceRecord>, AppError> {
     let has_table: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master
@@ -1734,7 +1786,10 @@ fn read_maintenance_connection(
             [],
             |row| row.get(0),
         )
-        .map_err(|error| format!("无法检查维护租约表：{error}"))?;
+        .map_err(|error| {
+            AppError::internal(keys::errors::repository_lock::READ_MAINTENANCE_CONNECTION)
+                .with_param("error", error)
+        })?;
     if !has_table {
         return Ok(None);
     }
@@ -1754,7 +1809,9 @@ fn read_maintenance_connection(
             },
         )
         .optional()
-        .map_err(|error| format!("无法读取维护租约：{error}"))
+        .map_err(|error| {
+            AppError::io(keys::errors::repository_lock::READ_MAINTENANCE).with_param("error", error)
+        })
 }
 
 fn owner_lock_gate_error(error: GateError) -> OwnerLockError {
@@ -1762,9 +1819,9 @@ fn owner_lock_gate_error(error: GateError) -> OwnerLockError {
         GateError::Busy => OwnerLockError::InProcessBusy,
         GateError::TimedOut => OwnerLockError::TimedOut,
         GateError::Cancelled => OwnerLockError::Cancelled,
-        GateError::Reentrant => {
-            OwnerLockError::Io("仓库写入闸门不可重入（内部错误，请报告该缺陷）".to_owned())
-        }
+        GateError::Reentrant => OwnerLockError::Io(AppError::internal(
+            keys::errors::repository_lock::IO_REENTRANT_GATE,
+        )),
     }
 }
 
@@ -1792,7 +1849,7 @@ pub(crate) fn try_acquire(
 
 /// 探测写锁是否被占用：`BEGIN IMMEDIATE` 成功即说明此刻没有写者，随后立即回滚，
 /// 不把只读命令变成写者之间的互斥来源。
-pub(crate) fn probe(root: &Path) -> Result<(), String> {
+pub(crate) fn probe(root: &Path) -> Result<(), AppError> {
     if !root.is_dir() {
         return Ok(());
     }
@@ -1803,9 +1860,9 @@ pub(crate) fn probe(root: &Path) -> Result<(), String> {
     }
     let connection = open_lock_database(root)?;
     match connection.execute_batch("BEGIN IMMEDIATE;") {
-        Ok(()) => connection
-            .execute_batch("ROLLBACK;")
-            .map_err(|error| format!("无法释放仓库哨兵探测：{error}")),
+        Ok(()) => connection.execute_batch("ROLLBACK;").map_err(|error| {
+            AppError::internal(keys::errors::repository_lock::PROBE).with_param("error", error)
+        }),
         Err(rusqlite::Error::SqliteFailure(inner, _))
             if inner.code == rusqlite::ErrorCode::DatabaseBusy =>
         {
@@ -1815,9 +1872,14 @@ pub(crate) fn probe(root: &Path) -> Result<(), String> {
                     owner.describe()
                 );
             }
-            Err(CONTENT_READ_BUSY_MESSAGE.to_owned())
+            Err(AppError::busy(
+                keys::errors::repository_lock::CONTENT_READ_BUSY,
+            ))
         }
-        Err(other) => Err(format!("无法检查仓库写锁：{other}")),
+        Err(other) => Err(
+            AppError::internal(keys::errors::repository_lock::probe::MSG_2)
+                .with_param("other", other),
+        ),
     }
 }
 
@@ -1843,26 +1905,34 @@ fn read_owner(root: &Path) -> Option<RepositoryOwner> {
     serde_json::from_str(&text).ok()
 }
 
-fn write_owner_file(path: &Path, owner: &RepositoryOwner) -> Result<(), String> {
+fn write_owner_file(path: &Path, owner: &RepositoryOwner) -> Result<(), AppError> {
     // 直接覆盖写入而不是临时文件重命名：心跳发生在仓库写操作期间，临时文件会
     // 出现在根目录并被灾备扫描看到。元数据仅是诊断信息，读到半截时可安全忽略。
-    let bytes = serde_json::to_vec_pretty(owner)
-        .map_err(|error| format!("无法序列化 owner 元数据：{error}"))?;
-    fs::write(path, bytes).map_err(|error| format!("无法写入 owner 元数据：{error}"))
+    let bytes = serde_json::to_vec_pretty(owner).map_err(|error| {
+        AppError::internal(keys::errors::repository_lock::WRITE_OWNER_FILE)
+            .with_param("error", error)
+    })?;
+    fs::write(path, bytes).map_err(|error| {
+        AppError::io(keys::errors::repository_lock::write_owner_file::MSG_2)
+            .with_param("error", error)
+    })
 }
 
 /// 打开哨兵锁数据库并配置为零等待：这里要的是「立刻判定是否被占用」，而不是排队。
 /// 真实写入仍由主库自己的 `busy_timeout` 承担。
-fn open_lock_database(root: &Path) -> Result<Connection, String> {
+fn open_lock_database(root: &Path) -> Result<Connection, AppError> {
     let path = root.join(LOCK_FILE_NAME);
     let connection = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )
-    .map_err(|error| format!("无法打开仓库哨兵锁：{error}"))?;
-    connection
-        .busy_timeout(Duration::ZERO)
-        .map_err(|error| format!("无法配置仓库哨兵锁：{error}"))?;
+    .map_err(|error| {
+        AppError::io(keys::errors::repository_lock::OPEN_LOCK_DATABASE).with_param("error", error)
+    })?;
+    connection.busy_timeout(Duration::ZERO).map_err(|error| {
+        AppError::internal(keys::errors::repository_lock::open_lock_database::MSG_2)
+            .with_param("error", error)
+    })?;
     Ok(connection)
 }
 
@@ -2353,7 +2423,7 @@ mod tests {
 
         let writer = RepositoryOwnerLock::acquire(root, "headless", "compact").unwrap();
         let error = probe(root).unwrap_err();
-        assert!(error.contains("仓库正在被写入"), "{error}");
+        assert!(error.to_string().contains("仓库正在被写入"), "{error}");
 
         drop(writer);
         assert!(probe(root).is_ok());
@@ -2466,7 +2536,7 @@ mod tests {
         let second = MaintenanceLease::acquire(root, "upgrade", "batch-2", false).unwrap_err();
         assert!(matches!(second, OwnerLockError::MaintenanceBusy(_)));
         let open = ensure_no_maintenance(root).unwrap_err();
-        assert!(open.contains("升级"), "{open}");
+        assert!(open.to_string().contains("升级"), "{open}");
 
         drop(lease);
         ensure_no_maintenance(root).unwrap();
@@ -2480,7 +2550,7 @@ mod tests {
         write_stale_maintenance(root, "crashed-batch");
 
         let error = ensure_no_maintenance(root).unwrap_err();
-        assert!(error.contains("中断"), "{error}");
+        assert!(error.to_string().contains("中断"), "{error}");
         let error = MaintenanceLease::acquire(root, "upgrade", "new-batch", false).unwrap_err();
         assert!(matches!(error, OwnerLockError::MaintenanceStale(_)));
 
@@ -2513,7 +2583,11 @@ mod tests {
         );
 
         let error = lease.checkpoint().expect_err("租约被接管后不得继续");
-        assert_eq!(error, MAINTENANCE_TAKEN_OVER_MESSAGE);
+        assert_eq!(
+            error.to_string(),
+            crate::i18n::UiText::keyed(keys::errors::repository_lock::MAINTENANCE_TAKEN_OVER)
+                .to_string()
+        );
         assert!(lease.taken_over(), "检查点必须把信号置位，后续步骤一律停手");
 
         drop(intruder);
@@ -2538,8 +2612,10 @@ mod tests {
         assert_eq!(
             lease
                 .checkpoint()
-                .expect_err("刷新失败后检查点必须拒绝继续"),
-            MAINTENANCE_TAKEN_OVER_MESSAGE
+                .expect_err("刷新失败后检查点必须拒绝继续")
+                .to_string(),
+            crate::i18n::UiText::keyed(keys::errors::repository_lock::MAINTENANCE_TAKEN_OVER)
+                .to_string()
         );
     }
 
@@ -2584,7 +2660,11 @@ mod tests {
         let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
             .expect_err("第二个写者必须被拒绝");
         assert!(matches!(error, OwnerLockError::ArtworkBusy(_)));
-        assert_eq!(error.user_message(), ARTWORK_BUSY_MESSAGE);
+        let mapped = error.into_app_error();
+        assert_eq!(
+            mapped.text().key(),
+            Some(keys::errors::repository_lock::ARTWORK_BUSY.as_str())
+        );
         competitor.execute_batch("ROLLBACK;").unwrap();
         drop(competitor);
 
@@ -2611,7 +2691,11 @@ mod tests {
         let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
             .expect_err("不可达的作品根必须返回离线");
         assert!(matches!(error, OwnerLockError::ArtworkOffline(_)));
-        assert_eq!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
+        let mapped = error.into_app_error();
+        assert_eq!(
+            mapped.text().key(),
+            Some(keys::errors::repository_lock::ARTWORK_OFFLINE.as_str())
+        );
         assert!(!artwork.exists(), "离线时不应创建作品文件夹或锁文件");
     }
 
@@ -2649,8 +2733,7 @@ mod tests {
         );
 
         assert!(matches!(error, OwnerLockError::Io(_)), "{error:?}");
-        assert_ne!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
-        let mapped = CommandError::from_legacy(error.user_message());
+        let mapped = CommandError::from(error.into_app_error());
         assert_eq!(mapped.kind, CommandErrorKind::Io);
         assert_ne!(mapped.code, "artwork_offline");
     }
@@ -2685,8 +2768,7 @@ mod tests {
         let error = ArtworkLock::acquire(&artwork, &repository, "test", "write")
             .expect_err("读不到的作品根不能取锁");
         assert!(matches!(error, OwnerLockError::Io(_)), "{error:?}");
-        assert_ne!(error.user_message(), ARTWORK_OFFLINE_MESSAGE);
-        let mapped = CommandError::from_legacy(error.user_message());
+        let mapped = CommandError::from(error.into_app_error());
         assert_eq!(mapped.kind, CommandErrorKind::Io);
         assert_ne!(mapped.code, "artwork_offline");
         drop(guard);
