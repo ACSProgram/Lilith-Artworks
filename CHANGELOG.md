@@ -15,75 +15,55 @@ entries for the reader; they are not a template every entry has to fill.
 
 ## Unreleased
 
+## 0.4.0-beta.1 - 2026-12-18
+
 ### Added
 
-- Pin-board arrange now opens an interactive editor instead of applying the layout immediately.
-  Selected bitmaps are laid out as a live preview in a frame with corner handles, standing off the
-  image bounds, and a bottom bar for confirm, cancel and row count. Dragging an image reorders it,
-  dragging it outside the frame removes it at the drop position, an outside bitmap dropped near the
-  frame joins at that position, and dragging the frame or the padded margin around it moves the
-  whole group while its corner handles scale it. Nothing is saved or added to undo until confirmed;
-  cancelling restores the previous positions, selection and dirty state, and confirming records the
-  session as one undo entry.
+- Pin-board arrange now opens an interactive editor instead of applying the layout
+  immediately. The selected bitmaps appear as a live preview inside a frame with controls
+  to confirm, cancel and set the row count. Dragging an image reorders it or removes it
+  from the group, a bitmap dropped near the frame joins at that position, and dragging the
+  frame or the padded margin around it moves the whole group while its corner handles
+  scale it. Nothing is saved until confirmed; cancelling restores the previous positions,
+  and confirming records the session as one undo entry.
 
 ### Changed
 
-- Opening a repository no longer opens every artwork database. The root database now records which
-  artworks may still have pending index changes (`repository_meta.projection_dirty`), and startup
-  replays only those, so a repository with nothing pending opens no artwork database at all. Each
-  artwork write marks itself before touching its own database and the mark is cleared once the index
-  catches up, so an interrupted write still converges on the next open. A repository written by an
-  earlier build has no mark, is replayed once, and is then recorded as an explicit list.
-- A manual commit applies its index changes in a single pass. Branch state, the work-file size and
-  fingerprint the quick check compares against, and the consecutive quick-hit counter are now written
-  inside the commit transaction instead of in two follow-up writes, so a commit no longer rewrites the
-  branch row afterwards and the quick check cannot lose its baseline when the app is closed between the
-  commit and that write.
-- A scheduler round no longer opens every artwork database to measure the repository silence window or
-  to enumerate pending verification. The root database keeps a per-artwork schedule summary (latest
-  history write time and oldest pending-verification time), refreshed when history content changes or
-  verification completes, so the scheduler and idle verification read it and open artwork databases
-  only for real candidates; a repository with nothing pending now opens no artwork database per round.
-  A missing summary is treated as "may have a candidate", and a failed refresh or index replay is
-  stored as an explicit unknown value that is read the same way instead of trusting a stale "nothing
-  pending", so no verification is skipped; a stored value that cannot be parsed decodes the same way
-  rather than as a definite "nothing pending"; such a refresh failure is logged and never turns an
-  already committed checkpoint replacement into an error, and an unreachable artwork root is backed
-  off for five minutes instead of being retried every round.
-- File cleanup, its queue list and the pending count no longer open every artwork database. The root
-  database records which artworks may still hold cleanup entries (`repository_meta.cleanup_dirty`),
-  marked before the artwork write that enqueues them and recalibrated from each artwork's actual queue
-  whenever its index replay runs, so a converged repository opens no artwork database for cleanup and
-  an ordinary commit does not leave its artwork marked. An artwork is only dropped from the mark when
-  its whole queue is empty, so an explicit retry of other entries cannot hide the remaining queued
-  entries from the list and later replays. A missing mark falls back to every artwork and is then
-  recorded as an explicit list; a full repository check recalibrates the mark from each artwork's
-  actual queue.
-- A repository backup no longer opens every artwork database just to note which artworks still have
-  pending index changes. It reads the same mark and opens nothing when the set is empty, opening only
-  the marked in-repository artworks otherwise.
-- The storage overview keeps an in-process cache per repository. It is reused while the root database
-  and every artwork database (including their WAL files) are unchanged, so reopening the page opens no
-  database at all; any commit, deletion, import or publication changes at least one of those files and
-  invalidates it. The file timestamps are taken before any database is read, so a write during a
-  recomputation cannot be captured as a fresh cache. The refresh button forces a recomputation.
-- Settings copy across the external-artwork, backup, repository, space and pin-board pages is
-  rewritten in plainer language; the idle integrity hint appears only when enabled, the backup size
-  column no longer wraps, and the external-artwork page is restructured around a status summary bar
-  with relocate/refresh actions and relocation suggestion cards. Trash, history and cleanup confirm
-  dialogs follow the same wording pass.
+- Opening a repository no longer opens every artwork database. The root database records
+  which artworks may still have pending index changes (`repository_meta.projection_dirty`),
+  and startup, repository backup and the cleanup queue read that mark, so a repository
+  with nothing pending opens no artwork database at all. An interrupted write still
+  converges on the next open; a repository written by an earlier build has no mark, is
+  replayed once, and is then recorded as an explicit list.
+- A manual commit applies its index changes in a single pass, so a commit no longer
+  rewrites the branch row afterwards and the quick check cannot lose its baseline when
+  the app is closed in the middle of a commit.
+- A scheduler round no longer opens every artwork database to measure the repository
+  silence window or to enumerate pending verification; a repository with nothing pending
+  opens no artwork database per round. A summary that is missing, unreadable or failed to
+  refresh is treated conservatively so no verification is skipped, and an unreachable
+  artwork root is backed off for five minutes instead of being retried every round.
+- File cleanup, its queue list and the pending count no longer open every artwork
+  database. The root database records which artworks may still hold cleanup entries
+  (`repository_meta.cleanup_dirty`); an artwork stays marked until its whole queue is
+  empty, so retrying one entry cannot hide the rest from the list. A missing mark falls
+  back to every artwork, and a full repository check recalibrates it.
+- The storage overview keeps a per-repository cache while the database files are
+  unchanged, so reopening the page opens no database at all; any commit, deletion, import
+  or publication invalidates it. The refresh button forces a recomputation.
+- Settings copy across the external-artwork, backup, repository, space and pin-board
+  pages is rewritten in plainer language; the idle integrity hint appears only when
+  enabled, and the external-artwork page is restructured around a status summary bar with
+  relocate and refresh actions. Trash, history and cleanup confirm dialogs follow the
+  same wording pass.
 
 ### Fixed
 
-- The shared notice bar uses success, warning, info and error tones instead of red for every
-  message, and permanently deleting library trash entries, pin-board trash boards or publication
-  records now ends in the shared slide-to-confirm control.
+- The shared notice bar uses success, warning, info and error tones instead of red for
+  every message, and permanently deleting library trash entries, pin-board trash boards
+  or publication records now ends in the shared slide-to-confirm control.
 - Rust dependency updates clear the advisory gate: `serde_json` 1.0.157, `p521`
-  0.14.1 and `ecdsa` 0.17.1. The lockfile previously resolved `serde_json`
-  1.0.151 and the C2PA cryptography crates `p521` 0.14.0 / `ecdsa` 0.17.0, whose
-  newly published advisories made the Rust dependency audit and the Security
-  audit check in Windows CI fail. The generated third-party license list is
-  regenerated for the new versions so the license check stays current.
+  0.14.1 and `ecdsa` 0.17.1.
 
 ## 0.4.0-alpha.4 - 2026-12-04
 
