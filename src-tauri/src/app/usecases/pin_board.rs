@@ -231,6 +231,7 @@ pub(crate) fn paste_items(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn import_images(
     context: &CommandContext,
     artwork_id: &str,

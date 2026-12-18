@@ -540,7 +540,7 @@ fn already_upgraded(
                             UiText::keyed(
                                 keys::errors::library::upgrade::r#mod::CLEANUP_BACKUP_FAILED,
                             )
-                            .with_param("error", error),
+                            .with_text_param("error", error.text()),
                         ),
                     }
                 }
@@ -664,7 +664,10 @@ fn remove_moved_artwork_database(root: &Path, artwork_id: &str) -> Result<(), Ap
     // 这里刻意不核对版本：版本正是升级要改的东西，留在这里的残留可能还是迁移前的形状，
     // 而身份对得上就足以说明它是这件作品的数据。
     storage::open_artwork_database(&path, artwork_id, None)?;
-    storage::remove_database_files(&path, "升级残留作品库")
+    storage::remove_database_files(
+        &path,
+        keys::common::label::UPGRADE_LEFTOVER_ARTWORK_DATABASE,
+    )
 }
 
 fn report_from_state(
@@ -742,7 +745,7 @@ fn build_staging(
     drop(connection);
     checkpoint_database(&storage::database_path(directory))?;
     if source_version != CURRENT_SOURCE_VERSION {
-        storage::remove_database_files(&working_copy, "升级工作副本")?;
+        storage::remove_database_files(&working_copy, keys::common::label::UPGRADE_WORKING_COPY)?;
     }
     Ok(split)
 }

@@ -191,6 +191,7 @@ pub(super) fn scalar_for_board(connection: &Connection, sql: &str, board_id: i64
 ///
 /// 与 `insert_deleted_state_image` 相对：粘贴要求源条目存在且未删除、源 DDS 可读，
 /// 因此这里写的是可解码的 DDS，而不是随便几个字节。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(super) fn insert_live_bitmap(
     connection: &Connection,
     board_id: i64,

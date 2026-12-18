@@ -3,11 +3,13 @@
 //! 九个 JSON 文件按语言合并成一张表，首次访问时解析一次（`OnceLock`）。渲染规则与前端
 //! 共用 `locales/render-vectors.json`：单层 `{name}` 替换、缺失参数保留占位、缺失 key
 //! 按「当前语言 → `zh-CN` → key」回退、复数只在英文且 `count` 为整数 `1` 时取 `_one`，
-//! 其余取 `_other`。
+//! 其余取 `_other`；参数值是 `i18n:v1:` 编码的 `UiText` 时，先按当前语言渲染它再代入
+//! （用于嵌套的底层错误与文件角色标注，最多嵌套 [`MAX_NESTED_PARAM_DEPTH`] 层）。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
+use super::text::{decode_stored, UiText};
 use super::Locale;
 
 const ZH_FILES: [&str; 9] = [
@@ -137,8 +139,22 @@ fn lookup<'a>(
     zh.get(key)
 }
 
+/// 嵌套参数最多展开的层数：正常只用一层（包装句 → 底层错误），留几层余量防止
+/// 数据里出现自引用时无限递归。
+const MAX_NESTED_PARAM_DEPTH: usize = 3;
+
 /// 单层 `{name}` 替换；缺失参数保留原占位，插入的值不再被二次扫描。
+#[cfg(test)] // 生产路径只会用带 `resolve` 的版本。
 fn interpolate(template: &str, params: &BTreeMap<String, String>) -> String {
+    interpolate_with(template, params, |_| None)
+}
+
+/// 同 [`interpolate`]，但参数值可以先经 `resolve` 换成另一段文本（嵌套文案）。
+fn interpolate_with(
+    template: &str,
+    params: &BTreeMap<String, String>,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> String {
     if params.is_empty() {
         return template.to_owned();
     }
@@ -151,7 +167,10 @@ fn interpolate(template: &str, params: &BTreeMap<String, String>) -> String {
             Some(end) => {
                 let name = &after[..end];
                 if let Some(value) = params.get(name) {
-                    output.push_str(value);
+                    match resolve(value) {
+                        Some(rendered) => output.push_str(&rendered),
+                        None => output.push_str(value),
+                    }
                 } else {
                     output.push('{');
                     output.push_str(name);
@@ -177,7 +196,44 @@ fn render_in(
     key: &str,
     params: &BTreeMap<String, String>,
 ) -> Option<String> {
-    lookup(locale, key, params, zh, en).map(|template| interpolate(template, params))
+    render_in_depth(zh, en, locale, key, params, MAX_NESTED_PARAM_DEPTH)
+}
+
+fn render_in_depth(
+    zh: &HashMap<String, String>,
+    en: &HashMap<String, String>,
+    locale: Locale,
+    key: &str,
+    params: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<String> {
+    lookup(locale, key, params, zh, en).map(|template| {
+        interpolate_with(template, params, |value| {
+            resolve_nested_param(zh, en, locale, value, depth)
+        })
+    })
+}
+
+/// 参数值是 `i18n:v1:` 编码的 keyed 文本时，按同一套查表规则渲染它。
+fn resolve_nested_param(
+    zh: &HashMap<String, String>,
+    en: &HashMap<String, String>,
+    locale: Locale,
+    value: &str,
+    depth: usize,
+) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
+    match decode_stored(value) {
+        // 嵌套 key 在两张表里都不存在时展示 key 本身，与顶层 `text` 的兜底一致，
+        // 不把 `i18n:v1:` 编码漏到界面上。
+        UiText::Keyed { key, params } => Some(
+            render_in_depth(zh, en, locale, &key, &params, depth - 1)
+                .unwrap_or_else(|| key.clone()),
+        ),
+        UiText::Legacy(_) => None,
+    }
 }
 
 /// 按兜底链查表并渲染；任何一层都找不到返回 `None`。
@@ -288,13 +344,34 @@ mod tests {
     }
 
     #[test]
-    fn zh_catalog_embeds_the_shared_errors_table() {
+    fn both_catalogs_embed_the_shared_errors_table() {
         let rendered = text(Locale::ZhCn, "errors.common.unknown", &BTreeMap::new());
         assert_eq!(rendered, "发生了未知错误");
-        // 阶段一英文表为空：英文查中文 key 回落中文。
+        // 阶段四英文表落地后，英文查同一 key 得到英文译文，不再回落中文。
         assert_eq!(
             text(Locale::EnUs, "errors.common.unknown", &BTreeMap::new()),
-            "发生了未知错误"
+            "An unknown error occurred"
         );
+    }
+
+    #[test]
+    fn english_plural_variants_follow_the_count_param() {
+        let mut one = BTreeMap::new();
+        one.insert("count".to_owned(), "1".to_owned());
+        let mut other = BTreeMap::new();
+        other.insert("count".to_owned(), "2".to_owned());
+        let one_text = text(
+            Locale::EnUs,
+            "errors.headless.upgrade-repository.decision-required",
+            &one,
+        );
+        let other_text = text(
+            Locale::EnUs,
+            "errors.headless.upgrade-repository.decision-required",
+            &other,
+        );
+        assert_ne!(one_text, other_text);
+        assert!(one_text.contains('1'));
+        assert!(other_text.contains('2'));
     }
 }

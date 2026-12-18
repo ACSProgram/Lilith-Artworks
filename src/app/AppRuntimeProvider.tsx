@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { LoaderCircle } from "lucide-react";
 import { appApi } from "./api";
 import { AppRuntimeContext } from "./appRuntimeContext";
 import { useNotice } from "./noticeContext";
@@ -102,7 +103,23 @@ function AppRuntimeState({ children }: { children: ReactNode }) {
 
   return (
     <AppRuntimeContext.Provider value={{ settings, maintenance }}>
-      {children}
+      {settings.snapshot || settings.initialLoadFailed ? children : <StartupBlank />}
     </AppRuntimeContext.Provider>
+  );
+}
+
+/**
+ * 首次设置加载完成前的纯底色：语言只由后端快照决定，先挂载界面就会先用默认
+ * 语言渲染一帧再切走。这里只放一个无文字的加载态，窗口仍可拖动与关闭。
+ */
+function StartupBlank() {
+  return (
+    <main className="app-shell">
+      <section className="workspace full-workspace">
+        <div className="loading-state">
+          <LoaderCircle className="spin" aria-hidden="true" />
+        </div>
+      </section>
+    </main>
   );
 }

@@ -459,8 +459,8 @@ fn assemble(
         )?)),
         3 => {
             let mut pixels = Vec::with_capacity(len * 3);
-            for index in 0..len {
-                pixels.push(planes[0][index]);
+            for (index, &red) in planes[0].iter().enumerate() {
+                pixels.push(red);
                 pixels.push(planes[1][index]);
                 pixels.push(planes[2][index]);
             }
@@ -470,9 +470,9 @@ fn assemble(
         }
         4 if components == 4 => {
             let mut pixels = Vec::with_capacity(len * 3);
-            for index in 0..len {
+            for (index, &cyan) in planes[0].iter().enumerate() {
                 let k = u16::from(planes[3][index]);
-                let c = u16::from(planes[0][index]) * (255 - k) / 255;
+                let c = u16::from(cyan) * (255 - k) / 255;
                 let m = u16::from(planes[1][index]) * (255 - k) / 255;
                 let y = u16::from(planes[2][index]) * (255 - k) / 255;
                 pixels.push(255 - c as u8);

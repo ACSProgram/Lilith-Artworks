@@ -133,8 +133,8 @@ pub(crate) fn create_artwork(
     source_path: &Path,
     backup_quick_enabled: bool,
 ) -> Result<CreatedArtwork, AppError> {
-    validate_title(title, "Artwork 标题")?;
-    validate_title(branch_title, "分支标题")?;
+    validate_title(title, keys::common::label::ARTWORK_TITLE)?;
+    validate_title(branch_title, keys::common::label::BRANCH_TITLE)?;
     // 允许不选择工作文件创建 Artwork（source_path 为空）：自动备份与主动提交
     // 对该分支不可用（调度查询会跳过空工作文件），但素材板等仓库功能不受影响。
     let (source_display, source_key) = if source_path.as_os_str().is_empty() {
@@ -308,7 +308,7 @@ pub(crate) fn create_artwork_and_list(
 }
 
 pub(crate) fn rename_node(root: &Path, id: &str, title: &str) -> Result<LibraryTree, AppError> {
-    validate_title(title, "标题")?;
+    validate_title(title, keys::common::label::TITLE)?;
     let connection = open(root)?;
     let changed = connection
         .execute(
@@ -400,7 +400,7 @@ pub(super) fn create_group_id(
     parent_id: Option<&str>,
     title: &str,
 ) -> Result<String, AppError> {
-    validate_title(title, "分组标题")?;
+    validate_title(title, keys::common::label::GROUP_TITLE)?;
     let mut connection = open(root)?;
     let transaction = connection.transaction().map_err(database_error)?;
     ensure_group_parent(&transaction, parent_id)?;

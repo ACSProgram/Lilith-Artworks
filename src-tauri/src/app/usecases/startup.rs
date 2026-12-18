@@ -472,7 +472,7 @@ mod tests {
         let no_address = coordinator(AppSettings::default());
         assert_eq!(
             no_address
-                .execute(OperationDomain::Repository, |context| state(context))
+                .execute(OperationDomain::Repository, state)
                 .unwrap()
                 .status,
             StartupStatus::NoAddress

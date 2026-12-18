@@ -10,7 +10,7 @@ use trustmark::{Trustmark, Variant, Version};
 
 use super::error::{AuthenticityError, AuthenticityResult};
 use crate::error::{keys, AppError};
-use crate::i18n::UiText;
+use crate::i18n::{UiKey, UiText};
 
 /// 随包 TrustMark Q/BCH_SUPER 模型的 SHA-256（大写十六进制），与
 /// `src-tauri/resources/models/README.md` 记录的值一致。
@@ -43,7 +43,7 @@ pub(crate) struct AuthenticityState {
 }
 
 struct ActiveOperation {
-    label: &'static str,
+    label: UiKey,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -62,17 +62,11 @@ impl AuthenticityState {
         }
     }
 
-    pub(crate) fn begin_operation(
-        &self,
-        label: &'static str,
-    ) -> Result<AuthenticityOperation, AppError> {
+    pub(crate) fn begin_operation(&self, label: UiKey) -> Result<AuthenticityOperation, AppError> {
         self.begin_operation_inner(label).map_err(AppError::from)
     }
 
-    fn begin_operation_inner(
-        &self,
-        label: &'static str,
-    ) -> AuthenticityResult<AuthenticityOperation> {
+    fn begin_operation_inner(&self, label: UiKey) -> AuthenticityResult<AuthenticityOperation> {
         let mut active = self.operation.lock().map_err(|_| {
             AuthenticityError::Task(UiText::keyed(
                 keys::errors::authenticity::state::BEGIN_OPERATION,
@@ -81,7 +75,7 @@ impl AuthenticityState {
         if let Some(operation) = active.as_ref() {
             return Err(AuthenticityError::Task(
                 UiText::keyed(keys::errors::authenticity::state::begin_operation::MSG_2)
-                    .with_param("value", operation.label),
+                    .with_text_param("value", &UiText::keyed(operation.label)),
             ));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -215,20 +209,28 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
 mod tests {
     use std::{fs, path::Path};
 
+    use crate::error::keys;
+
     use super::{inspect_models, AuthenticityState, DECODER_Q_SHA256, ENCODER_Q_SHA256};
 
     #[test]
     fn operation_cancellation_is_scoped_to_the_active_guard() {
         let state = AuthenticityState::new(std::path::PathBuf::new());
-        let operation = state.begin_operation("质量预览").unwrap();
+        let operation = state
+            .begin_operation(keys::common::label::QUALITY_PREVIEW)
+            .unwrap();
         assert!(!operation.cancelled());
         assert!(state.request_cancel().unwrap());
         assert!(operation.cancelled());
-        assert!(state.begin_operation("签名发布").is_err());
+        assert!(state
+            .begin_operation(keys::common::label::SIGN_PUBLISH)
+            .is_err());
 
         drop(operation);
         assert!(!state.request_cancel().unwrap());
-        let next = state.begin_operation("签名发布").unwrap();
+        let next = state
+            .begin_operation(keys::common::label::SIGN_PUBLISH)
+            .unwrap();
         assert!(!next.cancelled());
     }
 

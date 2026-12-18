@@ -211,7 +211,7 @@ pub(crate) fn clip_structural_units<R: Read + Seek>(
     let mut saw_foot = false;
     let mut tick = 0_u64;
     while offset + CSFC_BLOCK_HEADER as u64 <= file_length {
-        if tick % CANCEL_CHECK_INTERVAL == 0 && cancelled() {
+        if tick.is_multiple_of(CANCEL_CHECK_INTERVAL) && cancelled() {
             return Err(ContainerError::Cancelled);
         }
         tick = tick.saturating_add(1);
@@ -290,7 +290,7 @@ fn push_exta_units<R: Read + Seek>(
     let want = utf16be(TILE_BEGIN);
     let mut tick = 0_u64;
     while position + TILE_NODE_HEADER <= payload_end {
-        if tick % CANCEL_CHECK_INTERVAL == 0 && cancelled() {
+        if tick.is_multiple_of(CANCEL_CHECK_INTERVAL) && cancelled() {
             return Err(ContainerError::Cancelled);
         }
         tick = tick.saturating_add(1);

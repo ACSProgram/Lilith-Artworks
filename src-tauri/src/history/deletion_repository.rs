@@ -222,7 +222,7 @@ fn delete_subtree_rows(
     // 被删除节点与边占用的仓库文件在同一事务内复查引用后入队；仍被其它分支或
     // 节点引用的路径会被跳过，由调用方在提交成功后重放清理。
     let cleanup_ids = cleanup::enqueue_released_repository_files(
-        &transaction,
+        transaction,
         &paths.into_iter().collect::<Vec<_>>(),
         "history_subtree_deletion",
     )?;
@@ -295,7 +295,7 @@ fn ensure_subtree_deletable(
             keys::errors::history::deletion_repository::ENSURE_SUBTREE_DELETABLE,
         ));
     }
-    if subtree_contains_publication(&connection, history_id)? {
+    if subtree_contains_publication(connection, history_id)? {
         return Err(AppError::invalid_input(
             keys::errors::history::deletion_repository::ensure_subtree_deletable::MSG_2,
         ));
@@ -888,7 +888,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ids,
-            [fixture.main_branch_id.clone()],
+            std::slice::from_ref(&fixture.main_branch_id),
             "新分支必须随事务回滚"
         );
     }

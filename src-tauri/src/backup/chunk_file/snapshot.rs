@@ -348,7 +348,7 @@ impl ChunkFile {
                     structural_units,
                     config,
                     cancel,
-                    &stop,
+                    stop,
                     |data, flags| {
                         if stop.load(Ordering::Relaxed) {
                             return Err(ChunkFileError::Cancelled);
@@ -405,11 +405,7 @@ impl ChunkFile {
             let mut pending = BTreeMap::new();
             let mut next = 0_u64;
             let mut failure = None;
-            loop {
-                let chunk = match result_receiver.recv() {
-                    Ok(chunk) => chunk,
-                    Err(_) => break,
-                };
+            while let Ok(chunk) = result_receiver.recv() {
                 if failure.is_some() {
                     continue;
                 }
@@ -443,9 +439,7 @@ impl ChunkFile {
         if written != produced {
             // worker 在取消后不再发送结果，因此缺失的块在这里是预期的取消结果，
             // 不是布局损坏。
-            if let Err(error) = task.check() {
-                return Err(error);
-            }
+            task.check()?;
             return Err(integrity(
                 ErrorDimension::Chunk,
                 format!("快照块数量不一致：写入 {written}，读取 {produced}"),
@@ -809,9 +803,7 @@ impl ChunkFile {
         reader_result?;
         output.flush()?;
         if written != self.chunks.len() {
-            if let Err(error) = task.check() {
-                return Err(error);
-            }
+            task.check()?;
             return Err(integrity(
                 ErrorDimension::File,
                 format!(
@@ -1085,7 +1077,7 @@ impl<'a, W: Write + Seek> SnapshotWriter<'a, W> {
             return Err(invalid_format(ErrorDimension::Chunk, "不能写入空数据块"));
         }
         let length = u32::try_from(data.len())
-            .map_err(|_| ChunkFileError::InvalidConfig("单块大小超过 u32".into()))?;
+            .map_err(|_| ChunkFileError::invalid_config("单块大小超过 u32"))?;
         let key = ChunkKey { digest, length };
         let record = match self.version {
             FormatVersion::V1 => {
@@ -1132,7 +1124,7 @@ impl<'a, W: Write + Seek> SnapshotWriter<'a, W> {
         self.logical_size = self
             .logical_size
             .checked_add(u64::from(length))
-            .ok_or_else(|| ChunkFileError::InvalidConfig("逻辑文件大小溢出".into()))?;
+            .ok_or_else(|| ChunkFileError::invalid_config("逻辑文件大小溢出"))?;
         self.chunks.push(record);
         Ok(())
     }

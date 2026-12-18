@@ -38,7 +38,7 @@ pub(crate) fn repository_status(context: &CommandContext) -> Result<RepositorySt
             ready: false,
             root_path: root.to_string_lossy().into_owned(),
             database_path: database.to_string_lossy().into_owned(),
-            error: Some(error.to_string()),
+            error: Some(error.into_text()),
         }),
     }
 }
@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(tree.nodes.len(), 1);
         assert_eq!(tree.nodes[0].title, "作品");
         let listed = coordinator
-            .execute(OperationDomain::Library, |context| list_tree(context))
+            .execute(OperationDomain::Library, list_tree)
             .unwrap();
         assert_eq!(listed.nodes[0].title, "作品");
         let direct = library::list_tree(&root).unwrap();

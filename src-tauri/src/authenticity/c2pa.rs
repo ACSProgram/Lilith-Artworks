@@ -153,6 +153,7 @@ fn wait_for_timestamp(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn sign_jpeg(
     config: &CertificationConfig,
     private_key: &[u8],

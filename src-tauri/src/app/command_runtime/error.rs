@@ -11,9 +11,18 @@ pub(crate) use crate::error::ErrorKind as CommandErrorKind;
 ///
 /// 由 [`AppError`] 在出口一次性生成：`code`、`kind`、`retryable` 来自 [`ErrorCode`]，
 /// `message` 固定是中文渲染（兼容旧前端与日志），`text` 是统一的结构化文本。
+///
+/// 载荷装箱：这个类型只出现在失败路径上，装箱后 `Result` 的成功侧只有两个字宽，
+/// 不必让每个命令的返回值都拖着一份信封大小的空间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct CommandError {
+    inner: Box<CommandErrorEnvelope>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CommandError {
+pub(crate) struct CommandErrorEnvelope {
     pub(crate) code: String,
     pub(crate) kind: CommandErrorKind,
     pub(crate) message: String,
@@ -23,6 +32,20 @@ pub(crate) struct CommandError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) data: Option<serde_json::Value>,
     pub(crate) text: UiText,
+}
+
+impl std::ops::Deref for CommandError {
+    type Target = CommandErrorEnvelope;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for CommandError {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
 }
 
 /// 操作结束事件里的错误摘要：与 [`CommandError`] 同一来源的稳定结构与文本。
@@ -68,13 +91,15 @@ impl From<AppError> for CommandError {
         let code = error.code();
         let message = error.text().to_string();
         Self {
-            code: code.wire().to_owned(),
-            kind: code.kind(),
-            message,
-            retryable: code.retryable(),
-            operation_id: None,
-            data: None,
-            text: error.into_text(),
+            inner: Box::new(CommandErrorEnvelope {
+                code: code.wire().to_owned(),
+                kind: code.kind(),
+                message,
+                retryable: code.retryable(),
+                operation_id: None,
+                data: None,
+                text: error.into_text(),
+            }),
         }
     }
 }
@@ -100,7 +125,7 @@ mod tests {
         let error = CommandError::from(app_error);
         assert_eq!(error.code, "io_failed");
         assert_eq!(error.kind, CommandErrorKind::Io);
-        assert_eq!(error.retryable, true);
+        assert!(error.retryable);
         assert_eq!(error.message, "发生了未知错误");
         assert!(error.text.is_keyed());
         assert_eq!(error.operation_id, None);

@@ -7,6 +7,7 @@
 //! 退出命令刻意不复用窗口关闭流程：开始界面的「退出/不升级」必须真正结束进程，
 //! 不能被「关闭窗口即隐藏到托盘」的常规行为截走（计划决策 14）。
 
+use crate::error::keys;
 use std::path::Path;
 
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -140,7 +141,7 @@ pub(crate) async fn create_startup_backup(
     authenticity::ensure_dialog_authorized(
         &window.fs_scope(),
         &destination_parent,
-        "备份保存目录",
+        keys::common::label::BACKUP_DIRECTORY,
     )?;
     let coordinator = coordinator.inner().clone();
     coordinator

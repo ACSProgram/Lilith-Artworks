@@ -12,6 +12,7 @@ use super::paths::canonical_item_dds;
 use super::view::open_board_context;
 use super::ITEM_KIND_BITMAP;
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage;
 
 /// 导出文件名：`<item-id>.png`，同目录已存在同名文件时追加 `-2`、`-3`…，绝不覆盖
@@ -35,9 +36,10 @@ fn unique_export_path(directory: &Path, item_id: i64) -> PathBuf {
 fn publish_export_png(
     directory: &Path,
     item_id: i64,
-    label: &str,
+    label: impl Into<UiText>,
     write: impl FnOnce(&mut std::fs::File) -> Result<(), AppError>,
 ) -> Result<PathBuf, AppError> {
+    let label = label.into();
     let target = unique_export_path(directory, item_id);
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|error| {
         AppError::io(keys::errors::pin_board::canvas_export::prepare_export::MSG_4)
@@ -46,14 +48,14 @@ fn publish_export_png(
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all().map_err(|error| {
         AppError::internal(keys::errors::pin_board::repository::bitmap_io::PUBLISH_EXPORT_PNG)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     temporary.persist(&target).map_err(|error| {
         AppError::internal(
             keys::errors::pin_board::repository::bitmap_io::publish_export_png::MSG_2,
         )
-        .with_param("label", label)
+        .with_text_param("label", &label)
         .with_param("value", error.error)
     })?;
     Ok(target)
@@ -105,7 +107,7 @@ pub(crate) fn export_images(
     }
     // 与导入同一道仓库边界校验：导出不得写进仓库目录（那会让画板 DDS 与用户导出
     // 文件混在同一棵树上，也会绕过受控路径规则）。授权属于命令层的文件系统 scope。
-    storage::ensure_outside_repository(root, &directory, "导出位置")?;
+    storage::ensure_outside_repository(root, &directory, keys::common::label::EXPORT_DIRECTORY)?;
     let context = open_board_context(connection, root, board_id)?;
     let total = item_ids.len();
     on_progress(0, total);
@@ -133,7 +135,7 @@ pub(crate) fn export_images(
             &context.directory,
             *item_id,
             &file_path,
-            "DDS 图片",
+            keys::common::label::DDS_IMAGE,
         );
         let source = match canonical {
             Ok(path) if path.is_file() => path,
@@ -142,7 +144,7 @@ pub(crate) fn export_images(
                 continue;
             }
         };
-        let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "DDS 图片")?;
+        let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, keys::common::label::DDS_IMAGE)?;
         let (width, height) = dds::dds_dimensions(&bytes)?;
         if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
             return Err(AppError::internal(
@@ -161,7 +163,7 @@ pub(crate) fn export_images(
                 .with_param("itemId", item_id)
                 .with_param("error", error)
         })?;
-        publish_export_png(&directory, *item_id, "图片", |file| {
+        publish_export_png(&directory, *item_id, keys::common::label::IMAGE, |file| {
             image::DynamicImage::ImageRgba8(rgba)
                 .write_to(file, image::ImageFormat::Png)
                 .map_err(|error| {
@@ -200,9 +202,9 @@ pub(crate) fn read_image_png(
         &context.directory,
         item_id,
         &file_path,
-        "DDS 图片",
+        keys::common::label::DDS_IMAGE,
     )?;
-    let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "DDS 图片")?;
+    let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, keys::common::label::DDS_IMAGE)?;
     let (width, height) = dds::dds_dimensions(&bytes)?;
     if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
         return Err(AppError::internal(
@@ -256,14 +258,18 @@ pub(crate) fn read_texture(
         &context.directory,
         item_id,
         &file_path,
-        "DDS 图片",
+        keys::common::label::DDS_IMAGE,
     )?;
     let max_dimension = max_dimension.clamp(dds::MIN_TEXTURE_DIMENSION, dds::MAX_TEXTURE_DIMENSION);
     let key = dds::TextureCacheKey::new(root, artwork_id, board_id, item_id, max_dimension);
     if let Some(cached) = dds::texture_cache_get(&key) {
         return Ok(cached);
     }
-    let bytes = dds::read_limited(&canonical, dds::MAX_DDS_BYTES, "DDS 图片")?;
+    let bytes = dds::read_limited(
+        &canonical,
+        dds::MAX_DDS_BYTES,
+        keys::common::label::DDS_IMAGE,
+    )?;
     let (width, height) = dds::dds_dimensions(&bytes)?;
     dds::validate_dds_payload(&bytes, width, height)?;
     let payload = if width > max_dimension || height > max_dimension {

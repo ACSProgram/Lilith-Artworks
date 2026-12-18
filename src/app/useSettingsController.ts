@@ -19,7 +19,7 @@ import {
   type DiagnosticsStatus,
 } from "../shared/diagnostics";
 import { errorMessage } from "../shared/errors";
-import { translateUiText, type MessageKey, useT } from "../shared/i18n/index";
+import { applySettings, translateUiText, type MessageKey, useT } from "../shared/i18n/index";
 import type { Notify } from "../shared/notice";
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
 import type {
@@ -82,6 +82,11 @@ export interface SettingsController {
   settingsPage: SettingsPage;
   setSettingsPage: (page: SettingsPage) => void;
   busy: boolean;
+  /**
+   * 首次设置加载失败。失败时不猜系统语言，按默认中文继续挂载界面，
+   * 由既有提示与开始界面报告错误，而不是把窗口停在空白底色。
+   */
+  initialLoadFailed: boolean;
   diagnostics: DiagnosticsStatus | null;
   pinBoardSettings: {
     arrangementGapRatio: number;
@@ -108,6 +113,7 @@ export function useSettingsController(notify: Notify): SettingsController {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("general");
   const [busy, setBusy] = useState(true);
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsStatus | null>(null);
   const tr = useT();
 
@@ -115,11 +121,14 @@ export function useSettingsController(notify: Notify): SettingsController {
     setBusy(true);
     try {
       const nextSnapshot = await appApi.getSettings();
+      // 语言先应用再写快照：同一同步批次内完成，子组件不会先用旧语言渲染一帧。
+      applySettings(nextSnapshot.settings.language, nextSnapshot.resolvedLocale);
       setSnapshot(nextSnapshot);
       setDraft(nextSnapshot.settings);
       if (nextSnapshot.warning) notify(translateUiText(nextSnapshot.warning), "warning");
       else notify(null);
     } catch (error) {
+      setInitialLoadFailed(true);
       notify(errorMessage(error));
     } finally {
       setBusy(false);
@@ -141,7 +150,7 @@ export function useSettingsController(notify: Notify): SettingsController {
         notify(null);
         void replayCleanupQueue();
       } else if (nextRepository.error) {
-        notify(nextRepository.error);
+        notify(translateUiText(nextRepository.error));
       }
     } catch (error) {
       notify(errorMessage(error));
@@ -188,6 +197,7 @@ export function useSettingsController(notify: Notify): SettingsController {
   const openSettings = useCallback(() => {
     setSettingsOpen(true);
     void appApi.getSettings().then((next) => {
+      applySettings(next.settings.language, next.resolvedLocale);
       setSnapshot(next);
       setDraft(next.settings);
     }).catch((error) => notify(errorMessage(error)));
@@ -205,6 +215,7 @@ export function useSettingsController(notify: Notify): SettingsController {
       // 仓库位置不再由设置页修改；保存只提交其它偏好。更换仓库走开始界面，
       // 由它负责素材板结算、探测与显式升级。
       const next = await appApi.saveSettings(draft, false);
+      applySettings(next.settings.language, next.resolvedLocale);
       setSnapshot(next);
       setDraft(next.settings);
       setSettingsOpen(false);
@@ -218,6 +229,7 @@ export function useSettingsController(notify: Notify): SettingsController {
             appApi.getSettings(),
             appApi.getRepositoryStatus(),
           ]);
+          applySettings(nextSnapshot.settings.language, nextSnapshot.resolvedLocale);
           setSnapshot(nextSnapshot);
           setDraft(nextSnapshot.settings);
           setRepository(nextRepository);
@@ -249,6 +261,7 @@ export function useSettingsController(notify: Notify): SettingsController {
     settingsPage,
     setSettingsPage,
     busy,
+    initialLoadFailed,
     diagnostics,
     pinBoardSettings,
     openSettings,

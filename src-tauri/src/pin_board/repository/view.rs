@@ -132,7 +132,7 @@ pub(super) fn validate_text_payload(
             keys::errors::pin_board::repository::view::validate_text_payload::MSG_3,
         ));
     }
-    let color = stroke::normalise_hex_color(color, "文字")?;
+    let color = stroke::normalise_hex_color(color, keys::common::label::TEXT)?;
     if !matches!(align, "left" | "center" | "right") {
         return Err(AppError::invalid_input(
             keys::errors::pin_board::repository::view::validate_text_payload::MSG_4,

@@ -152,7 +152,7 @@ fn resolve_height(items: &[ArrangeItem], policy: HeightPolicy) -> f64 {
         HeightPolicy::Max => heights.last().copied().unwrap_or(0.0),
         HeightPolicy::Median => {
             let middle = heights.len() / 2;
-            if heights.len() % 2 == 0 {
+            if heights.len().is_multiple_of(2) {
                 (heights[middle - 1] + heights[middle]) / 2.0
             } else {
                 heights[middle]

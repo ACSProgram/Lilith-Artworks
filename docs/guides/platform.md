@@ -20,6 +20,7 @@ macOS——打包、签名、自绘标题栏、剪贴板实现、素材板 WebGP
 | `clipboard.rs` | 剪贴板文件路径 | `file_paths` |
 | `process.rs` | 进程内存信息 | `peak_memory_bytes` |
 | `file.rs` | 文件与卷能力 | `replace_file_with_backup`、`available_bytes` |
+| `locale.rs` | 系统界面语言标签 | `system_locale`（Windows 走 `GetUserDefaultLocaleName`，其它平台返回 `None`，由 `i18n::resolve_locale` 回退中文） |
 | `test_support.rs`（`#[cfg(test)]`） | 测试专用探针：给业务模块的单元测试造平台专属场景 | `symlink_to_file`、`junction_to_directory`、`open_blocking_deletion`、`deny_directory_traversal` |
 
 `test_support.rs` 不参与产品行为：它由 `#[cfg(test)]` 门控，只随库的单元测试

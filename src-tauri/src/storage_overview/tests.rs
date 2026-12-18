@@ -628,17 +628,17 @@ fn disk_scan_classifies_repository_files_and_excludes_runtime_artifacts() {
     drop(connection);
 
     write_file(&root, "artworks/a/snapshots/root.lbc", &vec![1; 400]);
-    write_file(&root, "artworks/a/deltas/child-to-root.lbd", &vec![2; 60]);
+    write_file(&root, "artworks/a/deltas/child-to-root.lbd", &[2; 60]);
     write_file(&root, "artworks/a/artifacts/b/final.png", &vec![3; 300]);
-    write_file(&root, "artworks/a/certifications/r1.jpg", &vec![4; 200]);
-    write_file(&root, "artworks/a/boards/1/7.dds", &vec![5; 128]);
-    write_file(&root, "temp/session/blob.bin", &vec![6; 10]);
+    write_file(&root, "artworks/a/certifications/r1.jpg", &[4; 200]);
+    write_file(&root, "artworks/a/boards/1/7.dds", &[5; 128]);
+    write_file(&root, "temp/session/blob.bin", &[6; 10]);
     // 作品 `temp/` 是备份/恢复的暂存区，崩溃残留既不属受管理文件也不该算「未识别」。
-    write_file(&root, "artworks/a/temp/.tmp9f3Kq1", &vec![9; 20]);
+    write_file(&root, "artworks/a/temp/.tmp9f3Kq1", &[9; 20]);
     write_file(&root, "notes.txt", b"hello");
     write_file(&root, "legacy.sqlite3", b"old");
-    write_file(&root, ".lilith-write-owner.json", &vec![7; 99]);
-    write_file(&root, ".lilith-write-lock.sqlite3", &vec![8; 99]);
+    write_file(&root, ".lilith-write-owner.json", &[7; 99]);
+    write_file(&root, ".lilith-write-lock.sqlite3", &[8; 99]);
 
     let scan = scan_disk(&root, || false, |_, _| {}).unwrap();
 

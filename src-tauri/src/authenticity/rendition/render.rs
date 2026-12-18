@@ -19,6 +19,7 @@ use super::{auth_checkpoint, elapsed_ms, ensure_not_cancelled, flatten_to_rgb, p
 use crate::error::keys;
 use crate::i18n::UiText;
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn render_cached_rendition(
     repository_root: &Path,
     state: &AuthenticityState,

@@ -8,6 +8,7 @@
 //! 与失败回滚；编解码与校验留在本模块。
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use std::{fs, io::Cursor, path::Path};
 
 mod cache;
@@ -30,27 +31,32 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 pub(crate) const MAX_RGBA_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const RGBA_BYTES_PER_PIXEL: u64 = 4;
 
-pub(crate) fn read_limited(path: &Path, limit: u64, kind: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn read_limited(
+    path: &Path,
+    limit: u64,
+    kind: impl Into<UiText>,
+) -> Result<Vec<u8>, AppError> {
+    let kind = kind.into();
     let metadata = fs::metadata(path).map_err(|error| {
         AppError::io(keys::errors::pin_board::dds::READ_LIMITED)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     if !metadata.is_file() {
         return Err(
             AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_2)
-                .with_param("kind", kind),
+                .with_text_param("kind", &kind),
         );
     }
     if metadata.len() > limit {
         return Err(
             AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_3)
-                .with_param("kind", kind),
+                .with_text_param("kind", &kind),
         );
     }
     fs::read(path).map_err(|error| {
         AppError::io(keys::errors::pin_board::dds::read_limited::MSG_4)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("error", error)
     })
 }

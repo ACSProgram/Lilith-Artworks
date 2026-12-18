@@ -1,3 +1,4 @@
+use crate::error::keys;
 use std::path::Path;
 
 use tauri::{State, WebviewWindow};
@@ -36,7 +37,7 @@ pub(crate) async fn create_repository_backup(
     authenticity::ensure_dialog_authorized(
         &window.fs_scope(),
         &destination_parent,
-        "备份保存目录",
+        keys::common::label::BACKUP_DIRECTORY,
     )?;
     let options = backup::RepositoryBackupOptions::with_external_artworks(external_artwork_ids);
     let coordinator = coordinator.inner().clone();
@@ -67,7 +68,11 @@ pub(crate) async fn relocate_external_artwork(
     window: WebviewWindow,
 ) -> Result<library::RelocatedArtwork, CommandError> {
     let directory = Path::new(directory.trim()).to_path_buf();
-    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "作品文件夹")?;
+    authenticity::ensure_dialog_authorized(
+        &window.fs_scope(),
+        &directory,
+        keys::common::label::ARTWORK_FOLDER,
+    )?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Maintenance, move |context| {
@@ -83,7 +88,11 @@ pub(crate) async fn relocate_external_artworks_in_directory(
     window: WebviewWindow,
 ) -> Result<library::ExternalRelocationReport, CommandError> {
     let directory = Path::new(directory.trim()).to_path_buf();
-    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "作品文件夹")?;
+    authenticity::ensure_dialog_authorized(
+        &window.fs_scope(),
+        &directory,
+        keys::common::label::ARTWORK_FOLDER,
+    )?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Maintenance, move |context| {
@@ -153,7 +162,11 @@ pub(crate) async fn import_library_artwork(
     let directory = Path::new(directory.trim()).to_path_buf();
     // 目录由用户在系统对话框中选择；再按 fs scope 确认一次，避免命令被直接调用时
     // 读取任意路径。
-    authenticity::ensure_dialog_authorized(&window.fs_scope(), &directory, "导入的作品文件夹")?;
+    authenticity::ensure_dialog_authorized(
+        &window.fs_scope(),
+        &directory,
+        keys::common::label::IMPORTED_ARTWORK_FOLDER,
+    )?;
     let coordinator = coordinator.inner().clone();
     let directory = directory.to_string_lossy().into_owned();
     coordinator
@@ -267,7 +280,7 @@ pub(crate) async fn enter_branch_publication(
     authenticity::ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.artifact_path.trim()),
-        "最终成品",
+        keys::common::label::FINAL_ARTIFACT,
     )?;
     let coordinator = coordinator.inner().clone();
     let state = authenticity_state.inner().clone();
@@ -316,12 +329,12 @@ pub(crate) async fn publish_branch_artifact(
     authenticity::ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.output_path.trim()),
-        "发布输出路径",
+        keys::common::label::PUBLISH_OUTPUT,
     )?;
     authenticity::ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.config.certificate_path.trim()),
-        "证书链",
+        keys::common::label::CERTIFICATE_CHAIN,
     )?;
     let coordinator = coordinator.inner().clone();
     let state = authenticity_state.inner().clone();

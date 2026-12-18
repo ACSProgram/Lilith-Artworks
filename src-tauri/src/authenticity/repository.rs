@@ -578,7 +578,11 @@ pub(crate) fn record_source_path(
         AppError::not_found(keys::errors::authenticity::repository::RECORD_SOURCE_PATH)
     })?;
     let path = handle.resolve(&stored_path)?;
-    storage::verify_file_sha256(&path, &output_sha256, "认证仓库副本")?;
+    storage::verify_file_sha256(
+        &path,
+        &output_sha256,
+        keys::common::label::CERTIFICATION_REPOSITORY_COPY,
+    )?;
     Ok(path)
 }
 
@@ -955,7 +959,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].artwork_title, "拆库作品");
         assert_eq!(records[0].branch_title, "Main");
-        assert_eq!(records[0].trustmark_enabled, true);
+        assert!(records[0].trustmark_enabled);
     }
 
     #[test]

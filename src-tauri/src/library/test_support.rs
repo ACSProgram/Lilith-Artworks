@@ -29,13 +29,13 @@ impl SplitFixture {
 
         let artwork_id = add_artwork(&root, "Artwork", 0, false);
         let branch_id = insert_branch(&root, &artwork_id, "Main");
-        let fixture = Self {
+
+        Self {
             _directory: directory,
             root,
             artwork_id,
             branch_id,
-        };
-        fixture
+        }
     }
 
     pub(crate) fn root_connection(&self) -> Connection {

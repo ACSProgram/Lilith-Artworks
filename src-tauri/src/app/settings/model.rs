@@ -30,6 +30,9 @@ pub(crate) struct AppSettings {
     pub(crate) revision: u64,
     pub(crate) repository_path: String,
     pub(super) theme: String,
+    /// 界面语言偏好：`system` / `zh-CN` / `en-US`。只保存偏好，实际语言由
+    /// `i18n::resolve_locale` 结合系统语言解析一次后同时供界面与托盘使用。
+    pub(crate) language: String,
     pub(super) close_to_tray: bool,
     pub(crate) pause_automatic_backups: bool,
     /// 空闲完整性检查开关。默认关闭；旧设置文件缺少该字段时同样视为关闭，
@@ -54,6 +57,7 @@ impl Default for AppSettings {
             revision: 0,
             repository_path: String::new(),
             theme: "system".into(),
+            language: "system".into(),
             close_to_tray: true,
             pause_automatic_backups: false,
             idle_integrity_check_enabled: false,
@@ -166,6 +170,12 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.theme = fallback.theme;
         repaired = true;
     }
+    if !matches!(settings.language.as_str(), "system" | "zh-CN" | "en-US") {
+        // 语言取值坏掉时回到「跟随系统」，而不是判整份设置无效：
+        // 否则一次手改 settings.json 就会让用户丢掉仓库路径。
+        settings.language = fallback.language;
+        repaired = true;
+    }
     if !matches!(
         settings.automatic_backup_check_mode.as_str(),
         "quick" | "full"
@@ -233,7 +243,7 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<UiText>) {
         let settings = AppSettings::default();
         let warning = write_json_atomic(path, &settings).err().map(|error| {
             UiText::keyed(keys::errors::app::settings::model::load_settings::CREATE_DEFAULT)
-                .with_param("detail", error)
+                .with_text_param("detail", error.text())
         });
         return (settings, warning);
     }
@@ -265,12 +275,12 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<UiText>) {
                     UiText::keyed(
                         keys::errors::app::settings::model::load_settings::WRITE_BACK_FAILED,
                     )
-                    .with_param("detail", error)
+                    .with_text_param("detail", error.text())
                 });
                 (settings, warning)
             }
             Err(error) => (
-                AppSettings::default(),
+                unreadable_settings(),
                 Some(
                     UiText::keyed(keys::errors::app::settings::model::load_settings::INVALID_JSON)
                         .with_param("detail", error),
@@ -278,7 +288,7 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<UiText>) {
             ),
         },
         Err(error) => (
-            AppSettings::default(),
+            unreadable_settings(),
             Some(
                 UiText::keyed(keys::errors::app::settings::model::load_settings::READ_FAILED)
                     .with_param("detail", error),
@@ -287,10 +297,27 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<UiText>) {
     }
 }
 
+/// 设置文件存在却读不出可用内容时的兜底：界面语言固定回源语言中文。
+///
+/// 首次启动（文件不存在）仍用 `AppSettings::default()` 跟随系统；只有读失败才走到这里。
+/// 此时前端若也拿不到设置，会按中文挂载，托盘读同一份兜底设置，界面与托盘不会各说
+/// 一种语言；用户可以在设置页改回「跟随系统」。
+fn unreadable_settings() -> AppSettings {
+    AppSettings {
+        language: "zh-CN".into(),
+        ..AppSettings::default()
+    }
+}
+
 pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> {
     if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
         return Err(AppError::invalid_input(
             keys::errors::app::settings::model::VALIDATE_SETTINGS,
+        ));
+    }
+    if !matches!(settings.language.as_str(), "system" | "zh-CN" | "en-US") {
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::LANGUAGE,
         ));
     }
     if !matches!(
@@ -329,16 +356,15 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
             keys::errors::app::settings::model::validate_settings::MSG_6,
         ));
     }
-    for (label, shortcut) in [
-        ("锁定画板", &settings.pin_board.lock_shortcut),
-        ("画板全屏", &settings.pin_board.fullscreen_shortcut),
-    ] {
-        if !shortcut_is_well_formed(shortcut) {
-            return Err(AppError::invalid_input(
-                keys::errors::app::settings::model::validate_settings::MSG_7,
-            )
-            .with_param("label", label));
-        }
+    if !shortcut_is_well_formed(&settings.pin_board.lock_shortcut) {
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::LOCK_SHORTCUT,
+        ));
+    }
+    if !shortcut_is_well_formed(&settings.pin_board.fullscreen_shortcut) {
+        return Err(AppError::invalid_input(
+            keys::errors::app::settings::model::validate_settings::FULLSCREEN_SHORTCUT,
+        ));
     }
     if settings.window.width < MIN_WINDOW_WIDTH
         || settings.window.height < MIN_WINDOW_HEIGHT
@@ -483,8 +509,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
 
-        let mut legacy = AppSettings::default();
-        legacy.version = 1;
+        let mut legacy = AppSettings {
+            version: 1,
+            ..AppSettings::default()
+        };
         legacy.pin_board.lock_shortcut = "CommandOrControl+Shift+K".into();
         write_json_atomic(&path, &legacy).unwrap();
 
@@ -500,8 +528,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
 
-        let mut legacy = AppSettings::default();
-        legacy.version = 1;
+        let mut legacy = AppSettings {
+            version: 1,
+            ..AppSettings::default()
+        };
         legacy.pin_board.lock_shortcut = "CommandOrControl+Alt+L".into();
         write_json_atomic(&path, &legacy).unwrap();
 
@@ -536,8 +566,10 @@ mod tests {
         // 默认，用户的仓库路径与全部偏好一起丢失。
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        let mut broken = AppSettings::default();
-        broken.repository_path = "F:\\LilithData\\Artworks".into();
+        let mut broken = AppSettings {
+            repository_path: "F:\\LilithData\\Artworks".into(),
+            ..AppSettings::default()
+        };
         broken.pin_board.arrangement_gap_ratio = 0.12;
         broken.pin_board.fullscreen_shortcut = "Escape".into();
         broken.window.width = 237;
@@ -556,9 +588,11 @@ mod tests {
 
     #[test]
     fn sanitizing_repairs_only_the_out_of_range_fields() {
-        let mut settings = AppSettings::default();
-        settings.repository_path = "F:\\LilithData\\Artworks".into();
-        settings.theme = "neon".into();
+        let mut settings = AppSettings {
+            repository_path: "F:\\LilithData\\Artworks".into(),
+            theme: "neon".into(),
+            ..AppSettings::default()
+        };
         settings.pin_board.arrangement_gap_ratio = 0.5;
         settings.window.width = 237;
 
@@ -635,6 +669,10 @@ mod tests {
                     fs::read(&path).unwrap(),
                     *bytes,
                     "case #{index}：解析失败的设置文件必须被原样保留"
+                );
+                assert_eq!(
+                    settings.language, "zh-CN",
+                    "case #{index}：读不出的设置回落到源语言，界面与托盘显示同一种语言"
                 );
             }
         }

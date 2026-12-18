@@ -5,6 +5,7 @@
 //! 内部消化：函数名不暴露任何平台词。
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use std::path::Path;
 
 /// 展示用路径：剥离 Windows 设备命名空间前缀。
@@ -65,11 +66,14 @@ pub(crate) fn path_namespace(value: &str) -> PathNamespace {
 
 /// 拒绝设备命名空间路径；网络位置照常通过。用于用户在场、可自行判断的手动操作
 /// （手动提交、在文件夹中显示）。
-pub(crate) fn ensure_not_device_path(value: &str, label: &str) -> Result<(), AppError> {
+pub(crate) fn ensure_not_device_path(
+    value: &str,
+    label: impl Into<UiText>,
+) -> Result<(), AppError> {
     if path_namespace(value) == PathNamespace::Device {
         return Err(
             AppError::internal(keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH)
-                .with_param("label", label),
+                .with_text_param("label", &label.into()),
         );
     }
     Ok(())

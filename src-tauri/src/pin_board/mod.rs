@@ -253,6 +253,7 @@ pub(crate) async fn paste_pin_board_items(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) async fn import_pin_board_images(
     coordinator: State<'_, OperationCoordinator>,
     cancel: State<'_, PinBoardTransferCancel>,
@@ -268,7 +269,11 @@ pub(crate) async fn import_pin_board_images(
     // 源图路径必须由文件选择器（或剪贴板读取命令）写入文件系统 scope；仓库边界校验
     // 在 `repository::import_images` 里对 GUI 与无头两个入口一起生效。
     for path in &paths {
-        path_scope::ensure_authorized(&window.fs_scope(), Path::new(path), "导入图片")?;
+        path_scope::ensure_authorized(
+            &window.fs_scope(),
+            Path::new(path),
+            keys::common::label::IMPORT_IMAGE,
+        )?;
     }
     let coordinator = coordinator.inner().clone();
     cancel.reset();
@@ -448,7 +453,7 @@ pub(crate) async fn export_pin_board_images(
     path_scope::ensure_authorized(
         &window.fs_scope(),
         Path::new(output_directory.trim()),
-        "导出位置",
+        keys::common::label::EXPORT_DIRECTORY,
     )?;
     let coordinator = coordinator.inner().clone();
     cancel.reset();

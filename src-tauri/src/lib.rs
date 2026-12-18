@@ -58,23 +58,44 @@ const TRAY_MENU_ID_AUTOMATIC_BACKUPS: &str = "automatic-backups";
 const TRAY_MENU_ID_QUIT: &str = "quit";
 
 struct TrayMenuState {
+    show: MenuItem<tauri::Wry>,
     automatic_backups: CheckMenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
 }
 
-/// 把持久化的暂停状态同步到托盘的勾选项：勾选表示自动备份正在运行。
+/// 托盘三项文案的当前语言渲染结果。
+fn tray_labels(locale: crate::i18n::Locale) -> [String; 3] {
+    let params = std::collections::BTreeMap::new();
+    let render =
+        |key: crate::i18n::UiKey| crate::i18n::catalog::text(locale, key.as_str(), &params);
+    [
+        render(keys::app::tray::SHOW),
+        render(keys::app::tray::AUTOMATIC_BACKUPS),
+        render(keys::app::tray::QUIT),
+    ]
+}
+
+/// 把当前状态同步到托盘菜单：勾选值表示自动备份是否在运行，文案跟随界面语言。
 ///
-/// 无托盘的环境（无头入口）没有注册 `TrayMenuState`，此处静默跳过。
-pub(crate) fn refresh_tray_backup_menu(app: &AppHandle) -> Result<(), AppError> {
+/// 设置保存与托盘自身切换都调用它，因此语言切换后托盘与界面同时变化；无托盘的
+/// 环境（无头入口）没有注册 `TrayMenuState`，此处静默跳过。
+pub(crate) fn refresh_tray_menu(app: &AppHandle) -> Result<(), AppError> {
     let Some(menu) = app.try_state::<TrayMenuState>() else {
         return Ok(());
     };
-    let paused = app.state::<app::AppState>().automatic_backups_paused();
+    let state = app.state::<app::AppState>();
+    let [show, automatic_backups, quit] = tray_labels(state.resolved_locale());
+    let describe = |error: tauri::Error| {
+        AppError::internal(keys::errors::lib::REFRESH_TRAY_MENU).with_param("error", error)
+    };
+    menu.show.set_text(show).map_err(describe)?;
     menu.automatic_backups
-        .set_checked(!paused)
-        .map_err(|error| {
-            AppError::internal(keys::errors::lib::REFRESH_TRAY_BACKUP_MENU)
-                .with_param("error", error)
-        })
+        .set_text(automatic_backups)
+        .map_err(describe)?;
+    menu.quit.set_text(quit).map_err(describe)?;
+    menu.automatic_backups
+        .set_checked(!state.automatic_backups_paused())
+        .map_err(describe)
 }
 
 /// 读取随包的 `icon.ico`：窗口图标用整份文件，托盘图标按当前显示缩放挑最接近目标
@@ -272,22 +293,30 @@ async fn confirm_app_shutdown(app: tauri::AppHandle) -> Result<(), CommandError>
 }
 
 fn build_tray(application: &tauri::App, runtime_icon: Option<Image<'static>>) -> tauri::Result<()> {
+    let locale = application.state::<app::AppState>().resolved_locale();
+    let [show_label, automatic_backups_label, quit_label] = tray_labels(locale);
     // 托盘图标本身已经说明这是哪个程序，再写一遍名字只是噪音；这一项做的是把
     // 已存在的窗口调回前台，所以用「显示窗口」而不是「打开」。
     let show = MenuItem::with_id(
         application,
         TRAY_MENU_ID_SHOW,
-        "显示窗口",
+        show_label,
         true,
         None::<&str>,
     )?;
-    let quit = MenuItem::with_id(application, TRAY_MENU_ID_QUIT, "退出", true, None::<&str>)?;
+    let quit = MenuItem::with_id(
+        application,
+        TRAY_MENU_ID_QUIT,
+        quit_label,
+        true,
+        None::<&str>,
+    )?;
     // 用勾选表达状态，不写「暂停 / 继续」两套动词文案：文案恒为「自动备份」，
     // 勾上表示正在运行，取消勾选表示暂停。读状态只需读勾选值，不必解析句子。
     let automatic_backups = CheckMenuItem::with_id(
         application,
         TRAY_MENU_ID_AUTOMATIC_BACKUPS,
-        "自动备份",
+        automatic_backups_label,
         true,
         !application
             .state::<app::AppState>()
@@ -299,7 +328,9 @@ fn build_tray(application: &tauri::App, runtime_icon: Option<Image<'static>>) ->
     let separator = PredefinedMenuItem::separator(application)?;
     let menu = Menu::with_items(application, &[&show, &automatic_backups, &separator, &quit])?;
     application.manage(TrayMenuState {
+        show: show.clone(),
         automatic_backups: automatic_backups.clone(),
+        quit: quit.clone(),
     });
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Lilith Artworks")
@@ -314,8 +345,8 @@ fn build_tray(application: &tauri::App, runtime_icon: Option<Image<'static>>) ->
                     // 写入失败时持久化状态没变，但勾选项点击时已经自行翻转了勾选，
                     // 这里把它拉回真实状态，免得菜单显示一个没落盘的值。成功路径
                     // 由 `set_automatic_backups_paused` 内部刷新菜单。
-                    if let Err(error) = refresh_tray_backup_menu(app) {
-                        log::error!("failed to resync tray backup menu: {error}");
+                    if let Err(error) = refresh_tray_menu(app) {
+                        log::error!("failed to resync tray menu: {error}");
                     }
                 }
             }

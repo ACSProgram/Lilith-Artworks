@@ -41,11 +41,22 @@ entries for the reader; they are not a template every entry has to fill.
   `src/shared/i18n`: components subscribe with `useT()`, event handlers and
   non-component code use `t()`, structured backend `UiText` renders through the
   same store, and dates and numbers go through locale-aware formatters instead
-  of hardcoded `"zh-CN"` or host-default `toLocale*`. English catalogs may omit
-  entries and fall back to Chinese. `check-i18n.mjs` now scans production
-  TS/TSX sources for hardcoded Chinese and counts frontend key references in the
-  migration audit and unused-key report, while the Chinese display text stays
-  unchanged.
+  of hardcoded `"zh-CN"` or host-default `toLocale*`. `check-i18n.mjs` now scans
+  production TS/TSX sources for hardcoded Chinese and counts frontend key
+  references in the migration audit and unused-key report, while the Chinese
+  display text stays unchanged.
+- The interface is now bilingual. Settings gained an `Interface language` choice
+  (follow the system, Simplified Chinese or English); the preference is resolved
+  in Rust on every settings read, shared by the window and the tray, so a changed
+  system language applies from the next read, and the first frame waits for the
+  resolved locale instead of painting in the default language. `en-US`
+  catalogs carry the full translation of all nine namespaces with plural
+  variants where English needs them, the tray menu re-renders on change, and
+  `check-i18n.mjs` now rejects missing English keys, unpaired plural variants and
+  plural keys in the Chinese catalog. Variable labels inside error messages
+  (file roles such as `final artifact` or `checkpoint`) became catalog keys, and
+  a parameter that holds another `UiText` is rendered in the active language, so
+  English screens no longer show Chinese fragments.
 
 ## 0.4.0-beta.1 - 2026-12-18
 

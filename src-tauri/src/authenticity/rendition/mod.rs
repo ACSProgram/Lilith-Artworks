@@ -68,6 +68,7 @@ pub(crate) fn rendition_identity(
 ///
 /// `reuse_token` 只有与本次令牌完全一致时才允许命中：发布命令据此确认预览与本次
 /// 参数属于同一次渲染。缓存命中时不保留已解码的源图。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn prepare_rendition(
     repository_root: &Path,
     state: &AuthenticityState,
@@ -248,7 +249,9 @@ mod tests {
         let config = fixture_config();
         let source_sha256 = "A".repeat(64);
         let token = rendition_cache_token(&source_sha256, &config, None).unwrap();
-        let operation = state.begin_operation("缓存测试").unwrap();
+        let operation = state
+            .begin_operation(keys::common::label::QUALITY_PREVIEW)
+            .unwrap();
         let target = target(&source_sha256);
         let identity = RenditionIdentity {
             identifier: None,
@@ -296,7 +299,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         fs::create_dir(directory.path().join("temp")).unwrap();
         let state = fixture_state();
-        let operation = state.begin_operation("取消缓存测试").unwrap();
+        let operation = state
+            .begin_operation(keys::common::label::QUALITY_PREVIEW)
+            .unwrap();
         state.request_cancel().unwrap();
         let config = fixture_config();
         let target = target(&"D".repeat(64));

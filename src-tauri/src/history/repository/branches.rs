@@ -153,7 +153,7 @@ pub(crate) fn create_branch(
     source_path: &Path,
     backup_quick_enabled: bool,
 ) -> Result<String, AppError> {
-    storage::validate_title(title, "分支标题")?;
+    storage::validate_title(title, keys::common::label::BRANCH_TITLE)?;
     let artwork_id = handle.artwork_id();
     let (source_display, source_key) =
         storage::normalize_source_path(handle.repository_root(), source_path)?;
@@ -216,6 +216,7 @@ pub(crate) fn create_branch(
     Ok(id)
 }
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn update_branch(
     handle: &ArtworkHandle,
     branch_id: &str,
@@ -226,7 +227,7 @@ pub(crate) fn update_branch(
     quick_enabled: bool,
     source_path: Option<&str>,
 ) -> Result<(), AppError> {
-    storage::validate_title(title, "分支标题")?;
+    storage::validate_title(title, keys::common::label::BRANCH_TITLE)?;
     if !(1..=10_080).contains(&interval_minutes) {
         return Err(AppError::invalid_input(
             keys::errors::history::repository::branches::UPDATE_BRANCH,

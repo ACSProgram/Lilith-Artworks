@@ -356,7 +356,7 @@ fn resolve_external_selection(
                 keys::errors::backup::repository_backup::resolve_external_selection::MSG_3,
             )
             .with_param("value", &work.title)
-            .with_param("reason", reason));
+            .with_text_param("reason", reason));
         }
     }
     let included = works
@@ -431,7 +431,7 @@ pub(crate) fn create_repository_backup(
 
     progress(keys::progress::backup::SCANNING_FILES, 0, 1000);
     let source_files = collect_repository_files(root)?;
-    let repository_bytes = total_file_bytes(&source_files, "仓库文件")?;
+    let repository_bytes = total_file_bytes(&source_files, keys::common::label::REPOSITORY_FILE)?;
     // 外置作品的受管条目也计入复制进度，避免“仓库复制完成、外置还在拷”时进度条
     // 停在 350 不动。
     let external_sources = included_external
@@ -439,7 +439,7 @@ pub(crate) fn create_repository_backup(
         .map(|work| {
             let artwork_root = Path::new(&work.storage_root);
             let files = collect_artwork_managed_files(artwork_root)?;
-            let bytes = total_file_bytes(&files, "外置作品文件")?;
+            let bytes = total_file_bytes(&files, keys::common::label::EXTERNAL_ARTWORK_FILES)?;
             Ok((work.clone(), files, bytes))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -548,17 +548,18 @@ pub(crate) fn create_repository_backup(
                 "backup:external",
             )
             .map_err(|error| {
+                let lock_error = error.into_app_error();
                 AppError::internal(
                     keys::errors::backup::repository_backup::create_repository_backup::MSG_9,
                 )
                 .with_param("value", &work.title)
-                .with_param("value2", error.into_app_error().to_string())
+                .with_text_param("value2", lock_error.text())
             })?;
             checkpoint_external_artwork(artwork_root, &work.artwork_id)?;
             // 扫描到取锁之间没有本仓库写者，但另一个仓库可能刚写过这个作品：
             // 取锁后按当下的受管条目重新列一遍，清单与字节都以这份为准。
             let files = collect_artwork_managed_files(artwork_root)?;
-            let bytes = total_file_bytes(&files, "外置作品文件")?;
+            let bytes = total_file_bytes(&files, keys::common::label::EXTERNAL_ARTWORK_FILES)?;
             external_actual_bytes = external_actual_bytes.checked_add(bytes).ok_or_else(|| {
                 AppError::invalid_input(
                     keys::errors::backup::repository_backup::CREATE_REPOSITORY_BACKUP,
@@ -768,7 +769,7 @@ pub(crate) fn create_repository_backup(
                 return Err(AppError::internal(
                     keys::errors::backup::repository_backup::create_repository_backup::MSG_14,
                 )
-                .with_param("error", error)
+                .with_text_param("error", error.text())
                 .with_param("value", display_path(&staging_path)));
             }
             progress(keys::progress::backup::CLEANING_TEMP, 990, 1000);
@@ -778,13 +779,13 @@ pub(crate) fn create_repository_backup(
                     Err(AppError::internal(
                         keys::errors::backup::repository_backup::create_repository_backup::MSG_15,
                     )
-                    .with_param("error", error))
+                    .with_text_param("error", error.text()))
                 }
                 Err(cleanup_error) => Err(AppError::internal(
                     keys::errors::backup::repository_backup::CLEANUP_FAILED,
                 )
-                .with_param("error", error)
-                .with_param("cleanup", cleanup_error)),
+                .with_text_param("error", error.text())
+                .with_text_param("cleanup", cleanup_error.text())),
             }
         }
     }
@@ -859,7 +860,11 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), Ap
             keys::errors::backup::repository_backup::validate_destination::MSG_2,
         ));
     }
-    storage::ensure_outside_repository(root, destination_parent, "备份保存目录")
+    storage::ensure_outside_repository(
+        root,
+        destination_parent,
+        keys::common::label::BACKUP_DIRECTORY,
+    )
 }
 
 fn checkpoint_repository(root: &Path) -> Result<(), AppError> {
@@ -874,7 +879,7 @@ fn checkpoint_repository(root: &Path) -> Result<(), AppError> {
                         keys::errors::backup::repository_backup::CHECKPOINT_REPOSITORY,
                     )
                     .with_param("artworkId", artwork_id)
-                    .with_param("error", error)
+                    .with_text_param("error", error.text())
                 },
             )?;
         }
@@ -902,7 +907,7 @@ fn checkpoint_external_artwork(artwork_root: &Path, artwork_id: &str) -> Result<
     checkpoint_database(&artwork_root.join(storage::ARTWORK_DATABASE_NAME)).map_err(|error| {
         AppError::internal(keys::errors::backup::repository_backup::CHECKPOINT_REPOSITORY)
             .with_param("artworkId", artwork_id)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
     })
 }
 
@@ -916,7 +921,7 @@ fn verify_external_artwork_copy(
     let connection = storage::open_database(&database).map_err(|error| {
         AppError::io(keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY)
             .with_param("artworkId", artwork_id)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
     })?;
     let check: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -943,22 +948,23 @@ fn verify_external_artwork_copy(
             } else {
                 keys::errors::backup::repository_backup::VERIFY_EXTERNAL_ARTWORK_COPY_UNVERIFIABLE
             };
-            let detail = error.to_string();
+            let detail = error.text().clone();
             error
                 .with_key(key)
                 .with_param("artworkId", artwork_id)
-                .with_param("error", detail)
+                .with_text_param("error", &detail)
         },
     )
 }
 
-fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, AppError> {
+fn total_file_bytes(files: &[PathBuf], label: impl Into<UiText>) -> Result<u64, AppError> {
+    let label = label.into();
     files.iter().try_fold(0_u64, |total, path| {
         let bytes = path
             .metadata()
             .map_err(|error| {
                 AppError::io(keys::errors::backup::repository_backup::TOTAL_FILE_BYTES)
-                    .with_param("label", label)
+                    .with_text_param("label", &label)
                     .with_param("error", error)
             })?
             .len();
@@ -966,7 +972,7 @@ fn total_file_bytes(files: &[PathBuf], label: &str) -> Result<u64, AppError> {
             AppError::invalid_input(
                 keys::errors::backup::repository_backup::total_file_bytes::MSG_2,
             )
-            .with_param("label", label)
+            .with_text_param("label", &label)
         })
     })
 }
@@ -986,7 +992,7 @@ fn artwork_has_pending_projection(artwork_root: &Path, artwork_id: &str) -> Resu
     let connection = storage::open_database(&database).map_err(|error| {
         AppError::io(keys::errors::backup::repository_backup::ARTWORK_HAS_PENDING_PROJECTION)
             .with_param("artworkId", artwork_id)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
     })?;
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
@@ -1021,7 +1027,7 @@ fn pending_projection_artworks(
         let connection = handle.open().map_err(|error| {
             AppError::internal(keys::errors::backup::repository_backup::PENDING_PROJECTION_ARTWORKS)
                 .with_param("artworkId", &artwork_id)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?;
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM pending_projection", [], |row| {
@@ -1907,7 +1913,7 @@ mod tests {
         assert_eq!(entry.file_count, entry.files.len() as u64);
 
         let bundle_external =
-            Path::new(&report.backup_path).join(&entry.backup_directory.clone().unwrap());
+            Path::new(&report.backup_path).join(entry.backup_directory.clone().unwrap());
         assert!(bundle_external.join("snapshots/node.lbc").is_file());
         assert!(
             !bundle_external.join("notes.txt").exists(),

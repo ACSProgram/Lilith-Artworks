@@ -72,6 +72,7 @@
 | [2026-12-03-0.4-alpha4-defect-remediation.md](plans/2026-12-03-0.4-alpha4-defect-remediation.md) | 0.4.0-alpha.4 的缺陷修复计划正文：两轮代码审查剩余的 20 条 P2 与两项收编补强，按 A–G 七批排的修法与验证方式；七批全部实施，收尾见 `records/2026-12-04-0.4-alpha4-closeout.md`。 |
 | [2026-12-04-0.4-architecture-consolidation.md](plans/2026-12-04-0.4-architecture-consolidation.md) | 0.4.0-alpha.4 追加的架构收口与重复消除：结构收口 A1–A7、重复消除 B1–B10 的落地位置、与计划的偏差（受管清单改成主文件加目录表、升级残留仍只核身份、TS 摘要字段可选）与验证结论。 |
 | [2026-12-05-0.4-performance-remediation.md](plans/2026-12-05-0.4-performance-remediation.md) | 0.4 仓库级性能回退的六阶段修复与逐阶段实施记录：提交路径合并、`projection_dirty` 定向重放、调度摘要与作品级退避、`cleanup_dirty` 与空间缓存、重放边界测试，以及 2026-12-06 同机复跑与 release 基线刷新；契约并入 `library.md` / `history-and-backup.md`，数字见 `stress-test-evidence.md`。 |
+| [2026-12-18-multilingual-support.md](plans/2026-12-18-multilingual-support.md) | 中英双语四阶段计划与批次记录：结构化错误、进度与报表、前端文案表、英文翻译与语言设置；规则并入 `docs/guides/i18n.md`，仍为中文的内部诊断见 `../../todo.md`。 |
 
 ## reviews
 

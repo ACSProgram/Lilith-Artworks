@@ -4,6 +4,7 @@
 //! `open -R`，Linux 用 `xdg-open` 只能打开父目录。错误文案跨平台逐字一致。
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use std::{fs, path::Path, process::Command};
 
 /// 在系统文件管理器中显示给定文件（Windows 上会选中该文件）。
@@ -54,17 +55,22 @@ pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<(), AppError> {
 }
 
 /// 在系统文件管理器中打开目录；目录不存在时先创建。
-pub(crate) fn open_directory(path: &Path, label: &str) -> Result<(), AppError> {
+pub(crate) fn open_directory(path: &Path, label: impl Into<UiText>) -> Result<(), AppError> {
+    let label = label.into();
     fs::create_dir_all(path).map_err(|error| {
         AppError::io(keys::errors::platform::shell::OPEN_DIRECTORY)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     open_existing_directory(path, label)
 }
 
 /// 在系统文件管理器中打开**已存在**的目录。
-pub(crate) fn open_existing_directory(path: &Path, label: &str) -> Result<(), AppError> {
+pub(crate) fn open_existing_directory(
+    path: &Path,
+    label: impl Into<UiText>,
+) -> Result<(), AppError> {
+    let label = label.into();
     let mut command = if cfg!(target_os = "windows") {
         Command::new("explorer.exe")
     } else if cfg!(target_os = "macos") {
@@ -74,7 +80,7 @@ pub(crate) fn open_existing_directory(path: &Path, label: &str) -> Result<(), Ap
     };
     command.arg(path).spawn().map_err(|error| {
         AppError::io(keys::errors::platform::shell::OPEN_EXISTING_DIRECTORY)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     Ok(())

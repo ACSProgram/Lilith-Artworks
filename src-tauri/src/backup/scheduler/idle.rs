@@ -157,7 +157,7 @@ pub(super) fn run_verify_batch(
     let budget = state.budget();
     // 锁外先取有作品待查：按各自最旧待查节点排序，再按游标轮转起点。
     let artworks = app_state
-        .with_repository_read(|root| history::pending_verify_artworks(root))
+        .with_repository_read(history::pending_verify_artworks)
         .map_err(VerifyBatchError::Infrastructure)?;
     let Some(rotation_start) = rotation_start(state, &artworks) else {
         return Ok(());
@@ -317,6 +317,7 @@ fn rotation_start(state: &BackupState, artworks: &[String]) -> Option<usize> {
 
 /// 校验一个作品的待查节点；调用方已持有该作品的锁。批次预算由调用方一次读定，
 /// 中途改档位不影响本批。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 fn verify_artwork(
     root: &Path,
     app_state: &AppState,
@@ -500,7 +501,7 @@ fn verify_batch_gate_open(
     }
     let recheck = probe
         .checked_at
-        .map_or(true, |checked_at| checked_at.elapsed() >= GATE_DB_RECHECK);
+        .is_none_or(|checked_at| checked_at.elapsed() >= GATE_DB_RECHECK);
     if recheck {
         let now = storage::now_ms()?;
         probe.history_quiet = match history::latest_history_write_ms(root)? {

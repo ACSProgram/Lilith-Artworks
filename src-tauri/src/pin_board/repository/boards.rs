@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use super::paths::board_relative_path;
 use super::{PinBoardSummary, MAX_BOARDS_PER_ARTWORK};
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{cleanup, storage};
 
 /// 作品在根库中的展示事实：标题与是否已进回收站。
@@ -58,11 +59,12 @@ impl ArtworkScope {
         Self::resolve(root, &artwork_id)
     }
 
-    fn ensure_active(&self, action: &str) -> Result<(), AppError> {
+    fn ensure_active(&self, action: impl Into<UiText>) -> Result<(), AppError> {
+        let action = action.into();
         if self.trashed {
             Err(
                 AppError::internal(keys::errors::pin_board::repository::boards::ENSURE_ACTIVE)
-                    .with_param("action", action),
+                    .with_text_param("action", &action),
             )
         } else {
             Ok(())
@@ -78,7 +80,7 @@ pub(crate) fn create_board(
 ) -> Result<PinBoardSummary, AppError> {
     let name = normalise_name(name)?;
     let scope = ArtworkScope::resolve(root, artwork_id)?;
-    scope.ensure_active("新建画板")?;
+    scope.ensure_active(keys::common::label::BOARD_CREATE)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let count: i64 = transaction
         .query_row(
@@ -265,7 +267,7 @@ pub(crate) fn restore_board(
             keys::errors::pin_board::repository::boards::RESTORE_BOARD,
         ));
     }
-    scope.ensure_active("恢复画板")?;
+    scope.ensure_active(keys::common::label::BOARD_RESTORE)?;
     // 只按画板自身取同一 Artwork 的兄弟画板；原先的 JOIN 只带来两个未被筛选
     // 使用的表，与恢复本身无关。
     let next_order: i64 = transaction
@@ -303,7 +305,7 @@ pub(crate) fn reorder_boards(
     board_ids: &[i64],
 ) -> Result<Vec<PinBoardSummary>, AppError> {
     let scope = ArtworkScope::resolve(root, artwork_id)?;
-    scope.ensure_active("调整画板顺序")?;
+    scope.ensure_active(keys::common::label::BOARD_REORDER)?;
     let transaction = connection.transaction().map_err(storage::database_error)?;
     let current: Vec<i64> = {
         let mut statement = transaction
@@ -441,7 +443,7 @@ pub(super) fn require_active_board(
     scope: &ArtworkScope,
     board_id: i64,
 ) -> Result<(), AppError> {
-    scope.ensure_active("操作素材板")?;
+    scope.ensure_active(keys::common::label::BOARD_EDIT)?;
     let active: Option<i64> = connection
         .query_row(
             "SELECT b.id FROM pin_boards b

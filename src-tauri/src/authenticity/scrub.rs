@@ -54,7 +54,7 @@ fn scrub_controlled_files_scoped(
             let connection = handle.open().map_err(|error| {
                 AppError::internal(keys::errors::authenticity::scrub::SCRUB_CONTROLLED_FILES_SCOPED)
                     .with_param("artworkId", artwork_id)
-                    .with_param("error", error)
+                    .with_text_param("error", error.text())
             })?;
             let (mut artwork_artifacts, mut artwork_records) =
                 load_controlled_expectations(&connection)?;
@@ -92,13 +92,17 @@ fn scrub_controlled_files_scoped(
     let mut checked = 0_u64;
     for (path, sha256) in &artifacts {
         ensure_not_cancelled(&cancelled)?;
-        storage::verify_file_sha256(path, sha256, "仓库最终成品")?;
+        storage::verify_file_sha256(path, sha256, keys::common::label::REPOSITORY_FINAL_ARTIFACT)?;
         checked += 1;
         progress(checked, total);
     }
     for (record, path) in &records {
         ensure_not_cancelled(&cancelled)?;
-        storage::verify_file_sha256(path, &record.output_sha256, "认证仓库副本")?;
+        storage::verify_file_sha256(
+            path,
+            &record.output_sha256,
+            keys::common::label::CERTIFICATION_REPOSITORY_COPY,
+        )?;
         let manifest = c2pa::read_manifest(path).map_err(|error| {
             AppError::internal(keys::errors::authenticity::error::C2PA).with_param("detail", error)
         })?;
@@ -131,9 +135,12 @@ fn scrub_controlled_files_scoped(
     Ok((artifacts.len() as u64, records.len() as u64))
 }
 
+/// 受控文件期望：`(source_path, source_sha256)` 与认证记录期望。
+type ControlledExpectations = (Vec<(String, String)>, Vec<CertificationExpectation>);
+
 fn load_controlled_expectations(
     connection: &rusqlite::Connection,
-) -> Result<(Vec<(String, String)>, Vec<CertificationExpectation>), AppError> {
+) -> Result<ControlledExpectations, AppError> {
     let artifacts = {
         let mut statement = connection
             .prepare("SELECT source_path, source_sha256 FROM final_artifacts ORDER BY id")

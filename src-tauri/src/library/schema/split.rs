@@ -132,7 +132,7 @@ pub(crate) fn split_v6_repository_with_progress(
 /// 不会让整个仓库不可用。首次打开后的自检仍用 [`validate_v7_repository`] 逐库检查。
 pub(crate) fn validate_v7_root(root: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(&storage::database_path(root))?;
-    validate_database(&connection, "根库")?;
+    validate_database(&connection, keys::common::label::ROOT_DATABASE)?;
     if repository_version(&connection)? != V7_SCHEMA_VERSION {
         return Err(
             AppError::internal(keys::errors::library::schema::split::VALIDATE_V7_ROOT)
@@ -154,7 +154,7 @@ pub(crate) fn validate_v7_root(root: &Path) -> Result<(), AppError> {
 /// 保留原标记。
 pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), AppError> {
     let connection = storage::open_database(&storage::database_path(root))?;
-    validate_database(&connection, "根库")?;
+    validate_database(&connection, keys::common::label::ROOT_DATABASE)?;
     if repository_version(&connection)? != V7_SCHEMA_VERSION {
         return Err(
             AppError::internal(keys::errors::library::schema::split::VALIDATE_V7_ROOT)
@@ -172,9 +172,13 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), AppError> {
         let artwork = handle.open().map_err(|error| {
             AppError::io(keys::errors::library::schema::split::VALIDATE_V7_REPOSITORY)
                 .with_param("artworkId", &artwork_id)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?;
-        validate_database(&artwork, &format!("作品 {artwork_id} 的作品库"))?;
+        validate_database(
+            &artwork,
+            UiText::keyed(keys::common::label::ARTWORK_DATABASE)
+                .with_param("artworkId", &artwork_id),
+        )?;
         if artwork_version(&artwork)? != V7_SCHEMA_VERSION {
             return Err(AppError::internal(
                 keys::errors::library::schema::split::validate_v7_repository::MSG_2,
@@ -214,7 +218,7 @@ fn artwork_version(connection: &Connection) -> Result<i64, AppError> {
 
 fn open_target_root(target: &Path) -> Result<Connection, AppError> {
     let path = storage::database_path(target);
-    storage::remove_database_files(&path, "升级暂存文件")?;
+    storage::remove_database_files(&path, keys::common::label::UPGRADE_STAGING_FILE)?;
     let connection = storage::create_database(&path)?;
     create_v7_root(&connection)?;
     Ok(connection)
@@ -325,9 +329,9 @@ fn migrate_artwork(
     artwork_id: &str,
 ) -> Result<(), AppError> {
     // 身份不合法的作品在创建文件前就失败，避免留下空库。
-    storage::validate_uuid(artwork_id, "作品 ID")?;
+    storage::validate_uuid(artwork_id, keys::common::label::ARTWORK_ID)?;
     let database = staging_artwork_database(target, artwork_id);
-    storage::remove_database_files(&database, "升级暂存文件")?;
+    storage::remove_database_files(&database, keys::common::label::UPGRADE_STAGING_FILE)?;
     let connection = storage::create_database(&database)?;
     create_v7_artwork(&connection, artwork_id)?;
     let result = copy_artwork_data(&connection, source_database, artwork_id)
@@ -343,7 +347,7 @@ fn migrate_artwork(
         .and_then(|()| validate_artwork_database(&connection, source_database, artwork_id));
     if result.is_err() {
         drop(connection);
-        storage::remove_database_files(&database, "升级暂存文件")?;
+        storage::remove_database_files(&database, keys::common::label::UPGRADE_STAGING_FILE)?;
     }
     result
 }
@@ -406,7 +410,10 @@ fn validate_artwork_database(
     source_database: &Path,
     artwork_id: &str,
 ) -> Result<(), AppError> {
-    validate_database(connection, &format!("作品 {artwork_id} 的作品库"))?;
+    validate_database(
+        connection,
+        UiText::keyed(keys::common::label::ARTWORK_DATABASE).with_param("artworkId", artwork_id),
+    )?;
     // 目标版本由建库语句固定，这里只核对身份；版本在根库与作品库的迁移结果里
     // 各自读回比对。
     storage::verify_artwork_database(connection, artwork_id, None)?;
@@ -566,7 +573,7 @@ fn route_cleanup_queue(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage::database_error)?;
     for row in &root_rows {
-        insert_cleanup_row(&transaction, row, "根清理队列")?;
+        insert_cleanup_row(&transaction, row, keys::common::label::ROOT_CLEANUP_QUEUE)?;
     }
     transaction.commit().map_err(storage::database_error)?;
 
@@ -576,9 +583,10 @@ fn route_cleanup_queue(
         let transaction = connection
             .unchecked_transaction()
             .map_err(storage::database_error)?;
-        let label = format!("作品 {artwork_id} 的清理队列");
+        let label = UiText::keyed(keys::common::label::ARTWORK_CLEANUP_QUEUE)
+            .with_param("artworkId", &artwork_id);
         for row in rows {
-            insert_cleanup_row(&transaction, &row, &label)?;
+            insert_cleanup_row(&transaction, &row, label.clone())?;
         }
         transaction.commit().map_err(storage::database_error)?;
     }
@@ -588,8 +596,9 @@ fn route_cleanup_queue(
 fn insert_cleanup_row(
     transaction: &rusqlite::Transaction<'_>,
     row: &CleanupRow,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<(), AppError> {
+    let label = label.into();
     transaction
         .execute(
             "INSERT INTO pending_file_cleanup
@@ -609,7 +618,7 @@ fn insert_cleanup_row(
         )
         .map_err(|error| {
             AppError::io(keys::errors::library::schema::split::INSERT_CLEANUP_ROW)
-                .with_param("label", label)
+                .with_text_param("label", &label)
                 .with_param("error", error)
         })?;
     Ok(())
@@ -628,7 +637,7 @@ struct CleanupRow {
 
 /// 根库最终校验：完整性、版本、投影行数与清理队列总量。
 fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Result<(), AppError> {
-    validate_database(root, "拆库后的根库")?;
+    validate_database(root, keys::common::label::SPLIT_ROOT_DATABASE)?;
     if root
         .query_row(
             "SELECT CAST(value AS INTEGER) FROM repository_meta WHERE key = 'schema_version'",
@@ -759,19 +768,20 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
     Ok(())
 }
 
-fn validate_database(connection: &Connection, label: &str) -> Result<(), AppError> {
+fn validate_database(connection: &Connection, label: impl Into<UiText>) -> Result<(), AppError> {
+    let label = label.into();
     let integrity: String = connection
         .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
         .map_err(|error| {
             AppError::internal(keys::errors::library::schema::split::VALIDATE_DATABASE)
-                .with_param("label", label)
+                .with_text_param("label", &label)
                 .with_param("error", error)
         })?;
     if integrity != "ok" {
         return Err(AppError::internal(
             keys::errors::library::schema::split::validate_database::MSG_2,
         )
-        .with_param("label", label)
+        .with_text_param("label", &label)
         .with_param("integrity", integrity));
     }
     let mut foreign_keys = connection
@@ -781,7 +791,7 @@ fn validate_database(connection: &Connection, label: &str) -> Result<(), AppErro
         return Err(AppError::internal(
             keys::errors::library::schema::split::validate_database::MSG_3,
         )
-        .with_param("label", label));
+        .with_text_param("label", &label));
     }
     Ok(())
 }

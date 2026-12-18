@@ -113,7 +113,7 @@
 .branch-backup-controls > svg { color: var(--accent); }
 .backup-toggles { display: grid; gap: 5px; min-width: 0; }
 .backup-toggle-row { display: grid; grid-template-columns: minmax(94px, auto) minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; }
-.backup-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 26px; padding: 0 6px 0 9px; border: 1px solid var(--border); border-radius: 5px; color: var(--text); background: var(--surface-subtle); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.backup-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; padding: 0 6px 0 9px; border: 1px solid var(--border); border-radius: 5px; color: var(--text); background: var(--surface-subtle); font-size: 10px; font-weight: 650; white-space: nowrap; }
 .backup-toggle:has(.switch-input:disabled) { color: var(--muted); }
 .backup-toggle .switch-input { width: 30px !important; height: 17px !important; }
 .backup-toggle .switch-input::after { width: 11px; height: 11px; }
@@ -236,8 +236,8 @@
 .history-graph { min-width: 0; overflow: auto; padding: 0 20px 28px; border-right: 1px solid var(--border); }
 .history-graph > header { position: sticky; z-index: 5; top: 0; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 48px; margin: 0 -20px 10px; padding: 10px 23px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .history-graph-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.history-graph > header strong { font-size: 12px; white-space: nowrap; }
-.history-graph > header span { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.history-graph > header strong { min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.history-graph > header span { min-width: 0; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .mindmap-controls { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
 .mindmap-controls > label { display: grid; grid-template-columns: auto minmax(90px, 150px) 42px; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; }
 .mindmap-controls input[type="range"] { width: 100%; min-width: 90px; accent-color: var(--accent); }

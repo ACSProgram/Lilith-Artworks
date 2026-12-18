@@ -610,7 +610,11 @@ mod tests {
         assert_eq!(reenabled.1, 0);
         assert!(!reenabled.2);
 
-        acknowledge_backup_disable_notices(&fixture.root, &[fixture.artwork_id.clone()]).unwrap();
+        acknowledge_backup_disable_notices(
+            &fixture.root,
+            std::slice::from_ref(&fixture.artwork_id),
+        )
+        .unwrap();
         let pending: bool = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row(

@@ -25,6 +25,8 @@ use std::{
 };
 
 use crate::cancel::CancelToken;
+use crate::error::keys;
+use crate::i18n::UiText;
 
 mod chunking;
 mod delta;
@@ -97,31 +99,61 @@ pub(crate) enum ErrorDimension {
 /// 0.3 §3.D / O5 的两轴错误分类：class 决定“要做什么”，dimension 决定
 /// “哪里出问题”。未知能力归 `Incompatible`（能力缺口，不是数据损坏）；
 /// 帧级损坏归 `InvalidFormat/Chunk`；内容损坏归 `Integrity/Chunk|Codec`。
+///
+/// 载荷是 [`UiText`]：这些错误会原样嵌进上层命令错误的 `{error}` 参数，
+/// 因此每条消息都必须能按界面语言渲染。
 #[derive(Debug)]
 #[allow(dead_code)] // Dimensions are part of the O5 contract; tests assert them.
 pub(crate) enum ChunkFileError {
     Io(io::Error),
-    InvalidConfig(String),
-    InvalidFormat(ErrorDimension, String),
-    Integrity(ErrorDimension, String),
-    Incompatible(ErrorDimension, String),
-    OutputConflict(String),
+    InvalidConfig(UiText),
+    InvalidFormat(ErrorDimension, UiText),
+    Integrity(ErrorDimension, UiText),
+    Incompatible(ErrorDimension, UiText),
+    OutputConflict(UiText),
     Cancelled,
+}
+
+impl ChunkFileError {
+    pub(super) fn invalid_config(message: impl Into<UiText>) -> Self {
+        Self::InvalidConfig(message.into())
+    }
+
+    pub(super) fn output_conflict(message: impl Into<UiText>) -> Self {
+        Self::OutputConflict(message.into())
+    }
+
+    /// 整条错误的可本地化文本：前缀（I/O 错误、格式无效…）与具体原因合成一条。
+    pub(crate) fn text(&self) -> UiText {
+        match self {
+            Self::Io(error) => {
+                UiText::keyed(keys::errors::backup::chunk_file::IO).with_param("error", error)
+            }
+            Self::InvalidConfig(message) => {
+                UiText::keyed(keys::errors::backup::chunk_file::INVALID_CONFIG)
+                    .with_text_param("message", message)
+            }
+            Self::InvalidFormat(_, message) => {
+                UiText::keyed(keys::errors::backup::chunk_file::INVALID_FORMAT)
+                    .with_text_param("message", message)
+            }
+            Self::Integrity(_, message) => {
+                UiText::keyed(keys::errors::backup::chunk_file::INTEGRITY)
+                    .with_text_param("message", message)
+            }
+            Self::Incompatible(_, message) => {
+                UiText::keyed(keys::errors::backup::chunk_file::INCOMPATIBLE)
+                    .with_text_param("message", message)
+            }
+            Self::OutputConflict(message) => message.clone(),
+            Self::Cancelled => UiText::keyed(keys::errors::backup::chunk_file::CANCELLED),
+        }
+    }
 }
 
 impl fmt::Display for ChunkFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "I/O 错误：{error}"),
-            Self::InvalidConfig(message) => write!(formatter, "分块配置无效：{message}"),
-            Self::InvalidFormat(_, message) => write!(formatter, "分块文件格式无效：{message}"),
-            Self::Integrity(_, message) => {
-                write!(formatter, "分块文件完整性校验失败：{message}")
-            }
-            Self::Incompatible(_, message) => write!(formatter, "分块文件不兼容：{message}"),
-            Self::OutputConflict(message) => formatter.write_str(message),
-            Self::Cancelled => formatter.write_str("操作已取消"),
-        }
+        formatter.write_str(&self.text().to_string())
     }
 }
 
@@ -142,18 +174,18 @@ impl From<io::Error> for ChunkFileError {
 
 pub(super) fn invalid_format(
     dimension: ErrorDimension,
-    message: impl Into<String>,
+    message: impl Into<UiText>,
 ) -> ChunkFileError {
     ChunkFileError::InvalidFormat(dimension, message.into())
 }
 
-pub(super) fn integrity(dimension: ErrorDimension, message: impl Into<String>) -> ChunkFileError {
+pub(super) fn integrity(dimension: ErrorDimension, message: impl Into<UiText>) -> ChunkFileError {
     ChunkFileError::Integrity(dimension, message.into())
 }
 
 pub(super) fn incompatible(
     dimension: ErrorDimension,
-    message: impl Into<String>,
+    message: impl Into<UiText>,
 ) -> ChunkFileError {
     ChunkFileError::Incompatible(dimension, message.into())
 }
@@ -355,28 +387,24 @@ impl Default for ChunkingConfig {
 impl ChunkingConfig {
     pub(crate) fn validate(self) -> ChunkFileResult<Self> {
         if self.min_size == 0 {
-            return Err(ChunkFileError::InvalidConfig("最小块大小必须大于 0".into()));
+            return Err(ChunkFileError::invalid_config("最小块大小必须大于 0"));
         }
         if !self.avg_size.is_power_of_two() {
-            return Err(ChunkFileError::InvalidConfig(
-                "平均块大小必须是 2 的幂".into(),
-            ));
+            return Err(ChunkFileError::invalid_config("平均块大小必须是 2 的幂"));
         }
         if self.min_size > self.avg_size || self.avg_size > self.max_size {
-            return Err(ChunkFileError::InvalidConfig(
-                "块大小必须满足 min <= avg <= max".into(),
+            return Err(ChunkFileError::invalid_config(
+                "块大小必须满足 min <= avg <= max",
             ));
         }
         if self.max_size > MAX_ALLOWED_CHUNK_SIZE {
-            return Err(ChunkFileError::InvalidConfig(format!(
+            return Err(ChunkFileError::invalid_config(format!(
                 "最大块大小不能超过 {} MiB",
                 MAX_ALLOWED_CHUNK_SIZE / (1024 * 1024)
             )));
         }
         if self.max_size > u32::MAX as usize {
-            return Err(ChunkFileError::InvalidConfig(
-                "最大块大小超过格式允许范围".into(),
-            ));
+            return Err(ChunkFileError::invalid_config("最大块大小超过格式允许范围"));
         }
         Ok(self)
     }

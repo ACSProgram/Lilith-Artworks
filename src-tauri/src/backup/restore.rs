@@ -81,7 +81,7 @@ pub(crate) fn restore(
             .copy_original(&mut reader, output_temp.as_file_mut(), &task)
             .map_err(|error| {
                 AppError::internal(keys::errors::backup::restore::restore::MSG_3)
-                    .with_param("error", error)
+                    .with_text_param("error", &error.text())
             })?;
     }
     let export_ms = export_started.elapsed().as_millis();
@@ -228,7 +228,7 @@ pub(crate) fn extract_node_thumbnail(
             .copy_original(&mut reader, materialized.as_file_mut(), &task)
             .map_err(|error| {
                 AppError::io(keys::errors::backup::restore::extract_node_thumbnail::MSG_3)
-                    .with_param("error", error)
+                    .with_text_param("error", &error.text())
             })?;
     }
     materialized.as_file().sync_all().map_err(|error| {
@@ -271,6 +271,7 @@ pub(crate) fn build_reverse_delta(
 
 /// 重建反向增量的共用内核：两边都按各自的链物化，只有子节点贡献块索引，
 /// 载荷字节直接从父节点的物化结果里读，不在磁盘上写任何中间 snapshot。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 fn write_reverse_delta(
     handle: &ArtworkHandle,
     child_id: &str,
@@ -325,7 +326,7 @@ fn write_reverse_delta(
             )
             .map_err(|error| {
                 AppError::internal(keys::errors::backup::restore::write_reverse_delta::MSG_3)
-                    .with_param("error", error)
+                    .with_text_param("error", &error.text())
             })?;
     }
     delta_temp.as_file().sync_all().map_err(|error| {
@@ -616,7 +617,7 @@ fn scrub_history_scoped(
     }
     let mut base = 0_u64;
     let mut failures = 0_u64;
-    let mut first_error: Option<String> = None;
+    let mut first_error: Option<UiText> = None;
     for (handle, inventory) in inventories {
         let mut writer = history::VerificationWriter::open(&handle)?;
         // 取消会让遍历提前返回：只按实际报过进度的节点数推进 base，
@@ -643,7 +644,9 @@ fn scrub_history_scoped(
         )?;
         // 取消会让遍历提前返回，此时写入器随作用域丢弃，未提交批次被丢弃。
         writer.finish()?;
-        drop(local_progress);
+        // 本批进度回调到此为止：它不是 `Drop` 类型，显式 `drop` 会被 clippy 判成误用；
+        // `let _ =` 明确放弃继续使用（借用在前一行结束后不再保留）。
+        let _ = local_progress;
         base = base.saturating_add(processed);
     }
 
@@ -652,10 +655,10 @@ fn scrub_history_scoped(
         Some(error) if failures == 1 => Err(AppError::internal(
             keys::errors::backup::restore::VERIFY_NODE_FAILED,
         )
-        .with_param("error", error)),
+        .with_text_param("error", &error)),
         Some(error) => Err(
             AppError::internal(keys::errors::backup::restore::SCRUB_HISTORY_SCOPED)
-                .with_param("error", error)
+                .with_text_param("error", &error)
                 .with_param("value", failures - 1),
         ),
     }
@@ -795,7 +798,7 @@ fn record_scrub_outcome(
     history_id: &str,
     outcome: &ScrubOutcome,
     failures: &mut u64,
-    first_error: &mut Option<String>,
+    first_error: &mut Option<UiText>,
 ) -> Result<(), AppError> {
     let Some(message) = apply_outcome(writer, history_id, outcome)? else {
         return Ok(());
@@ -804,7 +807,7 @@ fn record_scrub_outcome(
         ScrubOutcome::Failed(_) => {
             log::warn!("repository scrub failed for history node {history_id}: {message}");
             *failures += 1;
-            first_error.get_or_insert_with(|| message.to_string());
+            first_error.get_or_insert_with(|| message.clone());
         }
         ScrubOutcome::Blocked(_) => {
             log::warn!("repository scrub could not verify history node {history_id}: {message}");
@@ -977,7 +980,7 @@ fn open_snapshot_step(
     let path = handle
         .resolve(snapshot_relative)
         .map_err(ChainFailure::unknown)?;
-    let file = open_chain_file(&path, node_id, "备份文件（起点 snapshot）")?;
+    let file = open_chain_file(&path, node_id, keys::common::label::BACKUP_CHAIN_START)?;
     store.append_file(file).map_err(|error| {
         ChainFailure::confirmed(
             node_id,
@@ -1019,6 +1022,7 @@ fn open_snapshot_step(
 /// 这条增量是「父节点的内容」的唯一表示，因此打开、解压、回溯与摘要比对任何一步
 /// 失败，坏掉都是父节点，与子节点无关。`with_payload` 控制是否顺带读完全部载荷；
 /// 全库校验需要它来发现单块损坏，单目标解析由导出阶段负责。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 fn resolve_parent_step(
     handle: &ArtworkHandle,
     parent_id: &str,
@@ -1042,7 +1046,8 @@ fn resolve_parent_step(
     let path = handle
         .resolve(delta_relative)
         .map_err(ChainFailure::unknown)?;
-    let mut delta_file = open_chain_file(&path, parent_id, "备份文件（恢复链 delta）")?;
+    let mut delta_file =
+        open_chain_file(&path, parent_id, keys::common::label::BACKUP_CHAIN_DELTA)?;
     let delta =
         ChunkFileDelta::open_in(&mut delta_file, temp_directory, task).map_err(|error| {
             ChainFailure::confirmed(
@@ -1109,7 +1114,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
     let target = history::load_node(&handle, history_id)?;
     if let Some(relative) = target.snapshot_path.as_deref() {
         let path = handle.resolve(relative)?;
-        validate_snapshot(&path, &target, "检查点", cancel)?;
+        validate_snapshot(&path, &target, keys::common::label::CHECKPOINT, cancel)?;
         history::mark_checkpoint(&handle, history_id)?;
         progress(keys::progress::restore::CHECKPOINT_READY, 1, 1);
         return Ok(());
@@ -1150,7 +1155,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
             .write_snapshot(&mut reader, checkpoint.as_file_mut(), options, &task)
             .map_err(|error| {
                 AppError::io(keys::errors::backup::restore::ensure_checkpoint_with_progress::MSG_2)
-                    .with_param("error", error)
+                    .with_text_param("error", &error.text())
             })?;
     }
     checkpoint.as_file().sync_all().map_err(|error| {
@@ -1261,18 +1266,19 @@ fn resolve_chain(
 fn validate_snapshot(
     path: &Path,
     record: &history::HistoryRecord,
-    label: &str,
+    label: impl Into<UiText>,
     cancel: &CancelToken,
 ) -> Result<(), AppError> {
+    let label = label.into();
     let mut file = File::open(path).map_err(|error| {
         AppError::io(keys::errors::backup::restore::VALIDATE_SNAPSHOT)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     let snapshot = ChunkFile::open(&mut file).map_err(|error| {
         AppError::io(keys::errors::backup::restore::validate_snapshot::MSG_2)
-            .with_param("label", label)
-            .with_param("error", error)
+            .with_text_param("label", &label)
+            .with_text_param("error", &error.text())
     })?;
     if !snapshot
         .file_digest()
@@ -1281,7 +1287,7 @@ fn validate_snapshot(
     {
         return Err(
             AppError::conflict(keys::errors::backup::restore::validate_snapshot::MSG_3)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     let task = ChunkTask::cancel(cancel);
@@ -1289,8 +1295,8 @@ fn validate_snapshot(
         .copy_original(&mut file, &mut std::io::sink(), &task)
         .map_err(|error| {
             AppError::internal(keys::errors::backup::restore::validate_snapshot::MSG_4)
-                .with_param("label", label)
-                .with_param("error", error)
+                .with_text_param("label", &label)
+                .with_text_param("error", &error.text())
         })
 }
 
@@ -1299,7 +1305,12 @@ fn validate_snapshot(
 /// 归类只判断 `ErrorKind::NotFound`，不解析系统错误文本：读取侧（
 /// `history::classify_verify_failure`）因此不必认识 Windows 的本地化文案。其余
 /// 打不开的原因（权限、占用、路径无效）都留在「损坏」一类，因为文件还在。
-fn open_chain_file(path: &Path, culprit_id: &str, label: &str) -> Result<File, ChainFailure> {
+fn open_chain_file(
+    path: &Path,
+    culprit_id: &str,
+    label: impl Into<UiText>,
+) -> Result<File, ChainFailure> {
+    let label = label.into();
     match File::open(path) {
         Ok(file) => Ok(file),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ChainFailure::confirmed(

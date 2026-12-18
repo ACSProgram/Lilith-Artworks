@@ -651,7 +651,7 @@ fn p1b_segment_reads_baseline() {
             .artwork_command_for(&artwork_id, "commit")
             .arg("branch", &branch_id)
             .arg("commit-kind", "manual")
-            .arg("note", &format!("segment node {index}"))
+            .arg("note", format!("segment node {index}"))
             .finish();
         committed.expect_ok();
         build_cpu.merge(&committed.cpu);
@@ -1086,7 +1086,7 @@ fn p4_library_tree_and_search_baseline() {
     for group in 0..LIBRARY_GROUPS {
         fixture
             .command("create-group")
-            .arg("title", &format!("Group {group}"))
+            .arg("title", format!("Group {group}"))
             .finish()
             .expect_ok();
     }
@@ -1113,7 +1113,7 @@ fn p4_library_tree_and_search_baseline() {
             fixture
                 .command("create-artwork")
                 .arg("parent", parent)
-                .arg("title", &format!("Artwork {ordinal:03}"))
+                .arg("title", format!("Artwork {ordinal:03}"))
                 .arg("branch-title", "Main")
                 .arg("source", source.to_string_lossy())
                 .finish()
@@ -1200,7 +1200,7 @@ fn build_repository(
         write_work_file(&source, bytes, seed);
         let created = fixture
             .command("create-artwork")
-            .arg("title", &format!("Library {artwork:03}"))
+            .arg("title", format!("Library {artwork:03}"))
             .arg("branch-title", "Main")
             .arg("source", source.to_string_lossy())
             .finish();
@@ -1219,7 +1219,7 @@ fn build_repository(
                 .artwork_command_for(&artwork_id, "commit")
                 .arg("branch", &branch)
                 .arg("commit-kind", "manual")
-                .arg("note", &format!("io {commit}"))
+                .arg("note", format!("io {commit}"))
                 .finish()
                 .expect_ok();
         }
@@ -1368,7 +1368,7 @@ fn p7_scheduler_candidate_scan_baseline() {
         write_work_file(&source, 4 * 1024, 0xC00 + artwork as u64);
         let created = fixture
             .command("create-artwork")
-            .arg("title", &format!("Scheduler {artwork:03}"))
+            .arg("title", format!("Scheduler {artwork:03}"))
             .arg("branch-title", "Main")
             .arg("source", source.to_string_lossy())
             .finish();

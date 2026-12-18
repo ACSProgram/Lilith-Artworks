@@ -37,7 +37,7 @@ pub(crate) fn store_final_artifact(
         AppError::io(keys::errors::authenticity::artifact::store_final_artifact::MSG_2)
             .with_param("error", error)
     })?;
-    storage::ensure_outside_repository(root, &source, "最终成品")?;
+    storage::ensure_outside_repository(root, &source, keys::common::label::FINAL_ARTIFACT)?;
     let extension = source
         .extension()
         .and_then(|value| value.to_str())
@@ -89,7 +89,7 @@ pub(crate) fn store_final_artifact(
             Err(cleanup_error) => {
                 UiText::keyed(keys::errors::authenticity::artifact::PUBLISH_FAILED_WITH_CLEANUP)
                     .with_param("error", error)
-                    .with_param("cleanupError", cleanup_error)
+                    .with_text_param("cleanupError", cleanup_error.text())
             }
         };
         return Err(AuthenticityError::Task(message).into());
@@ -110,7 +110,7 @@ pub(crate) fn store_final_artifact(
         return Err(AuthenticityError::Task(recover_failed_artifact(
             root,
             &cleanup_id,
-            AppError::from(error).into_text(),
+            error.into_text(),
         ))
         .into());
     }
@@ -121,12 +121,12 @@ fn recover_failed_artifact(root: &Path, cleanup_id: &str, error: UiText) -> UiTe
     match cleanup::run(root, &[cleanup_id.to_owned()]) {
         Ok(report) if report.failures.is_empty() => error,
         Ok(report) => UiText::keyed(keys::errors::authenticity::artifact::CLEANUP_FAILURES)
-            .with_param("error", error)
+            .with_text_param("error", &error)
             .with_param("count", report.failures.len()),
         Err(cleanup_error) => {
             UiText::keyed(keys::errors::authenticity::artifact::CLEANUP_TASK_FAILED)
-                .with_param("error", error)
-                .with_param("cleanupError", cleanup_error)
+                .with_text_param("error", &error)
+                .with_text_param("cleanupError", cleanup_error.text())
         }
     }
 }

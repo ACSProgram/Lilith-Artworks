@@ -43,7 +43,7 @@ fn export_record_inner(root: &Path, source: &Path, output_path: &str) -> Authent
             keys::errors::authenticity::export::export_record::MSG_3,
         )));
     }
-    storage::ensure_outside_repository(root, &destination, "再次导出路径")
+    storage::ensure_outside_repository(root, &destination, keys::common::label::REEXPORT_PATH)
         .map_err(AuthenticityError::message)?;
     let directory = destination.parent().ok_or_else(|| {
         AuthenticityError::message(UiText::keyed(

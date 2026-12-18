@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// 文案表与通道守门（阶段一至阶段三规则）。
+// 文案表与通道守门（阶段一至阶段四规则）。
 // 用法：
 //   node tools/ci/check-i18n.mjs
 //   node tools/ci/check-i18n.mjs --self-test
 //   node tools/ci/check-i18n.mjs --migration-audit <base-ref>
 //
-// 规则随阶段启用：当前实现阶段一的 JSON 完整性、占位符一致、keys.rs 新鲜度、
+// 规则随阶段启用：阶段一的 JSON 完整性、占位符一致、keys.rs 新鲜度、
 // Rust 错误通道扫描，阶段二的进度回调/无头 marker/报告与持久化构造点扫描，
-// 以及阶段三的前端 AST 中文扫描与前端 key 引用计数、搬运逐字审计与未使用 key 报表。
+// 阶段三的前端 AST 中文扫描与前端 key 引用计数、搬运逐字审计与未使用 key 报表，
+// 阶段四的中英一一对应（含复数族）与复数键命名。
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -160,11 +161,23 @@ function findDuplicateKeys(rawText) {
   return duplicates;
 }
 
-function keyFormatError(key, stem) {
+// 英文需要单复数区分时，在 en-US 用 `_one` / `_other` 变体表达；zh-CN 只写基础
+// key。命名检查先剥掉这个后缀，再按普通 key 段校验。
+const PLURAL_SUFFIX = /_(one|other)$/;
+
+function keyFormatError(key, stem, language = null) {
   const segments = key.split(".");
   if (segments.length < 2) return `key 缺少点分路径：${key}`;
   if (segments[0] !== stem) return `key 顶层段 ${segments[0]} 与文件名 ${stem} 不一致：${key}`;
-  for (const segment of segments.slice(1)) {
+  const lastIndex = segments.length - 1;
+  for (let index = 1; index < segments.length; index += 1) {
+    let segment = segments[index];
+    if (index === lastIndex && PLURAL_SUFFIX.test(segment)) {
+      if (language !== "en-US") {
+        return `复数变体只允许写在 en-US：${key}`;
+      }
+      segment = segment.replace(PLURAL_SUFFIX, "");
+    }
     if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(segment)) {
       return `key 段 ${segment} 不符合小写短横线命名：${key}`;
     }
@@ -198,7 +211,7 @@ function validateCatalogTable(language, stem, rawText) {
     fail(`${language}/${stem}.json 顶层必须是对象`);
   }
   for (const [key, value] of Object.entries(parsed)) {
-    const formatError = keyFormatError(key, stem);
+    const formatError = keyFormatError(key, stem, language);
     if (formatError) errors.push(`${language}/${stem}.json: ${formatError}`);
     if (typeof value !== "string") {
       errors.push(`${language}/${stem}.json: ${key} 的值必须是字符串`);
@@ -230,23 +243,34 @@ function loadCatalog(language) {
   return { entries, errors };
 }
 
+function baseKeyOf(key) {
+  return PLURAL_SUFFIX.test(key) ? key.replace(PLURAL_SUFFIX, "") : key;
+}
+
 function checkCatalogs({ zh, en }) {
   const errors = [...zh.errors, ...en.errors];
   const reportedPluralBases = new Set();
   for (const key of en.entries.keys()) {
-    if (!key.endsWith("_one") && !key.endsWith("_other")) continue;
-    const baseKey = key.slice(0, key.lastIndexOf("_"));
+    if (!PLURAL_SUFFIX.test(key)) continue;
+    const baseKey = baseKeyOf(key);
     if (reportedPluralBases.has(baseKey)) continue;
     if (!en.entries.has(`${baseKey}_one`) || !en.entries.has(`${baseKey}_other`)) {
       reportedPluralBases.add(baseKey);
       errors.push(`en-US 复数变体必须成对出现：${baseKey} 需要同时提供 _one 与 _other`);
     }
   }
+  // 阶段四起中英一一对应：zh-CN 的每条 key 都要有英文基础 key（或成对复数变体），
+  // 缺译文即失败，不再靠中文兜底悄悄漏过去。
+  const enBases = new Set([...en.entries.keys()].map(baseKeyOf));
+  const untranslated = [...zh.entries.keys()].filter((key) => !enBases.has(key));
+  if (untranslated.length) {
+    const shown = untranslated.slice(0, 10).join(", ");
+    errors.push(
+      `en-US 缺少译文（${untranslated.length} 条）：${shown}${untranslated.length > 10 ? " …" : ""}`,
+    );
+  }
   for (const [key, value] of en.entries) {
-    let baseKey = key;
-    if (key.endsWith("_one") || key.endsWith("_other")) {
-      baseKey = key.slice(0, key.lastIndexOf("_"));
-    }
+    const baseKey = baseKeyOf(key);
     if (!zh.entries.has(key) && !zh.entries.has(baseKey)) {
       errors.push(`en-US 的 key 在 zh-CN 不存在：${key}`);
       continue;
@@ -1427,6 +1451,24 @@ async function selfTest() {
       errors: [],
     },
   });
+  let untranslatedFailed = false;
+  try {
+    checkCatalogs({
+      zh: { entries: new Map([["errors.a.b", "值"], ["errors.c.d", "另一个值"]]), errors: [] },
+      en: { entries: new Map([["errors.a.b", "Value"]]), errors: [] },
+    });
+  } catch (error) {
+    untranslatedFailed = error instanceof I18nCheckError && error.message.includes("缺少译文");
+  }
+  if (!untranslatedFailed) fail("self-test: 缺少英文译文未被检出");
+  const zhPlural = validateCatalogTable("zh-CN", "errors", '{"errors.a.count_one":"一条"}');
+  if (!zhPlural.errors.some((line) => line.includes("复数变体只允许写在 en-US"))) {
+    fail("self-test: zh-CN 里的复数变体未被检出");
+  }
+  const enPluralShape = validateCatalogTable("en-US", "errors", '{"errors.a.count_one":"{count} item"}');
+  if (enPluralShape.errors.length) {
+    fail(`self-test: 合法的 en-US 复数变体被拒绝：${enPluralShape.errors.join("; ")}`);
+  }
 
   // Rust 通道扫描样本
   const cleanSource = [

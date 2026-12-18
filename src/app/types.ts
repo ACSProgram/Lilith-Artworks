@@ -1,8 +1,10 @@
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
-import type { UiText } from "../shared/i18n/index";
+import type { LocalePreference, UiLocale, UiText } from "../shared/i18n/index";
 import type { ManagedUsageSummary } from "../shared/storageUsage";
 
 export type Theme = "system" | "light" | "dark";
+/** 界面语言偏好；与 `LocalePreference` 同形，`system` 的解析结果由后端下发。 */
+export type Language = LocalePreference;
 export type ContentDensity = "comfortable" | "compact";
 export type BackupCheckMode = "quick" | "full";
 /** 仓库级并发档位；只调资源用量，不改数据格式与校验口径。 */
@@ -35,6 +37,8 @@ export interface AppSettings {
   revision: number;
   repositoryPath: string;
   theme: Theme;
+  /** 界面语言：`system` 时由后端结合系统语言解析成 `resolvedLocale`。 */
+  language: Language;
   closeToTray: boolean;
   pauseAutomaticBackups: boolean;
   /** 空闲完整性检查；默认关闭，仅窗口隐藏或最小化时逐批运行。 */
@@ -51,6 +55,8 @@ export interface AppSettings {
 
 export interface SettingsSnapshot {
   settings: AppSettings;
+  /** 后端解析后的实际界面语言；前端与托盘共用，前端不自行解析 `system`。 */
+  resolvedLocale: UiLocale;
   settingsPath: string;
   logDirectory: string;
   warning: UiText | null;
@@ -64,7 +70,7 @@ export interface RepositoryStatus {
   ready: boolean;
   rootPath: string;
   databasePath: string;
-  error: string | null;
+  error: UiText | null;
 }
 
 /** 开始界面路由状态；与后端 `StartupStatus` 一一对应。 */

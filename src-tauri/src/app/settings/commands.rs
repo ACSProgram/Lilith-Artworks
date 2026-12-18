@@ -37,7 +37,7 @@ pub(crate) async fn get_app_settings(
 
 #[tauri::command]
 pub(crate) fn open_log_directory(state: State<'_, AppState>) -> Result<(), CommandError> {
-    open_directory(state.log_directory(), "日志").map_err(CommandError::from)
+    open_directory(state.log_directory(), keys::common::label::LOG).map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -47,7 +47,7 @@ pub(crate) fn open_settings_directory(state: State<'_, AppState>) -> Result<(), 
             keys::errors::app::settings::commands::OPEN_SETTINGS_DIRECTORY,
         ))
     })?;
-    open_directory(directory, "设置").map_err(CommandError::from)
+    open_directory(directory, keys::common::label::SETTINGS).map_err(CommandError::from)
 }
 
 /// 在系统文件管理器中打开给定文件所在的文件夹（Windows 上会选中该文件）。
@@ -61,7 +61,7 @@ pub(crate) fn reveal_path_in_folder(path: String) -> Result<(), CommandError> {
     }
     // 用户在场的手动操作：网络位置照常打开（NAS 是合法用法），但设备命名空间
     // 一律拒绝——那是设备对象而不是文件，交给资源管理器打开没有意义。
-    ensure_not_device_path(trimmed, "文件路径").map_err(CommandError::from)?;
+    ensure_not_device_path(trimmed, keys::common::label::FILE_PATH).map_err(CommandError::from)?;
     let path = Path::new(trimmed);
     if !path.is_file() {
         return Err(CommandError::from(AppError::not_found(
@@ -91,7 +91,8 @@ pub(crate) fn open_legal_directory(app: AppHandle) -> Result<(), CommandError> {
                 keys::errors::app::settings::commands::open_legal_directory::MSG_2,
             ))
         })?;
-    open_existing_directory(directory, "法律材料").map_err(CommandError::from)
+    open_existing_directory(directory, keys::common::label::LEGAL_MATERIALS)
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -107,7 +108,7 @@ pub(crate) async fn save_app_settings(
             usecases::settings::save(context, settings, allow_create)
         })
         .await?;
-    crate::refresh_tray_backup_menu(&app)?;
+    crate::refresh_tray_menu(&app)?;
     Ok(next)
 }
 
@@ -183,7 +184,7 @@ pub(crate) fn set_automatic_backups_paused(app: &AppHandle, paused: bool) -> Res
     let backup = app.state::<BackupState>();
     backup.set_automatic_scheduling(!paused);
     backup.wake_scheduler();
-    crate::refresh_tray_backup_menu(app)?;
+    crate::refresh_tray_menu(app)?;
     Ok(())
 }
 

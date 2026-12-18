@@ -829,7 +829,7 @@ impl CpuTime {
                 System::WindowsProgramming::QueryProcessCycleTime,
             };
 
-            let handle = child.as_raw_handle() as *mut core::ffi::c_void;
+            let handle = child.as_raw_handle();
             // SAFETY: 句柄来自仍然存活的 `Child`（子进程已退出、句柄未关闭）；
             // FILETIME 与 u64 都按 C 布局清零后交给 API 填充。
             unsafe {

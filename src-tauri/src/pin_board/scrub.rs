@@ -132,10 +132,11 @@ pub(crate) fn scrub_board_dds(
     Ok(report)
 }
 
+/// 画板位图记录：`(artwork_id, board_id, item_id, file_path, width, height)`。
+type BoardRecord = (String, i64, i64, String, i64, i64);
+
 /// 一个作品库里的画板位图记录清单。
-fn load_board_records(
-    connection: &rusqlite::Connection,
-) -> Result<Vec<(String, i64, i64, String, i64, i64)>, AppError> {
+fn load_board_records(connection: &rusqlite::Connection) -> Result<Vec<BoardRecord>, AppError> {
     let mut statement = connection
         .prepare(
             "SELECT b.artwork_id, i.board_id, i.id, bm.file_path, bm.width, bm.height
@@ -179,7 +180,11 @@ fn check_dds_file(path: &Path, width: u32, height: u32) -> DdsCheck {
             DdsCheck::Missing
         };
     }
-    let bytes = match dds::read_limited(path, dds::MAX_DDS_BYTES, "画板 DDS 图片") {
+    let bytes = match dds::read_limited(
+        path,
+        dds::MAX_DDS_BYTES,
+        keys::common::label::BOARD_DDS_IMAGE,
+    ) {
         Ok(bytes) => bytes,
         Err(_) => return DdsCheck::Corrupt,
     };

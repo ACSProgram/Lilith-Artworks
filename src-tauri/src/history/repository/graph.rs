@@ -205,7 +205,7 @@ pub(crate) fn materialization_chain(
             keys::errors::history::repository::graph::MATERIALIZATION_CHAIN,
         ));
     }
-    if chain.last().map_or(true, |node| node.id != history_id) {
+    if chain.last().is_none_or(|node| node.id != history_id) {
         return Err(AppError::internal(
             keys::errors::history::repository::graph::materialization_chain::MSG_2,
         ));
@@ -226,7 +226,7 @@ pub(crate) fn commit(
     handle: &ArtworkHandle,
     commit: HistoryCommit<'_>,
 ) -> Result<Vec<String>, AppError> {
-    storage::validate_title(commit.title, "历史节点标题")?;
+    storage::validate_title(commit.title, keys::common::label::HISTORY_NODE_TITLE)?;
     if commit.note.chars().count() > 500 {
         return Err(AppError::invalid_input(
             keys::errors::history::repository::graph::COMMIT,
@@ -429,7 +429,7 @@ pub(crate) fn rename_node(
     history_id: &str,
     title: &str,
 ) -> Result<(), AppError> {
-    storage::validate_title(title, "历史节点标题")?;
+    storage::validate_title(title, keys::common::label::HISTORY_NODE_TITLE)?;
     if title.chars().count() > 500 {
         return Err(AppError::invalid_input(
             keys::errors::history::repository::graph::RENAME_NODE,

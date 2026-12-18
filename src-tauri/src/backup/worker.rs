@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{
     cancel::CancelToken,
     cleanup,
@@ -199,7 +200,7 @@ fn quick_check(root: &Path, artwork_id: &str, branch_id: &str) -> Result<QuickCh
     if let Some(reason) = storage::unattended_source_path_rejection(&branch.source_path) {
         return Err(
             AppError::internal(keys::errors::backup::worker::SOURCE_PATH_REJECTED)
-                .with_param("reason", reason),
+                .with_text_param("reason", &reason),
         );
     }
     let Some((size, Some(expected))) = history::load_source_metadata(&handle, branch_id)? else {
@@ -338,7 +339,8 @@ pub(crate) fn run_backup(
     }
     // 手动提交允许网络位置（NAS 是合法用法），但设备命名空间一律拒绝：这类路径
     // 指向的是设备对象而不是文件，打开它等同一次未经确认的原生对象访问。
-    ensure_not_device_path(&branch.source_path, "分支工作文件").map_err(BackupRunError::Failed)?;
+    ensure_not_device_path(&branch.source_path, keys::common::label::BRANCH_WORK_FILE)
+        .map_err(BackupRunError::Failed)?;
     let source_path = Path::new(&branch.source_path);
     let before = source_metadata(source_path)?;
     let mut source = File::open(source_path).map_err(|error| {
@@ -435,7 +437,8 @@ pub(crate) fn run_backup(
             AppError::io(keys::errors::backup::worker::run_backup::MSG_5).with_param("error", error)
         })?;
         let previous_chunk = ChunkFile::open(&mut previous_file).map_err(|error| {
-            AppError::io(keys::errors::backup::worker::run_backup::MSG_6).with_param("error", error)
+            AppError::io(keys::errors::backup::worker::run_backup::MSG_6)
+                .with_text_param("error", &error.text())
         })?;
         delta_input_bytes = snapshot.delta_payload_bytes(&previous_chunk);
         phase = Instant::now();
@@ -453,7 +456,7 @@ pub(crate) fn run_backup(
             )
             .map_err(|error| {
                 AppError::io(keys::errors::backup::worker::run_backup::MSG_8)
-                    .with_param("error", error)
+                    .with_text_param("error", &error.text())
             })?;
         delta_ms = phase.elapsed().as_millis();
         phase = Instant::now();
@@ -585,10 +588,14 @@ fn source_metadata(path: &Path) -> Result<SourceMetadata, AppError> {
     })
 }
 
-fn publish_temp(temp: NamedTempFile, target: &Path, label: &str) -> Result<(), AppError> {
+fn publish_temp(
+    temp: NamedTempFile,
+    target: &Path,
+    label: impl Into<UiText>,
+) -> Result<(), AppError> {
     temp.persist_noclobber(target).map(|_| ()).map_err(|error| {
         AppError::internal(keys::errors::backup::worker::PUBLISH_TEMP)
-            .with_param("label", label)
+            .with_text_param("label", &label.into())
             .with_param("value", error.error)
     })
 }

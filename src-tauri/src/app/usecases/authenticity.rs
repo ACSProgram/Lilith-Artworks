@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{
     app::command_runtime::CommandContext,
     authenticity::{
@@ -62,7 +63,8 @@ pub(crate) fn preview_external_image(
     path: String,
 ) -> Result<PreviewImage, AppError> {
     context.run_read("preview_authenticity_image", |session| {
-        let source = external_image_path(session.root(), &path, "预览图片")?;
+        let source =
+            external_image_path(session.root(), &path, keys::common::label::PREVIEW_IMAGE)?;
         authenticity::make_preview(source)
     })
 }
@@ -100,17 +102,22 @@ pub(crate) fn preview_certification_record(
     })
 }
 
-fn external_image_path(root: &Path, value: &str, label: &str) -> Result<PathBuf, AppError> {
+fn external_image_path(
+    root: &Path,
+    value: &str,
+    label: impl Into<UiText>,
+) -> Result<PathBuf, AppError> {
+    let label = label.into();
     let path = PathBuf::from(value.trim());
     if !path.is_file() {
         return Err(AppError::invalid_input(
             keys::errors::app::usecases::authenticity::EXTERNAL_IMAGE_PATH_MISSING,
         )
-        .with_param("label", label));
+        .with_text_param("label", &label));
     }
     let canonical = path.canonicalize().map_err(|error| {
         AppError::io(keys::errors::app::usecases::authenticity::CANONICALIZE)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     storage::ensure_outside_repository(root, &canonical, label)?;
@@ -167,7 +174,7 @@ pub(crate) fn publish(
     state: &AuthenticityState,
     request: PublishBranchRequest,
 ) -> Result<PublishResult, AppError> {
-    let operation = state.begin_operation("认证签名发布")?;
+    let operation = state.begin_operation(keys::common::label::CERTIFICATION_SIGN_PUBLISH)?;
     let branch_id = request.branch_id.clone();
     let artwork_id = request.artwork_id.clone();
     context.run_foreground_task(
@@ -189,7 +196,7 @@ pub(crate) fn preview_output(
 ) -> Result<PublicationPreview, AppError> {
     // 命令层会把这里的错误再包成 `Task`；先去掉领域错误自带的「后台任务失败」前缀，
     // 保持前端看到的文案与改造前一致。
-    let operation = state.begin_operation("发布质量预览")?;
+    let operation = state.begin_operation(keys::common::label::PUBLISH_QUALITY_PREVIEW)?;
     context.run_read("preview_branch_artifact_output", |session| {
         authenticity::preview_publication(session.root(), state, &operation, request)
     })

@@ -21,9 +21,6 @@
    （`docs/guides/release-policy.md` 的「自动门槛」）。
 3. 0.3 线只接受修正：`main` 停在 `v0.3.0`；0.4 改动全部进 `dev`。
 4. 版本号按实际切分确定，不预先固定 alpha / beta / rc 的数量或后续版本序列；候选版本不是正式版。
-5. **多语言支持（阶段四待实施）**：计划见 `docs/planning/2026-12-18-multilingual-support.md`；
-   阶段一至三（Rust 错误契约与进度/持久化文本、前端共享 `i18n` 运行时与全量界面文案抽取、
-   守门脚本与文档同步）已落地并提交；阶段四（英文文案、语言设置、托盘与外围）尚未开始。
 
 ## 当前基线
 
@@ -50,6 +47,9 @@
 - 平台层：`src-tauri/src/platform/` 是产品代码里平台分支的唯一入口（路径表示、文件管理器、
   剪贴板、进程信息），业务文件不写 `cfg` 分支，由 Windows CI 的 grep 检查把关；规则、例外登记表
   与「加平台清单」见 `docs/guides/platform.md`。这不等于已经支持 macOS。
+- 多语言：界面与托盘支持简体中文与 English（默认跟随系统，设置里可切换），文案表在
+  `locales/`，规则见 `docs/guides/i18n.md`；内部诊断文案、用户文档与安装器仍是中文，英文
+  界面的人工复核也未完成，均登记在 `todo.md`。
 - 项目定位：平面美术个人项目的资源、版本管理与发布工具。领域模块为 Library（作品树）、
   History/Backup（分支与增量历史）、Authenticity（成品与 C2PA/TrustMark）、Pin-board（素材板）。
 

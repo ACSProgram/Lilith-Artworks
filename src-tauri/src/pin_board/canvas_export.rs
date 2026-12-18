@@ -261,7 +261,7 @@ fn prepare_export(
         ));
     }
     // 与单条导出一致：不得写进仓库目录（那会让画板 DDS 与用户导出文件混在同一棵树上）。
-    storage::ensure_outside_repository(root, directory, "导出位置")?;
+    storage::ensure_outside_repository(root, directory, keys::common::label::EXPORT_DIRECTORY)?;
     sweep_stale_temps(directory);
     let target = unique_target(directory, file_name);
     let temp = tempfile::Builder::new()
@@ -396,7 +396,11 @@ pub(crate) async fn begin_pin_board_canvas_export(
     height: u32,
 ) -> Result<(), CommandError> {
     let directory = PathBuf::from(output_directory.trim());
-    path_scope::ensure_authorized(&window.fs_scope(), &directory, "导出位置")?;
+    path_scope::ensure_authorized(
+        &window.fs_scope(),
+        &directory,
+        keys::common::label::EXPORT_DIRECTORY,
+    )?;
     let root = app.ready_repository_path()?;
     let mut guard = lock_state(&export)?;
     // 单并发：新会话直接顶掉旧会话（旧临时文件随 Drop 删除），同时清掉强杀残留。

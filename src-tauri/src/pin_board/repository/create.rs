@@ -312,7 +312,11 @@ pub(crate) fn paste_items(
                 height,
             } => {
                 let destination = setup.board_directory.join(format!("{item_id}.dds"));
-                dds::persist_dds_file(&destination, &dds_bytes, "粘贴 DDS 图片")?;
+                dds::persist_dds_file(
+                    &destination,
+                    &dds_bytes,
+                    keys::common::label::PASTED_DDS_IMAGE,
+                )?;
                 created_files.push(destination);
                 finalize_bitmap_row(&transaction, item_id, width, height)?;
             }
@@ -379,6 +383,7 @@ pub(crate) fn paste_items(
 }
 
 /// 按路径导入图片：解码为 BC7 DDS 后写入目标画板。
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(crate) fn import_images(
     connection: &mut Connection,
     root: &Path,
@@ -405,16 +410,19 @@ pub(crate) fn import_images(
     // 也不该读仓库内部的文件（认证路径同样明确禁止）。授权（`ensure_dialog_authorized`）
     // 属于命令层的文件系统 scope，两者各管一件事，与认证模块两道都查的做法一致。
     for source in paths {
-        storage::ensure_outside_repository(root, Path::new(source), "导入图片").map_err(
-            |error| {
-                error
-                    .retext(
-                        keys::errors::pin_board::repository::create::SOURCE_OUTSIDE_REPOSITORY,
-                        "error",
-                    )
-                    .with_param("source", source)
-            },
-        )?;
+        storage::ensure_outside_repository(
+            root,
+            Path::new(source),
+            keys::common::label::IMPORT_IMAGE,
+        )
+        .map_err(|error| {
+            error
+                .retext(
+                    keys::errors::pin_board::repository::create::SOURCE_OUTSIDE_REPOSITORY,
+                    "error",
+                )
+                .with_param("source", source)
+        })?;
     }
     let total = paths.len();
     on_progress(0, total);
@@ -440,13 +448,21 @@ pub(crate) fn import_images(
             .to_ascii_lowercase();
         let item_id = setup.item_ids[index];
         let (dds_bytes, width, height) = if extension == "dds" {
-            let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "导入 DDS 图片")?;
+            let bytes = dds::read_limited(
+                &source,
+                dds::MAX_DDS_BYTES,
+                keys::common::label::IMPORTED_DDS_IMAGE,
+            )?;
             dds::prepare_dds_import(bytes)?
         } else {
             dds::decode_raster_path(&source)?
         };
         let destination = setup.board_directory.join(format!("{item_id}.dds"));
-        dds::persist_dds_file(&destination, &dds_bytes, "导入 DDS 图片")?;
+        dds::persist_dds_file(
+            &destination,
+            &dds_bytes,
+            keys::common::label::IMPORTED_DDS_IMAGE,
+        )?;
         created_files.push(destination);
         imported.push((item_id, width, height));
         on_progress(index + 1, total);
@@ -518,7 +534,11 @@ pub(crate) fn import_clipboard_image(
     let points = centred_points(width as f64, height as f64, center_x, center_y);
     let destination = setup.board_directory.join(format!("{item_id}.dds"));
     let mut created_files = dds::CreatedFiles::default();
-    dds::persist_dds_file(&destination, &dds_bytes, "剪贴板 DDS 图片")?;
+    dds::persist_dds_file(
+        &destination,
+        &dds_bytes,
+        keys::common::label::CLIPBOARD_DDS_IMAGE,
+    )?;
     created_files.push(destination);
     let editable = EditablePinBoardItem {
         item_id,
@@ -706,7 +726,10 @@ pub(crate) fn create_strokes(
             ));
         }
         headers.push(header);
-        colors.push(stroke::normalise_hex_color(stroke.color, "笔迹")?);
+        colors.push(stroke::normalise_hex_color(
+            stroke.color,
+            keys::common::label::STROKE,
+        )?);
     }
 
     let transaction = connection.transaction().map_err(storage::database_error)?;
@@ -797,13 +820,13 @@ pub(crate) fn read_strokes(
                 keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8,
             )
             .with_param("value", record.item_id)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
         })?;
         stroke::validate_extent(record.width, record.height, record.stroke_width).map_err(
             |error| {
                 AppError::internal(keys::errors::pin_board::repository::create::READ_STROKES)
                     .with_param("value", record.item_id)
-                    .with_param("error", error)
+                    .with_text_param("error", error.text())
             },
         )?;
     }

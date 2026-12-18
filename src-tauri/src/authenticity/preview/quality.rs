@@ -2,6 +2,7 @@
 //!
 //! 参数的归一化、缓存令牌与渲染本身与签名发布共用 `rendition`；本模块只补充预览
 //! 需要的基础缩略图（原图 PNG、导出图 JPEG）和返回结构。
+use crate::error::keys;
 use crate::error::AppError;
 
 use std::{fs, path::Path};
@@ -41,7 +42,8 @@ fn preview_inner(
     validate_publication_config(&request.config)?;
     let handle = ArtworkHandle::new(root, request.artwork_id.trim())?;
     let target = publication_repository::publication_target(&handle, &request.branch_id)?;
-    let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
+    let input =
+        canonical_existing_file(&target.artifact_path, keys::common::label::FINAL_ARTIFACT)?;
     let identity = rendition_identity(&target, &request.config, request.watermark_id.as_deref())?;
     let source = image_resource::open(&input)?;
     ensure_not_cancelled(operation)?;

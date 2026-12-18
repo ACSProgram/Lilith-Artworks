@@ -839,7 +839,7 @@ mod tests {
         let cleanup_ids = permanently_delete_trash(
             &fixture.root,
             std::slice::from_ref(&artwork_id),
-            &[artwork_id.clone()],
+            std::slice::from_ref(&artwork_id),
         )
         .unwrap();
         assert_eq!(cleanup_ids.len(), 1);
@@ -871,7 +871,7 @@ mod tests {
         let cleanup_ids = permanently_delete_trash(
             &fixture.root,
             std::slice::from_ref(&artwork_id),
-            &[artwork_id.clone()],
+            std::slice::from_ref(&artwork_id),
         )
         .unwrap();
         let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
@@ -892,7 +892,7 @@ mod tests {
         }
         trash_nodes(&fixture.root, &[checked.clone(), kept.clone()]).unwrap();
 
-        let cleanup_ids = empty_trash(&fixture.root, &[checked.clone()]).unwrap();
+        let cleanup_ids = empty_trash(&fixture.root, std::slice::from_ref(&checked)).unwrap();
         let report = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
 
         assert!(report.failures.is_empty(), "{report:?}");

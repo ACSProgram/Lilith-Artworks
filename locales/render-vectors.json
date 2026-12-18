@@ -3,12 +3,16 @@
     "zh-CN": {
       "errors.vector.greeting": "你好，{name}",
       "errors.vector.count": "{count} 个作品",
-      "errors.vector.only-zh": "只有中文"
+      "errors.vector.only-zh": "只有中文",
+      "errors.vector.wrapper": "无法保存：{detail}",
+      "errors.vector.detail": "磁盘已满"
     },
     "en-US": {
       "errors.vector.greeting": "Hello, {name}",
       "errors.vector.count_one": "{count} artwork",
-      "errors.vector.count_other": "{count} artworks"
+      "errors.vector.count_other": "{count} artworks",
+      "errors.vector.wrapper": "Cannot save: {detail}",
+      "errors.vector.detail": "The disk is full"
     }
   },
   "cases": [
@@ -71,6 +75,46 @@
       "key": "errors.vector.missing",
       "params": {},
       "expected": "errors.vector.missing"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "i18n:v1:{\"key\":\"errors.vector.detail\"}"
+      },
+      "expected": "Cannot save: The disk is full"
+    },
+    {
+      "locale": "zh-CN",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "i18n:v1:{\"key\":\"errors.vector.detail\"}"
+      },
+      "expected": "无法保存：磁盘已满"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "i18n:v1:{\"key\":\"errors.vector.absent\"}"
+      },
+      "expected": "Cannot save: errors.vector.absent"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "i18n:v1:{broken"
+      },
+      "expected": "Cannot save: i18n:v1:{broken"
+    },
+    {
+      "locale": "en-US",
+      "key": "errors.vector.wrapper",
+      "params": {
+        "detail": "plain detail"
+      },
+      "expected": "Cannot save: plain detail"
     }
   ]
 }

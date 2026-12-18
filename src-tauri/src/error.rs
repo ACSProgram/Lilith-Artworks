@@ -210,10 +210,12 @@ impl AppError {
 
     /// 保留稳定错误码，把原文本塞进新模板的 `{<param>}` 参数里。
     pub(crate) fn retext(self, key: UiKey, param: &str) -> Self {
-        let detail = self.text.to_string();
+        // 以 keyed `UiText` 作嵌套参数而不是渲染后的字符串：中文显示不变，
+        // 英文界面里的内层错误也能按当前语言展开。
+        let detail = UiText::keyed(key).with_text_param(param, &self.text);
         Self {
             code: self.code,
-            text: UiText::keyed(key).with_param(param, detail),
+            text: detail,
         }
     }
 
@@ -227,6 +229,12 @@ impl AppError {
 
     pub(crate) fn with_param(mut self, name: &str, value: impl ToString) -> Self {
         self.text = self.text.with_param(name, value);
+        self
+    }
+
+    /// 参数值是另一条 keyed 文案（例如嵌套的底层错误）：渲染时按当前语言展开。
+    pub(crate) fn with_text_param(mut self, name: &str, value: &UiText) -> Self {
+        self.text = self.text.with_text_param(name, value);
         self
     }
 
@@ -268,6 +276,38 @@ impl From<AppError> for UiText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_and_text_params_render_in_the_active_locale() {
+        // 文件角色标注（key 参数）与嵌套错误（文本参数）在英文界面都必须展开成英文。
+        let labeled = AppError::internal(keys::errors::storage::VALIDATE_TITLE)
+            .with_text_param("label", &UiText::keyed(keys::common::label::TITLE));
+        let english = labeled.text().render(crate::i18n::Locale::EnUs);
+        assert!(english.contains("title"), "{english}");
+        assert!(
+            !english
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "{english}"
+        );
+
+        let nested = AppError::io(keys::errors::backup::restore::CHAIN_FAILURE)
+            .with_text_param("detail", &UiText::keyed(keys::errors::common::UNKNOWN));
+        assert_eq!(
+            nested.text().render(crate::i18n::Locale::EnUs),
+            "An unknown error occurred"
+        );
+    }
+
+    #[test]
+    fn retext_keeps_the_nested_error_localizable() {
+        let wrapped = AppError::internal(keys::errors::common::UNKNOWN).retext(
+            keys::errors::library::repository::import::DISCARD_HALF_BUILT_DATABASE,
+            "error",
+        );
+        let english = wrapped.text().render(crate::i18n::Locale::EnUs);
+        assert!(english.contains("An unknown error occurred"), "{english}");
+    }
 
     #[test]
     fn every_error_code_maps_to_a_unique_wire_string_kind_and_retry_flag() {

@@ -62,9 +62,10 @@ fn publish_inner(
     normalize_config(&mut request.config, &request.branch_id);
     validate_publish_request(&request, &private_key)?;
     let target = publication_repository::publication_target(handle, &request.branch_id)?;
-    let input = canonical_existing_file(&target.artifact_path, "最终成品")?;
+    let input =
+        canonical_existing_file(&target.artifact_path, keys::common::label::FINAL_ARTIFACT)?;
     let output = absolute_output_path(&request.output_path)?;
-    storage::ensure_outside_repository(root, &output, "发布输出路径")?;
+    storage::ensure_outside_repository(root, &output, keys::common::label::PUBLISH_OUTPUT)?;
     if output.exists() {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
             keys::errors::authenticity::publish::PUBLISH,
@@ -201,8 +202,8 @@ fn publish_inner(
             Ok(()) => error,
             Err(cleanup_error) => {
                 UiText::keyed(keys::errors::authenticity::publish::DISCARD_CLEANUP_FAILED)
-                    .with_param("error", error)
-                    .with_param("cleanupError", cleanup_error)
+                    .with_text_param("error", &error)
+                    .with_text_param("cleanupError", cleanup_error.text())
             }
         };
         return Err(AuthenticityError::Task(message));
@@ -248,7 +249,7 @@ fn publish_inner(
             return Err(AuthenticityError::Task(recover_failed_publication(
                 root,
                 &cleanup_ids,
-                AppError::from(error).into_text(),
+                error.into_text(),
             )));
         }
     };
@@ -375,12 +376,12 @@ fn recover_failed_publication(root: &Path, cleanup_ids: &[String], error: UiText
     match cleanup::run(root, cleanup_ids) {
         Ok(report) if report.failures.is_empty() => error,
         Ok(report) => UiText::keyed(keys::errors::authenticity::publish::CLEANUP_FAILURES)
-            .with_param("error", error)
+            .with_text_param("error", &error)
             .with_param("count", report.failures.len()),
         Err(cleanup_error) => {
             UiText::keyed(keys::errors::authenticity::publish::CLEANUP_TASK_FAILED)
-                .with_param("error", error)
-                .with_param("cleanupError", cleanup_error)
+                .with_text_param("error", &error)
+                .with_text_param("cleanupError", cleanup_error.text())
         }
     }
 }

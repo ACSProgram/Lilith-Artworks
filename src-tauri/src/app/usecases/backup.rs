@@ -386,6 +386,14 @@ pub(crate) fn notice_target(
     })
 }
 
+#[cfg(feature = "headless")]
+pub(crate) fn list_scheduled(
+    context: &CommandContext,
+) -> Result<Vec<history::ScheduledBranch>, AppError> {
+    context.run_read("scheduler-scan", |session| {
+        history::list_scheduled(session.root())
+    })
+}
 #[cfg(test)]
 mod tests {
     //! 手动提交与快速命中计数的契约：成功提交（无论是否产生新节点）都完整读过
@@ -768,13 +776,4 @@ mod tests {
             "提交事务必须清零连续快速命中计数"
         );
     }
-}
-
-#[cfg(feature = "headless")]
-pub(crate) fn list_scheduled(
-    context: &CommandContext,
-) -> Result<Vec<history::ScheduledBranch>, AppError> {
-    context.run_read("scheduler-scan", |session| {
-        history::list_scheduled(session.root())
-    })
 }

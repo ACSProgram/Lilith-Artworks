@@ -7,9 +7,12 @@
 //!
 //! 建模原则：按「业务需要什么」命名接口，不按 Windows 命名；能力缺失必须显式
 //! （返回空列表 / `None` / 明确的错误），错误文案跨平台逐字一致。
+//!
+//! 能力清单（含缺失时的显式返回值）见 `docs/guides/platform.md`。
 
 pub(crate) mod clipboard;
 pub(crate) mod file;
+pub(crate) mod locale;
 pub(crate) mod path;
 pub(crate) mod process;
 pub(crate) mod shell;

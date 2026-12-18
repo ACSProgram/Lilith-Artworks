@@ -39,6 +39,14 @@ export function GeneralSettingsPage({
             <option value="compact">{t("settings.general.density-compact")}</option>
           </select>
         </label>
+        <label>
+          <span>{t("settings.general.language")}</span>
+          <select value={draft.language} onChange={(event) => update({ language: event.target.value as AppSettings["language"] })}>
+            <option value="system">{t("settings.general.language-system")}</option>
+            <option value="zh-CN">{t("settings.general.language-zh-cn")}</option>
+            <option value="en-US">{t("settings.general.language-en-us")}</option>
+          </select>
+        </label>
       </div>
     </div>
 

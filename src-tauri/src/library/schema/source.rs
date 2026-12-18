@@ -47,7 +47,7 @@ pub(crate) fn prepare_v6_source(
                 .with_param("error", error)
         })?;
     }
-    storage::remove_database_files(working_copy, "升级工作副本")?;
+    storage::remove_database_files(working_copy, keys::common::label::UPGRADE_WORKING_COPY)?;
     source
         .backup(rusqlite::MAIN_DB, working_copy, None)
         .map_err(|error| {

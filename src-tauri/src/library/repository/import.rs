@@ -145,9 +145,9 @@ fn artwork_title(directory: &Path) -> Result<String, AppError> {
         .ok_or_else(|| {
             AppError::internal(keys::errors::library::repository::import::ARTWORK_TITLE)
         })?;
-    storage::validate_title(name, "作品标题").map_err(|error| {
+    storage::validate_title(name, keys::common::label::ARTWORK_TITLE).map_err(|error| {
         AppError::internal(keys::errors::library::repository::import::artwork_title::MSG_2)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
     })?;
     Ok(name.trim().to_owned())
 }
@@ -229,15 +229,16 @@ fn create_artwork_in_place(
 /// 文件夹会走认领分支而不是空目录新建，用户还看不到是谁留在那里。残留路径写进错误里，
 /// 提示手动删除后重试。
 fn discard_half_built_database(error: AppError, database: &Path) -> AppError {
-    match storage::remove_database_files(database, "新建的作品库") {
+    match storage::remove_database_files(database, keys::common::label::NEW_ARTWORK_DATABASE) {
         Ok(()) => error,
         Err(cleanup) => {
             log::warn!("{cleanup}");
-            let detail = error.to_string();
+            let detail = error.text().clone();
+            let cleanup_detail = cleanup.text().clone();
             error
                 .with_key(keys::errors::library::repository::import::DISCARD_HALF_BUILT_DATABASE)
-                .with_param("error", detail)
-                .with_param("cleanup", cleanup)
+                .with_text_param("error", &detail)
+                .with_text_param("cleanup", &cleanup_detail)
         }
     }
 }
@@ -265,7 +266,10 @@ fn claim_existing_artwork(
     let session = ClaimSession::open(&database)?;
     let connection = session.connection();
     let artwork_id = read_artwork_identity(connection)?;
-    storage::validate_uuid(&artwork_id, "作品库中的作品 ID")?;
+    storage::validate_uuid(
+        &artwork_id,
+        keys::common::label::ARTWORK_DATABASE_ARTWORK_ID,
+    )?;
     let root_version = storage::repository_schema_version(root)?;
     // 身份刚从这里读出来，核对必然通过；真正要挡的是版本不一致。版本方向是仓库
     // 失效，不是输入问题：调用方据此给出 `repository_invalid`。
@@ -678,9 +682,10 @@ mod tests {
             .unwrap()
             .flatten()
             .filter(|entry| {
-                entry.file_name().to_str().map_or(true, |name| {
-                    !repository_lock::is_artwork_runtime_artifact(name)
-                })
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(|name| !repository_lock::is_artwork_runtime_artifact(name))
             })
             .count()
     }

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage;
 
 pub(crate) const BOARD_DIRECTORY: &str = "boards";
@@ -62,18 +63,19 @@ pub(super) fn canonical_item_dds(
     directory: &Path,
     item_id: i64,
     file_path: &str,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<PathBuf, AppError> {
+    let label = label.into();
     if !is_item_dds_file(item_id, file_path) {
         return Err(AppError::invalid_input(
             keys::errors::pin_board::repository::paths::CANONICAL_ITEM_DDS,
         )
-        .with_param("label", label));
+        .with_text_param("label", &label));
     }
     let path = directory.join(file_path);
     let canonical = path.canonicalize().map_err(|error| {
         AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     if !canonical.starts_with(
@@ -84,7 +86,7 @@ pub(super) fn canonical_item_dds(
         return Err(AppError::invalid_input(
             keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_3,
         )
-        .with_param("label", label));
+        .with_text_param("label", &label));
     }
     Ok(canonical)
 }

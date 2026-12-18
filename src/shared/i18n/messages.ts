@@ -1,6 +1,6 @@
 /**
  * 前端文案表：直接读取仓库 `locales/{zh-CN,en-US}/*.json`（与 Rust 内嵌同一批文件），
- * 不引入新依赖。`zh-CN` 是源语言与最终兜底；`en-US` 在阶段三仍允许缺项。
+ * 不引入新依赖。`zh-CN` 是源语言与最终兜底；`en-US` 必须覆盖全部中文 key。
  */
 import app from "../../../locales/zh-CN/app.json";
 import authenticity from "../../../locales/zh-CN/authenticity.json";
@@ -37,11 +37,20 @@ export const zhMessages = {
 
 export type MessageKey = keyof typeof zhMessages;
 
-/** 查表用的宽松视图：英文表允许缺项，复数变体 key 也不在 `MessageKey` 联合里。 */
+/** 查表用的宽松视图：渲染器与测试按字符串 key 取，复数变体也在其中。 */
 export type MessageTable = Readonly<Record<string, string | undefined>>;
 
-/** 阶段三英文表允许缺项；阶段四写齐后再收紧为 `Record<MessageKey, string>`。 */
-export const enMessages: Readonly<Partial<Record<MessageKey, string>>> = {
+/** 复数变体只出现在英文表（`<key>_one` / `<key>_other`），不进 `MessageKey`。 */
+export type PluralVariantKey = `${MessageKey}_one` | `${MessageKey}_other`;
+export type PluralMessageTable = Readonly<Partial<Record<PluralVariantKey, string>>>;
+
+/**
+ * 英文表的编译期契约：中文每个 key 都必须有英文；复数变体单独建模，不混进基础 key。
+ */
+export type EnglishMessages = Readonly<Record<MessageKey, string>> & PluralMessageTable;
+
+/** `satisfies` 在这里做完整性检查：漏翻一个中文 key 会直接编译报错。 */
+const enCatalog = {
   ...enCommon,
   ...enApp,
   ...enSettings,
@@ -51,12 +60,18 @@ export const enMessages: Readonly<Partial<Record<MessageKey, string>>> = {
   ...enPinBoard,
   ...enErrors,
   ...enProgress,
-};
+} satisfies Record<MessageKey, string>;
 
-/** 单层 `{name}` 替换；缺失参数保留占位，插入值不再二次扫描（与 Rust catalog 一致）。 */
+export const enMessages: EnglishMessages = enCatalog;
+
+/**
+ * 单层 `{name}` 替换；缺失参数保留占位，插入值不再二次扫描（与 Rust catalog 一致）。
+ * `resolve` 可以把参数值换成另一段已渲染文本（嵌套文案，见 `renderMessage`）。
+ */
 export function interpolateMessage(
   template: string,
   params?: Record<string, string>,
+  resolve?: (value: string) => string,
 ): string {
   if (!params || Object.keys(params).length === 0) return template;
   let output = "";
@@ -73,7 +88,8 @@ export function interpolateMessage(
     }
     const name = after.slice(0, end);
     if (Object.prototype.hasOwnProperty.call(params, name)) {
-      output += params[name];
+      const value = params[name];
+      output += resolve ? resolve(value) : value;
     } else {
       output += `{${name}}`;
     }

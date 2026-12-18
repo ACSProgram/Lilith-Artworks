@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use tempfile::NamedTempFile;
 
 #[derive(Default)]
@@ -42,8 +43,9 @@ impl Drop for CreatedFiles {
 pub(crate) fn persist_dds_file(
     destination: &Path,
     bytes: &[u8],
-    kind: &str,
+    kind: impl Into<UiText>,
 ) -> Result<(), AppError> {
+    let kind = kind.into();
     let parent = destination.parent().ok_or_else(|| {
         AppError::invalid_input(keys::errors::pin_board::dds::file::PERSIST_DDS_FILE)
     })?;
@@ -55,22 +57,22 @@ pub(crate) fn persist_dds_file(
     })?;
     let mut temporary = NamedTempFile::new_in(parent).map_err(|error| {
         AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_3)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     temporary.write_all(bytes).map_err(|error| {
         AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_4)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     temporary.as_file().sync_all().map_err(|error| {
         AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_5)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     temporary.persist(destination).map_err(|error| {
         AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_6)
-            .with_param("kind", kind)
+            .with_text_param("kind", &kind)
             .with_param("value", error.error)
     })?;
     Ok(())

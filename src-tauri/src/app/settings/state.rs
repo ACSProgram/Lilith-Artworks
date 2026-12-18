@@ -136,9 +136,11 @@ impl AppState {
         state_directory: &Path,
         chunk_format_v2: bool,
     ) -> Self {
-        let mut settings = AppSettings::default();
-        settings.repository_path = repository.to_string_lossy().into_owned();
-        settings.chunk_file_format_v2 = chunk_format_v2;
+        let settings = AppSettings {
+            repository_path: repository.to_string_lossy().into_owned(),
+            chunk_file_format_v2: chunk_format_v2,
+            ..AppSettings::default()
+        };
         Self::with_role(
             settings,
             state_directory.join("settings.json"),
@@ -413,6 +415,11 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    /// 当前界面语言：与设置快照下发的 `resolvedLocale` 是同一个解析结果。
+    pub(crate) fn resolved_locale(&self) -> crate::i18n::Locale {
+        self.settings.resolved_locale()
+    }
+
     /// 空闲完整性检查是否开启。读取失败按关闭处理：后台检查是可选能力，
     /// 设置状态异常时不应擅自开始扫描仓库。
     pub(crate) fn idle_integrity_check_enabled(&self) -> bool {
@@ -514,6 +521,8 @@ fn sweep_stale_artwork_temp(root: &Path) {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SettingsSnapshot {
     pub(crate) settings: AppSettings,
+    /// 语言偏好解析后的实际界面语言；前端与托盘都只消费这一个值。
+    pub(crate) resolved_locale: String,
     pub(crate) settings_path: String,
     pub(crate) log_directory: String,
     pub(crate) warning: Option<UiText>,
@@ -531,6 +540,7 @@ pub(crate) fn snapshot_without_repository(state: &AppState) -> Result<SettingsSn
             .read()
             .map_err(|_| AppError::internal(keys::errors::app::settings::service::READ))?,
         settings_path: state.settings_path().to_string_lossy().into_owned(),
+        resolved_locale: state.resolved_locale().as_str().to_owned(),
         log_directory: state.log_directory.to_string_lossy().into_owned(),
         warning: state
             .warning
@@ -577,8 +587,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         crate::library::initialize(&root).unwrap();
-        let mut settings = AppSettings::default();
-        settings.repository_path = root.to_string_lossy().into_owned();
+        let settings = AppSettings {
+            repository_path: root.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
         let state = AppState::new(
             settings,
             directory.path().join("settings.json"),
@@ -644,8 +656,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         crate::library::initialize(&root).unwrap();
-        let mut settings = AppSettings::default();
-        settings.repository_path = root.to_string_lossy().into_owned();
+        let settings = AppSettings {
+            repository_path: root.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
         let state = AppState::new(
             settings,
             directory.path().join("settings.json"),
@@ -750,8 +764,10 @@ mod tests {
         let first_residue = seed_expired_residue(&first_root);
         let second_root = directory.path().join("second");
         let second_residue = seed_expired_residue(&second_root);
-        let mut settings = AppSettings::default();
-        settings.repository_path = first_root.to_string_lossy().into_owned();
+        let settings = AppSettings {
+            repository_path: first_root.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
         let state = AppState::new(
             settings,
             directory.path().join("settings.json"),
@@ -780,8 +796,10 @@ mod tests {
         let second_root = directory.path().join("second");
         crate::library::initialize(&first_root).unwrap();
         crate::library::initialize(&second_root).unwrap();
-        let mut settings = AppSettings::default();
-        settings.repository_path = first_root.to_string_lossy().into_owned();
+        let settings = AppSettings {
+            repository_path: first_root.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
         let state = AppState::new(
             settings,
             directory.path().join("settings.json"),
@@ -842,8 +860,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         crate::library::initialize(&root).unwrap();
-        let mut settings = AppSettings::default();
-        settings.repository_path = root.to_string_lossy().into_owned();
+        let settings = AppSettings {
+            repository_path: root.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
         let state = AppState::new(
             settings,
             directory.path().join("settings.json"),

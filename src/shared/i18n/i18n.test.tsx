@@ -67,12 +67,12 @@ describe("frontend i18n runtime", () => {
     expect(formatDateTime(ms, "zh-CN")).toBe(dateTime);
   });
 
-  it("translates zh-CN keys and falls back to zh-CN when English is missing", () => {
+  it("translates both catalogs and falls back to the key when the key is missing", () => {
     expect(renderMessage(zhMessages, enMessages, "zh-CN", "errors.common.unknown")).toBe(
       "发生了未知错误",
     );
     expect(renderMessage(zhMessages, enMessages, "en-US", "errors.common.unknown")).toBe(
-      "发生了未知错误",
+      "An unknown error occurred",
     );
     expect(renderMessage(zhMessages, enMessages, "zh-CN", "missing.key")).toBe("missing.key");
   });
@@ -91,7 +91,9 @@ describe("frontend i18n runtime", () => {
     expect(translateUiText({ key: "missing.key" })).toBe("missing.key");
     expect(translateUiText({ key: "missing.key" }, "zh-CN", "兜底")).toBe("兜底");
     act(() => setPreference("en-US"));
-    expect(translateUiText({ key: "progress.backup.copying-files" })).toBe("正在复制仓库文件");
+    expect(translateUiText({ key: "progress.backup.copying-files" })).toBe(
+      "Copying repository files",
+    );
   });
 
   it("sameUiText compares keyed values by value regardless of param order", () => {

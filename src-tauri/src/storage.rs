@@ -420,7 +420,7 @@ fn with_artwork_roots<T>(
     let mut cache = lock_artwork_root_cache();
     let needs_load = cache
         .as_ref()
-        .map_or(true, |session| session.repository != repository);
+        .is_none_or(|session| session.repository != repository);
     if needs_load {
         *cache = Some(load_artwork_root_session(root, repository)?);
     }
@@ -726,7 +726,11 @@ pub(crate) fn database_files(database: &Path) -> Vec<PathBuf> {
 /// 删除数据库主文件与 sidecar；不存在的文件视为已清理。
 ///
 /// `label` 只进错误文案（升级工作副本 / 升级暂存文件），让失败时能看出是哪一步。
-pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), AppError> {
+pub(crate) fn remove_database_files(
+    database: &Path,
+    label: impl Into<UiText>,
+) -> Result<(), AppError> {
+    let label = label.into();
     for path in database_files(database) {
         match fs::remove_file(&path) {
             Ok(()) => {}
@@ -734,7 +738,7 @@ pub(crate) fn remove_database_files(database: &Path, label: &str) -> Result<(), 
             Err(error) => {
                 return Err(
                     AppError::internal(keys::errors::storage::REMOVE_DATABASE_FILES)
-                        .with_param("label", label)
+                        .with_text_param("label", &label)
                         .with_param("value", display_path(&path))
                         .with_param("error", error),
                 )
@@ -836,7 +840,7 @@ pub(crate) struct ArtworkHandle {
 
 impl ArtworkHandle {
     pub(crate) fn new(root: &Path, artwork_id: &str) -> Result<Self, AppError> {
-        validate_uuid(artwork_id, "作品 ID")?;
+        validate_uuid(artwork_id, keys::common::label::ARTWORK_ID)?;
         let (schema_version, storage_root) = with_artwork_roots(root, |session| {
             (
                 session.schema_version,
@@ -1125,18 +1129,18 @@ pub(crate) fn database_error_with_key(error: rusqlite::Error, key: UiKey) -> App
     }
 }
 
-pub(crate) fn validate_title(value: &str, label: &str) -> Result<(), AppError> {
+pub(crate) fn validate_title(value: &str, label: impl Into<UiText>) -> Result<(), AppError> {
     let title = value.trim();
     if title.is_empty() {
         return Err(
             AppError::invalid_input(keys::errors::storage::VALIDATE_TITLE)
-                .with_param("label", label),
+                .with_text_param("label", &label.into()),
         );
     }
     if title.chars().count() > 160 {
         return Err(
             AppError::invalid_input(keys::errors::storage::validate_title::MSG_2)
-                .with_param("label", label),
+                .with_text_param("label", &label.into()),
         );
     }
     Ok(())
@@ -1151,9 +1155,10 @@ pub(crate) fn validate_sha256(value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn validate_uuid(value: &str, label: &str) -> Result<(), AppError> {
+pub(crate) fn validate_uuid(value: &str, label: impl Into<UiText>) -> Result<(), AppError> {
     Uuid::parse_str(value).map(|_| ()).map_err(|_| {
-        AppError::internal(keys::errors::storage::VALIDATE_UUID).with_param("label", label)
+        AppError::internal(keys::errors::storage::VALIDATE_UUID)
+            .with_text_param("label", &label.into())
     })
 }
 
@@ -1206,27 +1211,28 @@ pub(crate) fn unattended_source_path_rejection(value: &str) -> Option<UiText> {
 pub(crate) fn validate_branch_source_path(
     root: &Path,
     value: &str,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<(), AppError> {
+    let label = label.into();
     if value.trim().is_empty() {
         return Ok(());
     }
     if !Path::new(value).is_absolute() {
         return Err(
             AppError::invalid_input(keys::errors::storage::VALIDATE_BRANCH_SOURCE_PATH)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     if path_namespace(value) == PathNamespace::Device {
         return Err(
             AppError::internal(keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     if is_inside_repository(root, value) {
         return Err(
             AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     Ok(())
@@ -1402,17 +1408,18 @@ pub(crate) fn validate_storage_root_candidate(
 pub(crate) fn verify_file_sha256(
     path: &Path,
     expected_sha256: &str,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<(), AppError> {
+    let label = label.into();
     validate_sha256(expected_sha256)?;
     let mut file = File::open(path).map_err(|error| {
         AppError::io(keys::errors::storage::VERIFY_FILE_SHA256)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     let actual = crate::digest::sha256_reader_without_cancel(&mut file).map_err(|error| {
         AppError::internal(keys::errors::storage::verify_file_sha256::MSG_2)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     if actual.eq_ignore_ascii_case(expected_sha256) {
@@ -1420,7 +1427,7 @@ pub(crate) fn verify_file_sha256(
     } else {
         Err(
             AppError::conflict(keys::errors::storage::verify_file_sha256::MSG_3)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         )
     }
 }
@@ -1459,12 +1466,13 @@ pub(crate) fn normalize_source_path(
 pub(crate) fn ensure_outside_repository(
     root: &Path,
     path: &Path,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<(), AppError> {
+    let label = label.into();
     if !path.is_absolute() {
         return Err(
             AppError::invalid_input(keys::errors::storage::ENSURE_OUTSIDE_REPOSITORY)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     let repository = root.canonicalize().map_err(|error| {
@@ -1476,22 +1484,22 @@ pub(crate) fn ensure_outside_repository(
         .find(|candidate| candidate.exists())
         .ok_or_else(|| {
             AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
-                .with_param("label", label)
+                .with_text_param("label", &label)
         })?;
     let canonical_existing = existing.canonicalize().map_err(|error| {
         AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
-            .with_param("label", label)
+            .with_text_param("label", &label)
             .with_param("error", error)
     })?;
     let suffix = path.strip_prefix(existing).map_err(|_| {
         AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
-            .with_param("label", label)
+            .with_text_param("label", &label)
     })?;
     let resolved = canonical_existing.join(suffix);
     if resolved.starts_with(repository) {
         return Err(
             AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         );
     }
     Ok(())

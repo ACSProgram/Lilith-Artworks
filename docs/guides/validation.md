@@ -23,8 +23,9 @@
   （Rust 与前端 TS/TSX）的中文静态片段逐字保留在当前源码或 `zh-CN` 文案表中。
   `check-i18n.mjs` 同时扫描前端生产源码 AST 中的硬编码中文（字符串、模板字符串、JSX 文本/属性），
   跳过 `console.*`、`diagnosticsLog` 诊断日志与 `throw new Error(...)` 参数；前端新增界面文案必须
-  进入 `locales/zh-CN/<module>.json` 并经 `src/shared/i18n` 的 `t()` / `useT()` 引用，`en-US`
-  允许缺项并由运行时回退中文；`en-US` 的 `_one` / `_other` 复数变体必须成对出现。文件级豁免
+  进入 `locales/zh-CN/<module>.json` 并经 `src/shared/i18n` 的 `t()` / `useT()` 引用；`en-US`
+  自阶段四起必须与 `zh-CN` 一一对应（缺译文即失败，不再靠中文兜底），`_one` / `_other`
+  复数变体只写在 `en-US` 且必须成对。文件级豁免
   只能登记非界面文案并写明理由（当前见脚本顶部的 `FRONTEND_FILE_EXEMPTIONS`），不得为绕过扫描
   登记界面字符串。`--migration-audit` 与前端 AST 扫描需要 `npm ci` 安装过的 `typescript`；
   `--self-test` 会验证改一个字、占位符错配与未成对复数变体即失败以及前端扫描样本。
@@ -145,7 +146,8 @@ DDS 损坏与损坏后内容变化再提交 R7）、`stress_format` ChunkFile �
   改动时的 `node tools/ci/check-i18n.mjs` 与 `node tools/ci/gen-i18n-keys.mjs --check`；
   改动触及 `headless` feature 门控文件（`headless.rs` 或 usecases 等）或共享错误契约时，
   加跑 `cargo check --features headless`（提交前建议 `cargo build --features headless`，
-  与 CI 的 headless 构建一致）。CI 已覆盖的九组
+  与 CI 的 headless 构建一致）。`cargo clippy --all-targets --features headless` 当前零告警，
+  改 Rust 时可以顺手跑一次；它还不是门禁，零告警是现状而不是新增门槛。CI 已覆盖的九组
   不必在本地反复跑；**其余分组不要顺手运行**——即使到了收尾、整理、提交前的阶段也一样。
 - **昂贵分组的耗时与磁盘是设计属性而不是卡住**：测试以真实落盘路径执行，覆盖「逻辑文件大小 ×
   单次改动量」的四象限；`stress_large` 的 `large` 及以上档位单次运行常以十分钟计，峰值磁盘占用

@@ -77,7 +77,7 @@ pub(in crate::library) fn validate_repository_semantics(
         .map_err(storage::database_error)?;
     for row in id_rows {
         let (label, id) = row.map_err(storage::database_error)?;
-        storage::validate_uuid(&id, &label)?;
+        storage::validate_uuid(&id, label.clone())?;
     }
     drop(ids);
 
@@ -137,7 +137,7 @@ pub(in crate::library) fn validate_repository_semantics(
         .map_err(storage::database_error)?;
     for row in branch_rows {
         let (label, path) = row.map_err(storage::database_error)?;
-        storage::validate_branch_source_path(root, &path, &label)?;
+        storage::validate_branch_source_path(root, &path, label.clone())?;
     }
     drop(branch_paths);
 

@@ -42,6 +42,31 @@ export function lookupTemplate(
   return zhTable[key];
 }
 
+/** 嵌套参数最多展开的层数，与 Rust `catalog::MAX_NESTED_PARAM_DEPTH` 一致。 */
+const MAX_NESTED_PARAM_DEPTH = 3;
+const STORED_PREFIX = "i18n:v1:";
+
+/** 参数值是否是 `i18n:v1:` 编码的后端文本；坏 JSON 一律当作普通文本。 */
+function decodeStoredParam(
+  value: string,
+): { key: string; params?: Record<string, string> } | undefined {
+  if (!value.startsWith(STORED_PREFIX)) return undefined;
+  try {
+    const parsed = JSON.parse(value.slice(STORED_PREFIX.length)) as {
+      key?: unknown;
+      params?: unknown;
+    };
+    if (typeof parsed.key !== "string" || parsed.key.length === 0) return undefined;
+    const params =
+      parsed.params && typeof parsed.params === "object"
+        ? (parsed.params as Record<string, string>)
+        : undefined;
+    return { key: parsed.key, params };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 纯渲染函数：用给定表按语言渲染一条消息；任何一层都找不到时返回 key 本身。
  * 与 Rust `i18n::catalog::render` 共用 `locales/render-vectors.json` 测试向量。
@@ -53,13 +78,29 @@ export function renderMessage(
   key: string,
   params?: TranslateParams,
 ): string {
+  return renderMessageDepth(zhTable, enTable, locale, key, params, MAX_NESTED_PARAM_DEPTH);
+}
+
+function renderMessageDepth(
+  zhTable: MessageTable,
+  enTable: MessageTable,
+  locale: UiLocale,
+  key: string,
+  params: TranslateParams | undefined,
+  depth: number,
+): string {
   const stringParams = stringifyParams(params);
   const template = lookupTemplate(zhTable, enTable, locale, key, stringParams);
   if (template === undefined) {
     warnMissingMessage(key, locale);
     return key;
   }
-  return interpolateMessage(template, stringParams);
+  return interpolateMessage(template, stringParams, (value) => {
+    if (depth === 0) return value;
+    const nested = decodeStoredParam(value);
+    if (!nested) return value;
+    return renderMessageDepth(zhTable, enTable, locale, nested.key, nested.params, depth - 1);
+  });
 }
 
 /** 按当前生产文案表渲染一条消息。 */
@@ -109,9 +150,28 @@ export function T({
     return id;
   }
   if (!slots || Object.keys(slots).length === 0) {
-    return interpolateMessage(template, stringParams);
+    return renderMessageDepth(
+      zhMessages,
+      enMessages,
+      locale,
+      id,
+      params,
+      MAX_NESTED_PARAM_DEPTH,
+    );
   }
   const nodes: ReactNode[] = [];
+  const resolveParam = (value: string) => {
+    const nested = decodeStoredParam(value);
+    if (!nested) return value;
+    return renderMessageDepth(
+      zhMessages,
+      enMessages,
+      locale,
+      nested.key,
+      nested.params,
+      MAX_NESTED_PARAM_DEPTH - 1,
+    );
+  };
   let rest = template;
   let index = 0;
   for (;;) {
@@ -125,7 +185,7 @@ export function T({
     if (Object.prototype.hasOwnProperty.call(slots, name)) {
       nodes.push(<Fragment key={`slot-${index}`}>{slots[name]}</Fragment>);
     } else if (stringParams && Object.prototype.hasOwnProperty.call(stringParams, name)) {
-      nodes.push(stringParams[name]);
+      nodes.push(resolveParam(stringParams[name]));
     } else {
       nodes.push(`{${name}}`);
     }

@@ -1,8 +1,8 @@
 # 多语言与界面文案集中化计划（2026-12-18）
 
-来源：维护者 2026-12-18 确认的多语言方向。状态：**实施中**——阶段一、阶段二与阶段三已落地并
-提交；阶段四待实施。
-2026-12-18 完成两轮架构复核与第二轮审核报告整改，本版为当前计划。
+来源：维护者 2026-12-18 确认的多语言方向。状态：**已完成**——阶段一至阶段四均已落地并提交
+（2026-12-18）；当前有效规则并入 `docs/guides/i18n.md`，仍未本地化的内部诊断、用户文档与
+安装器登记在 `docs/planning/todo.md`。
 
 维护者已确认的四项前提：
 
@@ -261,6 +261,24 @@
 - **启动闪语言**：`AppRuntimeProvider` 在首次设置加载完成前只渲染无文字底色；`useSettingsController` 在应用设置状态前同步调用 `applySettings`。
 - **阶段规模大**：每阶段结束界面可用、测试全绿；阶段一先换错误通道、阶段二换进度/持久化/DTO（字段直接改 `UiText`，不产生删除轮次）、阶段三换前端文案，失败时能按通道定位，不把 178 行中文断言、739 处签名和 1,514 处界面文案混成一次回归。阶段一内部不留 `From<String>` 一类永久过渡：转换只在 `From<AppError> for CommandError` 一处，阶段一结束由编译器保证没有漏网字符串错误。
 - **Rust 嵌入文案表的构建依赖**：`include_str!` 依赖仓库根 `locales/`，必须随源码一起提交；`locales/` 目录不允许被 `.gitignore` 或打包忽略规则排除；守门脚本与 `cargo test --lib` 都验证 JSON 可解析。
+
+## 实施记录（2026-12-18）
+
+- 阶段一至三：结构化 `AppError` / `CommandError` 与 `locales/` 文案表、进度/持久化/报告 DTO
+  改为 `UiText`、前端 `src/shared/i18n/` 运行时与全量界面文案抽取。计划经两轮架构复核与
+  第二轮审核报告整改定稿后进入阶段四。
+- 阶段四：英文全量译文（`en-US` 收紧为编译期完整表）、语言设置与首屏门控、托盘多语言、
+  守门脚本严格模式、错误文案里的文件角色标注 key 化、英文冒烟测试与英文长度加固。
+- 收尾时补修英文界面仍露出中文的通道：仓库状态 `error` 字段改为 `UiText`，嵌套的
+  `AppError` / `UiText` 参数统一走 `with_text_param`，转到库内回滚说明与目标目录清理结果
+  改为 keyed 文案。
+- 验证：`cargo fmt --check`、`cargo check --all-targets`、
+  `cargo clippy --all-targets --features headless`（零告警）、`cargo test --lib`（745 通过、
+  2 忽略）、`npx tsc --noEmit`、`npm test -- --run`（78 个文件、661 项通过）、
+  `node tools/ci/gen-i18n-keys.mjs --check`、`node tools/ci/check-i18n.mjs` 与
+  `--self-test` 均通过。
+- 未纳入本轮：内部诊断文案（分块/容器格式、恢复链说明、无头 CLI）、用户文档 / README /
+  安装器本地化与英文界面人工复核，登记在 `docs/planning/todo.md`。
 
 ## 附：落实位置索引
 

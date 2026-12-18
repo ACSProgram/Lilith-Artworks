@@ -36,10 +36,9 @@
   面向开发者与审计。
 - [可移植性规范](guides/platform.md)：平台分支唯一入口 `src-tauri/src/platform/`、例外登记表与「加平台清单」。
 - [发行政策](guides/release-policy.md)：滞后版本号、`Unreleased` 暂存段、发布门槛与产物。
-- [多语言与界面文案集中化计划](planning/2026-12-18-multilingual-support.md)：进行中的计划；
-  阶段一至三（错误契约与文案表骨架、进度/持久化文本、前端自建 i18n 与全量界面文案抽取）
-  已落地并提交，阶段四待实施：把界面文案、后端进度与报告文案集中进按模块拆分的 JSON
-  对照表，自建轻量 i18n，实现默认跟随系统的中英切换。
+- [多语言与界面文案集中化计划](planning/archive/plans/2026-12-18-multilingual-support.md)：
+  已归档的实施依据：中英双语四阶段（结构化错误、进度与报表、前端文案表、英文翻译、语言设置
+  与托盘）；当前有效规则见 [界面语言与文案](guides/i18n.md)，剩余边界见 `planning/todo.md`。
 - [0.4 alpha.4 架构收口与重复消除计划](planning/archive/plans/2026-12-04-0.4-architecture-consolidation.md)：
   已归档的实施依据：同一版本追加的 A/B 两批——作品访问校验收成一个入口、识别搜索标注回收站、
   可达判据改名、维护种类单点，以及备份候选、外置候选 SQL、投影谓词等去重项；含落地位置、
@@ -52,6 +51,8 @@
   批次与验收清单；已落地的契约已并入模块文档，缺陷残留由 alpha.4 计划承接，未完成的验收与
   补强项见 `planning/todo.md`。
 - [日志与诊断规范](guides/logging.md)：日志分档、新增日志的取舍与格式约定。
+- [界面语言与文案](guides/i18n.md)：两语言模型、文案表与渲染规则、语言设置与托盘、
+  英文长度、守门脚本与新增文案的写法。
 - [0.2 基线对比报告](planning/archive/records/2026-10-18-0.3-baseline.md)：0.2 → 0.3.0-beta.1
   的同机实测对照，覆盖锁等待、任务耗时、取消延迟、深链恢复、调度扫描、清理查询与灾备 I/O；
   `stress_baseline` 组已退役，长期回归对照用 `stress_bench`。
@@ -68,7 +69,7 @@
 - `planning/current-handoff.md`：当前批次状态与当前基线，只写"现在"。
 - `planning/todo.md`：未完成、未验证或待决策事项的唯一清单。
 - `planning/` 顶层的日期计划：尚未实施、当前有效的计划正文；实施完成或被替代后移入
-  `planning/archive/plans/`。当前进行中的计划：[多语言与界面文案集中化计划](planning/2026-12-18-multilingual-support.md)。
+  `planning/archive/plans/`。当前没有进行中的日期计划，归档索引见 `planning/archive/README.md`。
 - `planning/archive/`：已完成或被替代的规划、批次记录与人工验收结论，即"历史增量"的唯一归属；
   按性质分为 `handoff/`（每日与批次日志）、`plans/`（计划与实施记录）、`reviews/`（审阅与审计）、
   `records/`（基线与验收记录）四类，文件名统一为 `YYYY-MM-DD-<主题>.md`。某批次或某项验收通过

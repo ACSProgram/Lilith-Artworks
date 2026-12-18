@@ -539,7 +539,7 @@ impl VerificationWriter {
             (_, Err(error)) => Err(AppError::internal(
                 keys::errors::history::verification_repository::FINISH,
             )
-            .with_param("error", error)),
+            .with_text_param("error", error.text())),
         };
         if let Err(error) = result {
             log::warn!("回写作品 {artwork_id} 的校验摘要失败，下一次重算会改准：{error}");

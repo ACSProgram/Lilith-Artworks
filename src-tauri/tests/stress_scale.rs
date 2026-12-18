@@ -167,7 +167,7 @@ fn d1_deep_chain_resolves_and_compacts() {
             .artwork_command(&artwork, "commit")
             .arg("branch", &branch)
             .arg("commit-kind", "manual")
-            .arg("note", &format!("commit {index}"))
+            .arg("note", format!("commit {index}"))
             .finish();
         outcome.expect_ok();
         assert!(
@@ -308,7 +308,7 @@ fn d2_multi_branch_graph_deletes_only_its_own_files() {
             .command("create-branch")
             .arg("artwork", &artwork)
             .arg("history", &fork_point)
-            .arg("branch-title", &format!("Fork {index}"))
+            .arg("branch-title", format!("Fork {index}"))
             .arg("source", work.to_string_lossy())
             .finish();
         created.expect_ok();
@@ -456,7 +456,7 @@ fn d3_library_scale_lists_searches_and_moves() {
             scale
                 .command("create-group")
                 .arg("parent", &top_id)
-                .arg("title", &format!("{title} / Sub {sub}"))
+                .arg("title", format!("{title} / Sub {sub}"))
                 .finish()
                 .expect_ok();
         }
@@ -733,7 +733,7 @@ fn f1_parameter_boundaries_are_rejected_not_panicked() {
     // 搜索：161 字符查询拒绝。
     let over_query = scale
         .command("search")
-        .arg("query", &"q".repeat(161))
+        .arg("query", "q".repeat(161))
         .finish();
     expect_rejected(&over_query, "161 字符搜索");
 

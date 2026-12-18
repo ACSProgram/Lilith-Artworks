@@ -9,6 +9,8 @@ use std::{
 };
 
 use crate::error::{keys, AppError};
+use crate::i18n::{resolve_locale, Locale};
+use crate::platform::locale::system_locale;
 
 use super::model::{write_json_atomic, AppSettings};
 
@@ -18,6 +20,9 @@ use super::model::{write_json_atomic, AppSettings};
 /// 写入也经同一入口，只是在当前快照上打补丁（无 CAS）。写入顺序固定为：取写锁 →
 /// 复核 revision → 原子替换 JSON → 更新内存快照；任何一步失败都不会留下内存与
 /// 文件不一致的状态。
+///
+/// 界面语言偏好与实际语言也在这里：偏好存设置文件，实际语言按「偏好 + 当前系统
+/// 语言」在每次读取时解析，界面快照与托盘共读同一个结果，不各自查系统语言。
 #[derive(Clone)]
 pub(crate) struct SettingsService {
     inner: Arc<SettingsServiceInner>,
@@ -42,6 +47,18 @@ impl SettingsService {
 
     pub(crate) fn path(&self) -> &Path {
         &self.inner.path
+    }
+
+    /// 当前界面语言：每次读取都按「设置偏好 + 当前系统语言」重新解析，所以系统语言
+    /// 改变后下一次读取（托盘刷新、设置快照）就生效，不必保存设置或重启。
+    pub(crate) fn resolved_locale(&self) -> Locale {
+        let language = self
+            .inner
+            .current
+            .read()
+            .map(|settings| settings.language.clone())
+            .unwrap_or_default();
+        resolve_locale(&language, system_locale().as_deref())
     }
 
     pub(super) fn read(&self) -> Result<AppSettings, AppError> {
@@ -186,8 +203,10 @@ mod tests {
     fn internal_patches_preserve_concurrent_fields_and_bump_revision() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        let mut initial = AppSettings::default();
-        initial.theme = "dark".into();
+        let initial = AppSettings {
+            theme: "dark".into(),
+            ..AppSettings::default()
+        };
         write_json_atomic(&path, &initial).unwrap();
         let service = SettingsService::new(initial, path.clone());
 
@@ -211,6 +230,38 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(conflict.code(), ErrorCode::SettingsConflict);
+    }
+
+    #[test]
+    fn language_preference_updates_the_resolved_locale_with_the_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let initial = AppSettings {
+            language: "zh-CN".into(),
+            ..AppSettings::default()
+        };
+        write_json_atomic(&path, &initial).unwrap();
+        let service = SettingsService::new(initial, path);
+
+        assert_eq!(service.resolved_locale(), Locale::ZhCn);
+        service
+            .update(None, |settings| {
+                settings.language = "en-US".into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(service.resolved_locale(), Locale::EnUs);
+        // 失败写入不改变已解析的语言。
+        let error = service
+            .update(None, |settings| {
+                settings.language = "zh-CN".into();
+                Err(AppError::invalid_input(
+                    keys::errors::app::settings::service::INVALID_THEME,
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert_eq!(service.resolved_locale(), Locale::EnUs);
     }
 
     #[test]

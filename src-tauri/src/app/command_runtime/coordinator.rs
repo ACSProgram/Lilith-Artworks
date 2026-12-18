@@ -1803,7 +1803,7 @@ mod tests {
                     Ok::<_, AppError>(())
                 })
             });
-            result.map_err(|error| (error.code, error.message))
+            result.map_err(|error| (error.code.clone(), error.message.clone()))
         });
 
         // 排队中的写者不得抢在第一个闭包退出之前进入。

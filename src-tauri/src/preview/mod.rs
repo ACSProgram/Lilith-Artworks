@@ -245,7 +245,7 @@ mod tests {
         assert!(extract(&unknown, &CancelToken::standalone()).is_none());
 
         let corrupt = directory.path().join("source.png");
-        std::fs::write(&corrupt, png(32, 32)[..40].to_vec()).unwrap();
+        std::fs::write(&corrupt, &png(32, 32)[..40]).unwrap();
         assert!(extract(&corrupt, &CancelToken::standalone()).is_none());
     }
 

@@ -405,12 +405,12 @@ pub(crate) fn move_external_artwork_to_internal(
         handle.open().map_err(|error| {
             // 保留打开失败的分类：作品库被短暂占用仍是可重试的 `repository_busy`，
             // 版本/身份不符属于仓库失效；不能因为这句话里有「必须」被当成输入错误。
-            let detail = error.to_string();
+            let detail = error.text().clone();
             error
                 .with_key(
                     keys::errors::library::repository::external_admin::MOVE_TO_LIBRARY_OPEN_FAILED,
                 )
-                .with_param("detail", detail)
+                .with_text_param("detail", &detail)
         })?;
     }
 
@@ -461,7 +461,7 @@ pub(crate) fn move_external_artwork_to_internal(
                 AppError::internal(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_11)
                     .with_param("bytes", bytes)
                     .with_param("available", available)
-                    .with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE),
+                    .with_text_param("note", &unchanged_record_note()),
             );
         }
     }
@@ -502,7 +502,7 @@ pub(crate) fn move_external_artwork_to_internal(
             )
             .map_err(storage::database_error)?;
         if updated != 1 {
-            return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE));
+            return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_text_param("note", &unchanged_record_note()));
         }
         let cleanup_id = cleanup::enqueue_external_directory(
             &transaction,
@@ -525,9 +525,9 @@ pub(crate) fn move_external_artwork_to_internal(
             return Err(AppError::internal(
                 keys::errors::library::repository::external_admin::MOVE_TO_LIBRARY_ROLLBACK,
             )
-            .with_param("error", error)
-            .with_param("cleanup", cleanup)
-            .with_param("note", UNCHANGED_RECORD_NOTE));
+            .with_text_param("error", error.text())
+            .with_text_param("cleanup", &cleanup)
+            .with_text_param("note", &unchanged_record_note()));
         }
     };
 
@@ -571,7 +571,9 @@ pub(crate) fn move_external_artwork_to_internal(
 /// 转到库内失败时的统一说明：作品记录没改，但源文件夹的待清理条目已经先处理过。
 /// 早先这里写的是“未做任何改动”，而重放删除与清空队列都发生在复制之前，
 /// 取消或复制失败时那句话是假的。
-const UNCHANGED_RECORD_NOTE: &str = "作品记录未改动，源文件夹里已登记的待清理文件已在复制前处理";
+fn unchanged_record_note() -> UiText {
+    UiText::keyed(keys::errors::library::repository::external_admin::UNCHANGED_RECORD_NOTE)
+}
 
 /// 失败回滚：删掉本次写出的库内目标目录，返回可拼进错误文案的实情。
 ///
@@ -579,22 +581,25 @@ const UNCHANGED_RECORD_NOTE: &str = "作品记录未改动，源文件夹里已�
 /// 索引器占用、目录权限在建库后变化）时会留下这半份副本，而记录仍指向外部——用户
 /// 重试会碰到「库内作品位置已有内容」。所以失败要把残留路径写进错误，不能固定说
 /// 「库内目标目录已移除」。
-fn remove_internal_target(target: &Path) -> String {
+fn remove_internal_target(target: &Path) -> UiText {
     match fs::remove_dir_all(target) {
-        Ok(()) => "库内目标目录已移除".to_owned(),
+        Ok(()) => {
+            UiText::keyed(keys::errors::library::repository::external_admin::REMOVE_INTERNAL_TARGET)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // 复制前就失败（预检、重放）时目录还没创建：没有残留可报。
-            "库内目标目录已移除".to_owned()
+            UiText::keyed(keys::errors::library::repository::external_admin::REMOVE_INTERNAL_TARGET)
         }
         Err(error) => {
             log::warn!(
                 "转到库内失败后未能移除库内目标目录 {}：{error}",
                 display_path(target)
             );
-            format!(
-                "库内目标目录未能移除（残留 {}：{error}），请手动删除后重试",
-                display_path(target)
+            UiText::keyed(
+                keys::errors::library::repository::external_admin::remove_internal_target::MSG_2,
             )
+            .with_param("path", display_path(target))
+            .with_param("error", error)
         }
     }
 }
@@ -718,7 +723,7 @@ fn apply_relocation(
         .map_err(storage::database_error)?;
     if updated != 1 {
         // 重放删除发生在这之前，不能说“什么都没动”。
-        return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_param("UNCHANGED_RECORD_NOTE", UNCHANGED_RECORD_NOTE));
+        return Err(AppError::not_found(keys::errors::library::repository::external_admin::move_external_artwork_to_internal::MSG_10).with_text_param("note", &unchanged_record_note()));
     }
     transaction.commit().map_err(storage::database_error)?;
     storage::invalidate_artwork_roots(root);
@@ -838,7 +843,7 @@ fn scan_candidate_directories(
                     reason: UiText::keyed(
                         keys::errors::library::repository::external_admin::scan_candidates::MISSING_IDENTITY,
                     )
-                    .with_param("error", &error),
+                    .with_text_param("error", error.text()),
                 });
                 continue;
             }
@@ -1004,7 +1009,7 @@ fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Re
     let database = artwork_root.join(storage::ARTWORK_DATABASE_NAME);
     let connection = storage::open_database(&database).map_err(|error| {
         AppError::io(keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY)
-            .with_param("error", error)
+            .with_text_param("error", error.text())
     })?;
     let check: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -1034,8 +1039,8 @@ fn verify_artwork_copy(root: &Path, artwork_root: &Path, artwork_id: &str) -> Re
         } else {
             keys::errors::library::repository::external_admin::VERIFY_ARTWORK_COPY_UNVERIFIABLE
         };
-        let detail = error.to_string();
-        error.with_key(key).with_param("error", detail)
+        let detail = error.text().clone();
+        error.with_key(key).with_text_param("error", &detail)
     })
 }
 
@@ -1082,13 +1087,13 @@ fn replay_and_discard_pending(
         AppError::internal(
             keys::errors::library::repository::external_admin::REPLAY_AND_DISCARD_PENDING,
         )
-        .with_param("error", error)
+        .with_text_param("error", error.text())
     })?;
     let report = cleanup::run(root, &ids).map_err(|error| {
         AppError::internal(
             keys::errors::library::repository::external_admin::replay_and_discard_pending::MSG_2,
         )
-        .with_param("error", error)
+        .with_text_param("error", error.text())
     })?;
     if let Some(failure) = report.failures.first() {
         // 删不掉的条目还留在作品库队列里。此时丢弃会连删除意图一起丢掉，
@@ -1099,7 +1104,7 @@ fn replay_and_discard_pending(
         .with_param("artworkId", artwork_id)
         .with_param("value", report.failures.len())
         .with_param("value2", &failure.path)
-        .with_param("value3", &failure.error)
+        .with_text_param("value3", &failure.error)
         .with_param("value4", report.cleaned_count));
     }
     discard_artwork_cleanup_queue(root, artwork_root, artwork_id)
@@ -1547,7 +1552,7 @@ mod tests {
             .find(|entry| entry.artwork_id == artwork_id)
             .expect("外置作品应出现在管理列表里");
         assert_eq!(entry.state, ExternalArtworkState::Ready);
-        assert!(entry.trashed == false);
+        assert!(!entry.trashed);
         assert!(entry.managed_bytes.is_some());
 
         fs::remove_dir_all(external.parent().unwrap()).unwrap();

@@ -1413,7 +1413,11 @@ mod tests {
     fn dirty_marker_with_empty_outbox_self_heals() {
         let clean = SplitFixture::new();
         apply_artwork(&clean.root, &clean.artwork_id).unwrap();
-        write_dirty_ids(&clean.root_connection(), &[clean.artwork_id.clone()]).unwrap();
+        write_dirty_ids(
+            &clean.root_connection(),
+            std::slice::from_ref(&clean.artwork_id),
+        )
+        .unwrap();
         reset_artwork_open_probe();
         replay_all(&clean.root).unwrap();
         assert_eq!(artwork_open_probe(), 1);
@@ -1531,7 +1535,11 @@ mod tests {
         assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
 
         // 标记脏但 outbox 已空：全量扫描把该作品移出集合，不必再开库。
-        write_dirty_ids(&fixture.root_connection(), &[fixture.artwork_id.clone()]).unwrap();
+        write_dirty_ids(
+            &fixture.root_connection(),
+            std::slice::from_ref(&fixture.artwork_id),
+        )
+        .unwrap();
         reconcile_dirty_after_scan(&fixture.root, &[(fixture.artwork_id.clone(), false)]).unwrap();
         assert_eq!(dirty_ids(&fixture.root), Some(Vec::new()));
         reset_artwork_open_probe();

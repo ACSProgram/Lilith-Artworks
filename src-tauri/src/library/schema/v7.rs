@@ -698,7 +698,7 @@ pub(in crate::library) fn create_artwork(
     connection: &Connection,
     artwork_id: &str,
 ) -> Result<(), AppError> {
-    validate_uuid(artwork_id, "作品 ID")?;
+    validate_uuid(artwork_id, keys::common::label::ARTWORK_ID)?;
     connection
         .execute_batch(&format!(
             "BEGIN IMMEDIATE;

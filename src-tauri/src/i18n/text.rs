@@ -33,6 +33,7 @@ impl UiText {
         }
     }
 
+    #[cfg(any(test, feature = "headless"))] // 测试构造旧持久值；无头入口转发旧版中文错误。
     pub(crate) fn legacy(raw: impl Into<String>) -> Self {
         Self::Legacy(raw.into())
     }
@@ -68,6 +69,13 @@ impl UiText {
         self
     }
 
+    /// 追加一个「本身就是可本地化文本」的参数：值存成 `i18n:v1:` 编码，
+    /// 渲染时按当前语言展开（见 [`catalog`] 的嵌套参数规则）。
+    pub(crate) fn with_text_param(self, name: &str, value: &Self) -> Self {
+        let encoded = encode_stored(value);
+        self.with_param(name, encoded)
+    }
+
     pub(crate) fn render(&self, locale: Locale) -> String {
         match self {
             Self::Keyed { key, params } => catalog::text(locale, key, params),
@@ -85,6 +93,12 @@ impl fmt::Display for UiText {
 impl From<String> for UiText {
     fn from(raw: String) -> Self {
         Self::Legacy(raw)
+    }
+}
+
+impl From<UiKey> for UiText {
+    fn from(key: UiKey) -> Self {
+        Self::keyed(key)
     }
 }
 
@@ -161,10 +175,11 @@ mod tests {
     }
 
     #[test]
-    fn keyed_text_renders_in_both_locales_with_zh_fallback() {
+    fn keyed_text_renders_in_both_locales() {
         let text = UiText::keyed(keys::errors::common::UNKNOWN);
         assert_eq!(text.render(Locale::ZhCn), "发生了未知错误");
-        assert_eq!(text.render(Locale::EnUs), "发生了未知错误");
+        assert_eq!(text.render(Locale::EnUs), "An unknown error occurred");
+        // Display 与旧行为一致：固定按中文表渲染。
         assert_eq!(text.to_string(), "发生了未知错误");
         assert!(text.is_keyed());
         assert_eq!(text.key(), Some("errors.common.unknown"));

@@ -54,7 +54,7 @@ pub(crate) async fn decode_authenticity(
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.input_path.trim()),
-        "待识别图片",
+        keys::common::label::INPUT_IMAGE,
     )
     .map_err(CommandError::from)?;
     let state = authenticity_state.inner().clone();
@@ -108,8 +108,12 @@ pub(crate) async fn preview_authenticity_image(
     coordinator: State<'_, OperationCoordinator>,
     window: tauri::WebviewWindow,
 ) -> Result<PreviewImage, CommandError> {
-    ensure_dialog_authorized(&window.fs_scope(), Path::new(path.trim()), "预览图片")
-        .map_err(CommandError::from)?;
+    ensure_dialog_authorized(
+        &window.fs_scope(),
+        Path::new(path.trim()),
+        keys::common::label::PREVIEW_IMAGE,
+    )
+    .map_err(CommandError::from)?;
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::Authenticity, move |context| {
@@ -200,7 +204,7 @@ pub(crate) async fn preview_branch_artifact_output(
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.config.certificate_path.trim()),
-        "证书链",
+        keys::common::label::CERTIFICATE_CHAIN,
     )
     .map_err(CommandError::from)?;
     let state = authenticity_state.inner().clone();
@@ -247,8 +251,12 @@ pub(crate) async fn preview_authenticity_tile(
                     keys::errors::authenticity::commands::PREVIEW_AUTHENTICITY_TILE,
                 ))
             })?;
-        ensure_dialog_authorized(&window.fs_scope(), Path::new(path), "待识别图片")
-            .map_err(CommandError::from)?;
+        ensure_dialog_authorized(
+            &window.fs_scope(),
+            Path::new(path),
+            keys::common::label::INPUT_IMAGE,
+        )
+        .map_err(CommandError::from)?;
     }
     let coordinator = coordinator.inner().clone();
     coordinator
@@ -281,7 +289,7 @@ pub(crate) async fn export_certification_record(
     ensure_dialog_authorized(
         &window.fs_scope(),
         Path::new(request.output_path.trim()),
-        "再次导出路径",
+        keys::common::label::REEXPORT_PATH,
     )
     .map_err(CommandError::from)?;
     let coordinator = coordinator.inner().clone();
@@ -318,7 +326,7 @@ pub(crate) use crate::path_scope::PathAuthorization;
 pub(crate) fn ensure_dialog_authorized(
     scope: &impl PathAuthorization,
     path: &Path,
-    label: &str,
+    label: impl Into<crate::i18n::UiText>,
 ) -> Result<(), AppError> {
     crate::path_scope::ensure_authorized(scope, path, label)
 }

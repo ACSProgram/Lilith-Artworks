@@ -180,7 +180,7 @@ fn preview_tile_inner(
                 )));
             }
             let canonical = path.canonicalize()?;
-            storage::ensure_outside_repository(root, &canonical, "待识别图片")?;
+            storage::ensure_outside_repository(root, &canonical, keys::common::label::INPUT_IMAGE)?;
             let (width, height) = image::ImageReader::open(&canonical)?
                 .with_guessed_format()?
                 .into_dimensions()?;
@@ -310,7 +310,9 @@ mod tests {
         let config = fixture_config();
         let source_sha256 = "A".repeat(64);
         let token = rendition_cache_token(&source_sha256, &config, None).unwrap();
-        let operation = state.begin_operation("tile 测试").unwrap();
+        let operation = state
+            .begin_operation(keys::common::label::QUALITY_PREVIEW)
+            .unwrap();
         let cached = render_cached_rendition(
             directory.path(),
             &state,
@@ -357,7 +359,9 @@ mod tests {
 
         let state = fixture_state();
         let config = fixture_config();
-        let operation = state.begin_operation("tile 校验测试").unwrap();
+        let operation = state
+            .begin_operation(keys::common::label::QUALITY_PREVIEW)
+            .unwrap();
         render_cached_rendition(
             directory.path(),
             &state,

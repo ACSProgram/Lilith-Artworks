@@ -22,15 +22,15 @@ pub(crate) enum ManagedFileOwner {
 }
 
 impl ManagedFileOwner {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> UiKey {
         match self {
-            Self::HistorySnapshot => "历史快照",
-            Self::HistoryNodeDelta => "历史节点",
-            Self::HistoryEdgeDelta => "历史边",
-            Self::FinalArtifact => "最终成品",
-            Self::CertificationStored => "认证副本",
-            Self::CertificationOutput => "认证导出记录",
-            Self::PinBoardDds => "画板图片",
+            Self::HistorySnapshot => keys::common::label::HISTORY_SNAPSHOT,
+            Self::HistoryNodeDelta => keys::common::label::HISTORY_NODE,
+            Self::HistoryEdgeDelta => keys::common::label::HISTORY_EDGE,
+            Self::FinalArtifact => keys::common::label::FINAL_ARTIFACT,
+            Self::CertificationStored => keys::common::label::CERTIFICATION_COPY,
+            Self::CertificationOutput => keys::common::label::CERTIFICATION_OUTPUT,
+            Self::PinBoardDds => keys::common::label::PIN_BOARD_IMAGE,
         }
     }
 }

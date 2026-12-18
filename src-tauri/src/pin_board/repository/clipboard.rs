@@ -108,7 +108,7 @@ pub(super) fn resolve_clipboard_sources(
             ITEM_KIND_BITMAP => {
                 let source =
                     source_dds_path(connection, root, item.source_board_id, item.source_item_id)?;
-                let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, "源 DDS 图片")?;
+                let bytes = dds::read_limited(&source, dds::MAX_DDS_BYTES, keys::common::label::SOURCE_DDS_IMAGE)?;
                 let (dds_bytes, width, height) = dds::prepare_dds_import(bytes)?;
                 if dds::checked_pixel_count(width, height)
                     .map_or(true, |pixels| pixels > dds::MAX_DDS_SOURCE_PIXELS)
@@ -145,7 +145,9 @@ pub(super) fn resolve_clipboard_sources(
                 let geometry = geometry
                     .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_7).with_param("value", item.source_item_id))?;
                 stroke::validate_geometry(&geometry).map_err(|error| {
-                    AppError::invalid_input(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8).with_param("value", item.source_item_id).with_param("error", error)
+                    AppError::invalid_input(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8)
+                        .with_param("value", item.source_item_id)
+                        .with_text_param("error", error.text())
                 })?;
                 ClipboardPayload::Stroke {
                     payload,
@@ -225,6 +227,6 @@ fn source_dds_path(
         &context.directory,
         item_id,
         &file_path,
-        "源 DDS 图片",
+        keys::common::label::SOURCE_DDS_IMAGE,
     )
 }

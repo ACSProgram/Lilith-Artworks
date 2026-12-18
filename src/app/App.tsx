@@ -136,7 +136,7 @@ function AppShell() {
         <section className="workspace full-workspace">
           <div className="loading-state">
             {repository.error
-              ? <>{t("app.repository.unavailable-prefix")}{repository.error}<button className="text-button" type="button" onClick={() => void refreshRepository()}>{t("app.action.retry")}</button></>
+              ? <>{t("app.repository.unavailable-prefix")}{translateUiText(repository.error)}<button className="text-button" type="button" onClick={() => void refreshRepository()}>{t("app.action.retry")}</button></>
               : <><LoaderCircle className="spin" aria-hidden="true" />{t("app.opening-repository")}</>}
           </div>
         </section>

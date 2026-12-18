@@ -21,12 +21,16 @@ use super::{
 };
 
 /// 现有普通文件：先校验存在，再取规范化路径（用于仓库边界与同一文件判断）。
-pub(crate) fn canonical_existing_file(value: &str, label: &str) -> AuthenticityResult<PathBuf> {
+pub(crate) fn canonical_existing_file(
+    value: &str,
+    label: impl Into<UiText>,
+) -> AuthenticityResult<PathBuf> {
+    let label = label.into();
     let path = Path::new(value.trim());
     if !path.is_file() {
         return Err(AuthenticityError::InvalidInput(
             UiText::keyed(keys::errors::authenticity::file_ops::CANONICAL_EXISTING_FILE)
-                .with_param("label", label),
+                .with_text_param("label", &label),
         ));
     }
     Ok(path.canonicalize()?)

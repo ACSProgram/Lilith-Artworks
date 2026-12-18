@@ -20,7 +20,7 @@ pub(crate) struct RepositoryStatus {
     pub(crate) ready: bool,
     pub(crate) root_path: String,
     pub(crate) database_path: String,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiText>,
 }
 
 #[derive(Debug, Clone, Serialize)]

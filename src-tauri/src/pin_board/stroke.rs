@@ -21,6 +21,7 @@
 
 /// 笔迹固定落在标注层（[`STROKE_LAYER`]），永远在所有图片与文字之上。
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 
 pub(crate) const STROKE_LAYER: u8 = 3;
 /// 单笔点数上限，与前端 `MAX_STROKE_POINTS` 一致。超限由校验拒绝。
@@ -205,11 +206,14 @@ fn is_hex_color(color: &str) -> bool {
 }
 
 /// 校验 `#RRGGBB` 并返回大写形式。`label` 只参与错误文案（文字/笔迹共用）。
-pub(crate) fn normalise_hex_color(color: &str, label: &str) -> Result<String, AppError> {
+pub(crate) fn normalise_hex_color(
+    color: &str,
+    label: impl Into<UiText>,
+) -> Result<String, AppError> {
     if !is_hex_color(color) {
         return Err(
             AppError::invalid_input(keys::errors::pin_board::stroke::NORMALISE_HEX_COLOR)
-                .with_param("label", label),
+                .with_text_param("label", &label.into()),
         );
     }
     Ok(color.to_ascii_uppercase())

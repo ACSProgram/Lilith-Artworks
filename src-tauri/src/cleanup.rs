@@ -266,7 +266,7 @@ pub(crate) fn enqueue_released_repository_files(
         .collect_paths(transaction)
         .map_err(|error| {
             AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?;
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
@@ -837,7 +837,7 @@ fn run_split(
                     Err(error) => {
                         log::warn!(
                             "作品 {artwork_id} 的作品文件夹锁不可用，跳过其清理队列：{}",
-                            error.into_app_error().to_string()
+                            error.into_app_error()
                         );
                         skipped_artworks += 1;
                         continue;
@@ -948,12 +948,11 @@ fn run_scope(
             } else {
                 referenced.get(entry.path.trim()).cloned()
             };
-            let result =
-                match reference {
-                    Some(owner) => Err(AppError::internal(keys::errors::cleanup::RUN_SCOPE)
-                        .with_param("owner", owner)),
-                    None => remove_entry(root, artwork_scope, entry),
-                };
+            let result = match reference {
+                Some(owner) => Err(AppError::internal(keys::errors::cleanup::RUN_SCOPE)
+                    .with_text_param("owner", &owner)),
+                None => remove_entry(root, artwork_scope, entry),
+            };
             outcomes.push((entry.id.clone(), entry.path.clone(), result));
         }
         commit_batch(connection, &outcomes, cleaned_count, failures)?;
@@ -1030,7 +1029,7 @@ fn populate_reference_table(connection: &mut Connection) -> Result<(), AppError>
         .collect_targets(connection)
         .map_err(|error| {
             AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?;
     connection
         .execute_batch(
@@ -1047,19 +1046,24 @@ fn populate_reference_table(connection: &mut Connection) -> Result<(), AppError>
             .prepare("INSERT OR IGNORE INTO cleanup_references (path, owner) VALUES (?1, ?2)")
             .map_err(storage::database_error)?;
         for target in targets {
+            // 所有者标注以 `i18n:v1:` 编码入表：它最终作为 `{owner}` 参数出现在
+            // 错误文案里，渲染时按当前界面语言展开。
             statement
-                .execute(params![target.path, target.owner.label()])
+                .execute(params![
+                    target.path,
+                    encode_stored(&UiText::keyed(target.owner.label()))
+                ])
                 .map_err(storage::database_error)?;
         }
     }
     transaction.commit().map_err(storage::database_error)
 }
 
-/// 一批文件路径的 anti-join：一次查询返回仍被引用的子集。
+/// 一批文件路径的 anti-join：一次查询返回仍被引用的子集与所有者标注。
 fn referenced_exact_batch(
     connection: &Connection,
     paths: &[&str],
-) -> Result<HashMap<String, String>, AppError> {
+) -> Result<HashMap<String, UiText>, AppError> {
     let mut unique = paths
         .iter()
         .map(|path| path.trim())
@@ -1071,15 +1075,17 @@ fn referenced_exact_batch(
     if unique.is_empty() {
         return Ok(HashMap::new());
     }
-    let placeholders = std::iter::repeat("?")
-        .take(unique.len())
+    let placeholders = std::iter::repeat_n("?", unique.len())
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!("SELECT path, owner FROM cleanup_references WHERE path IN ({placeholders})");
     let mut statement = connection.prepare(&sql).map_err(storage::database_error)?;
     let rows = statement
         .query_map(rusqlite::params_from_iter(unique.iter().copied()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                decode_stored(&row.get::<_, String>(1)?),
+            ))
         })
         .map_err(storage::database_error)?
         .collect::<Result<Vec<_>, _>>()
@@ -1088,7 +1094,7 @@ fn referenced_exact_batch(
 }
 
 /// 目录条目的引用检查：任意受管理路径位于该目录下即视为仍被引用。
-fn referenced_directory(connection: &Connection, path: &str) -> Result<Option<String>, AppError> {
+fn referenced_directory(connection: &Connection, path: &str) -> Result<Option<UiText>, AppError> {
     use rusqlite::OptionalExtension;
     let prefix = format!(
         "{}/%",
@@ -1098,9 +1104,10 @@ fn referenced_directory(connection: &Connection, path: &str) -> Result<Option<St
         .query_row(
             "SELECT owner FROM cleanup_references WHERE path LIKE ?1 ESCAPE '\\' LIMIT 1",
             [prefix],
-            |row| row.get(0),
+            |row| row.get::<_, String>(0),
         )
         .optional()
+        .map(|owner| owner.map(|raw| decode_stored(&raw)))
         .map_err(storage::database_error)
 }
 
@@ -1407,13 +1414,14 @@ pub(crate) fn scan_unreferenced(
             .collect_paths(&connection)
             .map_err(|error| {
                 AppError::io(keys::errors::cleanup::ENQUEUE_RELEASED_REPOSITORY_FILES)
-                    .with_param("error", error)
+                    .with_text_param("error", error.text())
             })?;
         // 已多余但仍留在数据库里的路径：扫描用领域给出的具体原因，而不是「未被引用」。
         let redundant = reference_inventories()
             .collect_redundant(&connection)
             .map_err(|error| {
-                AppError::io(keys::errors::cleanup::SCAN_UNREFERENCED).with_param("error", error)
+                AppError::io(keys::errors::cleanup::SCAN_UNREFERENCED)
+                    .with_text_param("error", error.text())
             })?;
         let mut files = Vec::new();
         collect_scan_files(root, &mut files)?;
@@ -1499,7 +1507,7 @@ pub(crate) fn cleanup_unreferenced_cancellable(
         .forget_deleted(&transaction, paths)
         .map_err(|error| {
             AppError::internal(keys::errors::cleanup::CLEANUP_UNREFERENCED_CANCELLABLE)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?;
     let mut cleanup_ids = Vec::new();
     for path in paths {
@@ -1583,7 +1591,7 @@ fn cleanup_unreferenced_split(
             .map_err(|error| {
                 AppError::internal(keys::errors::cleanup::CLEANUP_UNREFERENCED_SPLIT)
                     .with_param("artworkId", artwork_id)
-                    .with_param("error", error)
+                    .with_text_param("error", error.text())
             })?;
         for path in &paths {
             let absolute = resolve_cleanup_file(root, path)?;
@@ -1649,16 +1657,14 @@ fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result
 ///
 /// 作品库不可用时整块跳过该作品，既不报告它的文件，也不让单个损坏作品把整次
 /// 扫描变成错误。迁移失败的作品没有作品库，其目录连同载荷是受管数据，同样跳过。
-fn collect_split_scan_inputs(
-    root: &Path,
-) -> Result<
-    (
-        HashMap<String, crate::contracts::ManagedFileOwner>,
-        HashMap<String, UiKey>,
-        Vec<ScanCandidateFile>,
-    ),
-    AppError,
-> {
+/// 拆库扫描输入：引用清单、冗余清单与候选文件。
+type SplitScanInputs = (
+    HashMap<String, crate::contracts::ManagedFileOwner>,
+    HashMap<String, UiKey>,
+    Vec<ScanCandidateFile>,
+);
+
+fn collect_split_scan_inputs(root: &Path) -> Result<SplitScanInputs, AppError> {
     let mut referenced = HashMap::new();
     let mut redundant = HashMap::new();
     let mut files = Vec::new();
@@ -1682,7 +1688,7 @@ fn collect_split_scan_inputs(
         referenced.extend(inventories.collect_paths(&connection).map_err(|error| {
             AppError::io(keys::errors::cleanup::COLLECT_SPLIT_SCAN_INPUTS)
                 .with_param("artworkId", &artwork_id)
-                .with_param("error", error)
+                .with_text_param("error", error.text())
         })?);
         redundant.extend(
             inventories
@@ -1690,7 +1696,7 @@ fn collect_split_scan_inputs(
                 .map_err(|error| {
                     AppError::io(keys::errors::cleanup::collect_split_scan_inputs::MSG_2)
                         .with_param("artworkId", &artwork_id)
-                        .with_param("error", error)
+                        .with_text_param("error", error.text())
                 })?,
         );
         // 候选统一报逻辑路径：引用反查、清理队列与界面都按逻辑路径工作，物理位置
@@ -1703,7 +1709,7 @@ fn collect_split_scan_inputs(
                     |error| {
                         AppError::internal(keys::errors::cleanup::collect_split_scan_inputs::MSG_3)
                             .with_param("artworkId", &artwork_id)
-                            .with_param("error", error)
+                            .with_text_param("error", error.text())
                     },
                 )?,
             );
@@ -1951,7 +1957,7 @@ fn remove_external_artwork_directory(
         return Err(AppError::internal(
             keys::errors::cleanup::remove_external_artwork_directory::MSG_5,
         )
-        .with_param("error", error)
+        .with_text_param("error", error)
         .with_param("removed", removed)
         .with_param("value", failures.len()));
     }
@@ -3244,7 +3250,7 @@ mod tests {
 
         // 确认清理：文件删除的同时边上的记录必须清空，否则会留下指向已删文件的
         // 悬空引用，取消检查点时会误判「增量仍然可用」。
-        let report = cleanup_unreferenced(&root, &[delta.clone()]).unwrap();
+        let report = cleanup_unreferenced(&root, std::slice::from_ref(&delta)).unwrap();
         assert_eq!(report.cleaned_count, 1, "{report:?}");
         assert!(!root.join(&delta).exists());
         let edge: (String, i64) = storage::open_repository(&root)
@@ -3726,7 +3732,7 @@ mod tests {
             id
         };
 
-        let report = run(&fixture.root, &[id.clone()]).unwrap();
+        let report = run(&fixture.root, std::slice::from_ref(&id)).unwrap();
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
@@ -3762,7 +3768,7 @@ mod tests {
             transaction.commit().unwrap();
             id
         };
-        let report = run(&fixture.root, &[missing.clone()]).unwrap();
+        let report = run(&fixture.root, std::slice::from_ref(&missing)).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
             report.failures[0]
@@ -3780,7 +3786,7 @@ mod tests {
             b"not a database",
         )
         .unwrap();
-        let report = run(&fixture.root, &[missing.clone()]).unwrap();
+        let report = run(&fixture.root, std::slice::from_ref(&missing)).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(payload.is_file());
         assert_eq!(report.pending_count, 1);

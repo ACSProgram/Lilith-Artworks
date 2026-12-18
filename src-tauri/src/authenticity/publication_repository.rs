@@ -192,7 +192,7 @@ pub(crate) fn publication_target(
     storage::verify_file_sha256(
         Path::new(&target.artifact_path),
         &target.source_sha256,
-        "仓库最终成品",
+        keys::common::label::REPOSITORY_FINAL_ARTIFACT,
     )?;
     Ok(target)
 }
@@ -259,7 +259,13 @@ pub(crate) fn remove_artifact(
     let mut retained_paths = Vec::new();
     for (relative, expected_sha256) in artifact.into_iter().chain(stored_paths) {
         let absolute = handle.resolve(&relative)?;
-        if storage::verify_file_sha256(&absolute, &expected_sha256, "仓库文件").is_err() {
+        if storage::verify_file_sha256(
+            &absolute,
+            &expected_sha256,
+            keys::common::label::REPOSITORY_FILE,
+        )
+        .is_err()
+        {
             retained_paths.push(relative);
             continue;
         }

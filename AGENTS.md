@@ -21,6 +21,7 @@
 - 仓储空间状态（数据库记录口径或磁盘扫描）：先读 `docs/modules/history-and-backup.md` 的“仓储空间状态”，再进入 `src-tauri/src/storage_overview/` 或 `src/app/RepositoryStoragePanel.tsx`。
 - 样式问题：业务模块样式优先读对应 `src/styles/<module>.css`；`src/styles/index.css` 只保留基础控件和仍未拆出的共享规则。
 - 日志与诊断（分档、新增日志的取舍、格式约定）：读 `docs/guides/logging.md`，再进入 `src/shared/diagnostics.ts` 或 `src-tauri/src/app/diagnostics.rs`。
+- 界面文案、语言设置、托盘多语言、英文长度或新增文案 key：读 `docs/guides/i18n.md`，再进入 `locales/`、`src-tauri/src/i18n/`、`src/shared/i18n/` 与 `tools/ci/`（`gen-i18n-keys.mjs`、`check-i18n.mjs`）。
 - 平台分支（路径表示、文件管理器、剪贴板、进程信息）：读 `docs/guides/platform.md`，再进入 `src-tauri/src/platform/`；业务代码里不写 `cfg` 分支，能力缺失按规范显式返回。
 - 构建与验证：只读 `docs/guides/validation.md`，按用户要求选择轻量检查或完整验证；压力测试与本地 CI 预检（`npm run ci:local`）只随发布运行，不在日常开发或收尾阶段执行。
 - 版本、CHANGELOG 与发布口径：只读 `docs/guides/release-policy.md`。
@@ -34,6 +35,7 @@
 - `src-tauri/src/backup/` 管 snapshot/delta、恢复、精简、检查点和运行进度，通过 history API 改图。
 - `src-tauri/src/app/` 管设置；托盘构建和应用生命周期仍由 `src-tauri/src/lib.rs` 管理。
 - 不把认证模块、素材库模块和历史模块互相直接导入；跨模块流程由应用层或原生命令编排。
+- `locales/<locale>/*.json` 是界面文案的唯一来源：Rust 与前端都从这里取，不在代码里拼界面句子；错误构造点不出现中文字面量，文件角色这类可变标注用 `common.label.*` 的 key。语言解析只在 `i18n::resolve_locale` 一处，前端不读 `navigator.language`。
 
 ## 提问与决策
 

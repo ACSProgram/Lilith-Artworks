@@ -47,6 +47,7 @@ struct CommonHeader {
     adapter: u16,
 }
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(super) fn write_snapshot_header<W: Write>(
     output: &mut W,
     version: FormatVersion,
@@ -67,12 +68,12 @@ pub(super) fn write_snapshot_header<W: Write>(
         }
         FormatVersion::V2 => {
             if chunker > V2_CHUNKER_PSD {
-                return Err(ChunkFileError::InvalidConfig(format!(
+                return Err(ChunkFileError::invalid_config(format!(
                     "不支持的分块策略 {chunker}"
                 )));
             }
             if adapter > V2_ADAPTER_PSD {
-                return Err(ChunkFileError::InvalidConfig(format!(
+                return Err(ChunkFileError::invalid_config(format!(
                     "不支持的容器适配器 {adapter}"
                 )));
             }
@@ -114,6 +115,7 @@ pub(super) fn read_snapshot_header<R: Read>(input: &mut R) -> ChunkFileResult<Sn
     })
 }
 
+#[allow(clippy::too_many_arguments)] // 字段平铺传参即接口形态，拆结构体只是搬运。
 pub(super) fn write_delta_header<W: Write>(
     output: &mut W,
     version: FormatVersion,
@@ -136,12 +138,12 @@ pub(super) fn write_delta_header<W: Write>(
         }
         FormatVersion::V2 => {
             if chunker > V2_CHUNKER_PSD {
-                return Err(ChunkFileError::InvalidConfig(format!(
+                return Err(ChunkFileError::invalid_config(format!(
                     "不支持的分块策略 {chunker}"
                 )));
             }
             if adapter > V2_ADAPTER_PSD {
-                return Err(ChunkFileError::InvalidConfig(format!(
+                return Err(ChunkFileError::invalid_config(format!(
                     "不支持的容器适配器 {adapter}"
                 )));
             }
@@ -394,7 +396,7 @@ pub(super) fn validate_record_length(
 pub(super) fn require_empty_output<W: Seek>(output: &mut W, label: &str) -> ChunkFileResult<()> {
     let length = output.seek(SeekFrom::End(0))?;
     if length != 0 {
-        return Err(ChunkFileError::OutputConflict(format!(
+        return Err(ChunkFileError::output_conflict(format!(
             "{label} 输出必须是空文件"
         )));
     }
@@ -432,12 +434,12 @@ pub(super) fn finalize_sha256(hasher: Sha256) -> [u8; DIGEST_SIZE] {
 
 fn usize_to_u32(value: usize, label: &str) -> ChunkFileResult<u32> {
     u32::try_from(value)
-        .map_err(|_| ChunkFileError::InvalidConfig(format!("{label} 超过 u32 范围")))
+        .map_err(|_| ChunkFileError::invalid_config(format!("{label} 超过 u32 范围")))
 }
 
 pub(super) fn usize_to_u64(value: usize, label: &str) -> ChunkFileResult<u64> {
     u64::try_from(value)
-        .map_err(|_| ChunkFileError::InvalidConfig(format!("{label} 超过 u64 范围")))
+        .map_err(|_| ChunkFileError::invalid_config(format!("{label} 超过 u64 范围")))
 }
 
 pub(super) fn u64_to_usize(value: u64, label: &str) -> ChunkFileResult<usize> {

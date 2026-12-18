@@ -21,7 +21,7 @@ src-tauri/src/app/command_runtime/     CommandContext、typed error、AppEvent v
 src-tauri/src/cancel.rs               跨模块 CancelToken（命令运行时与 ChunkFile I/O 共用）
 src-tauri/src/digest.rs               跨模块整文件 SHA-256 与首尾 64 KiB 采样（认证、备份、清理与模型校验共用）
 src-tauri/src/error.rs                领域/用例 typed error：ErrorCode 唯一映射与 AppError
-src-tauri/src/i18n/                   共享 i18n：Locale、UiKey、UiText、内嵌文案表与生成的 keys.rs
+src-tauri/src/i18n/                   共享 i18n：Locale、UiKey、UiText、内嵌文案表、语言解析与生成的 keys.rs
 src-tauri/src/app/usecases/            GUI 与 headless 共享的业务入口
 src-tauri/src/app/workflows.rs         跨领域 Tauri 命令适配器
 src-tauri/src/app/command_registry.rs  全部 Tauri 命令的注册表（按领域分组）
@@ -214,12 +214,16 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
 - 领域与用例的跨模块公开函数统一返回 `AppError`：`ErrorCode` 决定稳定的线上 code、
   `ErrorKind` 与是否可重试（SQLite 的 `DatabaseBusy` / `DatabaseLocked` 映射到可重试的
   `repository_busy`），错误文案是 keyed `UiText`。认证模块内部保留模块私有的
-  `AuthenticityError`，在公开边界转为 `AppError`。错误文案集中在 `locales/zh-CN/errors.json`，
+  `AuthenticityError`，在公开边界转为 `AppError`。错误文案集中在 `locales/<locale>/errors.json`，
   Rust 只引用由 `gen-i18n-keys.mjs` 生成的 `keys::*` 常量；错误通道不按中文文案分类。
+  错误文案里的可变标注（文件角色之类）用 `common.label.*` 的 key 作参数，参数值是 `i18n:v1:`
+  编码的 `UiText` 时按当前语言展开（规则与写法见 `docs/guides/i18n.md`）。
 - 命令边界统一返回 `CommandError`，保留既有 `code`、`kind`、`message`、`retryable`、
   `operationId` 与可选结构化 `data`（目前用于升级「需要决策」时随错误返回成功/失败作品清单），
   并追加结构化 `text`（`UiText`）；`message` 始终是 `text` 的 `zh-CN` 渲染结果，继续作日志与
-  兜底。前端 `invokeCommand` 识别结构化错误对象时重建为带可选字段的 `Error`，复制
+  兜底。信封本身是装箱的（`Box<CommandErrorEnvelope>` + `#[serde(transparent)]`）：JSON 形状
+  不变，但每个 `Result` 的成功侧只占一个字宽，错误类型不再把命令返回值整体撑大。
+  前端 `invokeCommand` 识别结构化错误对象时重建为带可选字段的 `Error`，复制
   `code` / `kind` / `retryable` / `operationId` / `data` / `text`，字符串错误原样保留；
   `shared/errors.ts` 展示错误时优先翻译结构化 `text` 并按当前界面语言渲染，缺失时回退
   `message`。素材板后台结算与渲染器的重试/忙碌判定只看 `retryable` 与

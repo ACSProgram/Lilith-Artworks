@@ -13,6 +13,8 @@
 
 use std::path::Path;
 
+use crate::i18n::UiText;
+
 use crate::error::{keys, AppError};
 use tauri_plugin_fs::FsExt;
 
@@ -31,12 +33,12 @@ impl PathAuthorization for tauri::fs::Scope {
 pub(crate) fn ensure_authorized(
     scope: &impl PathAuthorization,
     path: &Path,
-    label: &str,
+    label: impl Into<UiText>,
 ) -> Result<(), AppError> {
     if path.as_os_str().is_empty() || !scope.is_path_authorized(path) {
         return Err(
             AppError::internal(keys::errors::path_scope::ENSURE_AUTHORIZED)
-                .with_param("label", label),
+                .with_text_param("label", &label.into()),
         );
     }
     Ok(())
