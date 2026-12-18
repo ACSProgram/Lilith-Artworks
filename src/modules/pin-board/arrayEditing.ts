@@ -3,12 +3,13 @@
  *
  * 进入编辑模式时的初始排版沿用 `pin_board::arrange` 的口径：统一高度取中位数、按画面
  * 位置取阅读序、按原选区形状估算目标行数、动态规划断行并逐行居中。进入之后用户拖动
- * 图片换位、拖出/拖入、拖动外框缩放或调整每行宽度时，都在前端用这里的纯函数实时重排，
+ * 图片换位、拖出/拖入、拖动外框缩放或调整行数时，都在前端用这里的纯函数实时重排，
  * 不再为每一帧交互走一次 IPC。
  *
  * 编辑模式里每张图片统一缩放到同一个高度（`unifiedHeight`），各自的宽高比保持不变；
  * 排版只决定它们在阵列里的位置。整体缩放直接同比改变 `unifiedHeight` 与阵列中心，
- * 行宽比例 `widthRatio` 不变，因此换行结构在缩放时保持稳定。
+ * 行数 `rowCount` 不变，因此换行结构在缩放时保持稳定。行数由滑条直接指定（1..=成员数），
+ * 断行在固定行数下完成，实际行数始终等于所选行数。
  */
 
 import type { Bounds, Point, Quad } from "./geometry";
@@ -72,8 +73,8 @@ export interface ArrayLayoutOptions {
   unifiedHeight: number;
   /** 间距占统一高度的比例，`0` 表示紧贴。 */
   gapRatio: number;
-  /** 滑块值 0–1：0 最窄（目标宽度取最宽单张），1 最宽（全部排成一行）。 */
-  widthRatio: number;
+  /** 目标行数：夹到 1..=成员数，实际排出的行数一定等于这个值。 */
+  rowCount: number;
   /** 阵列整体外框中心（世界坐标）。 */
   center: Point;
 }
@@ -84,7 +85,8 @@ export interface InitialArrayState {
   aspects: Map<number, number>;
   unifiedHeight: number;
   center: Point;
-  widthRatio: number;
+  /** 初始行数，直接作为行数滑条的起点。 */
+  rowCount: number;
   layout: ArrayLayout;
 }
 
@@ -93,11 +95,6 @@ function isUsableSize(width: number, height: number): boolean {
     && Number.isFinite(height)
     && width > EPSILON
     && height > EPSILON;
-}
-
-function clampRatio(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(1, Math.max(0, value));
 }
 
 /** 裁剪两端各剔除多少个名次；少于 5 个样本不裁剪，裁剪量不超过一半。 */
@@ -184,32 +181,65 @@ function targetRowCount(count: number, aspect: number): number {
   return Math.min(count, Math.max(1, rows));
 }
 
-/** 滑块比例 → 每行目标宽度：0 取「最宽单张」，1 取「全部排成一行的总宽」。 */
-export function widthRatioToTargetWidth(
-  widths: readonly number[],
-  gap: number,
-  widthRatio: number,
-): number {
-  if (widths.length === 0) return 0;
-  if (widths.length === 1) return widths[0];
-  const total = widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * gap;
-  const minimum = Math.max(...widths);
-  const span = Math.max(0, total - minimum);
-  return minimum + clampRatio(widthRatio) * span;
+/** 把行数夹到 1..=成员数 的整数；没有成员时返回 1。 */
+export function clampRowCount(rowCount: number, memberCount: number): number {
+  if (memberCount <= 0) return 1;
+  const rounded = Number.isFinite(rowCount) ? Math.round(rowCount) : 1;
+  return Math.min(memberCount, Math.max(1, rounded));
 }
 
-/** 每行目标宽度 → 滑块比例（初始排版反推滑块位置用）。 */
-export function targetWidthToWidthRatio(
-  widths: readonly number[],
-  gap: number,
-  targetWidth: number,
-): number {
-  if (widths.length <= 1) return 0.5;
-  const total = widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * gap;
-  const minimum = Math.max(...widths);
-  const span = total - minimum;
-  if (!(span > EPSILON)) return 0;
-  return clampRatio((targetWidth - minimum) / span);
+/**
+ * 行数滑条的感知映射。
+ *
+ * 从 r 行到 r+1 行时，每行平均张数从 `N/r` 降到 `N/(r+1)`，相对变化约 `1/(r+1)`，
+ * 这就是这一档排版「看起来变了多少」。滑条按这个权重把行程分给每一档行数：低行数的
+ * 结构变化大、占大部分行程，高行数逐渐收紧；权重随成员数自动缩放，不需要固定分段点。
+ * 累计行程位置为 `(H_r − 1) / (H_N − 1)`，其中 H 为调和数。
+ */
+function rowStepWeight(rows: number): number {
+  return 1 / (rows + 1);
+}
+
+/** 滑条位置 0–1 → 整数行数（1..=成员数）；按最近的一档行数吸附。 */
+export function rowCountForSliderPosition(position: number, memberCount: number): number {
+  const count = Math.max(1, Math.floor(memberCount));
+  if (count <= 1) return 1;
+  const clamped = Number.isFinite(position) ? Math.min(1, Math.max(0, position)) : 0;
+  if (clamped <= 0) return 1;
+  if (clamped >= 1) return count;
+  let total = 0;
+  for (let rows = 1; rows < count; rows += 1) total += rowStepWeight(rows);
+  if (!(total > 0)) return 1;
+  const target = clamped * total;
+  let cumulative = 0;
+  for (let rows = 1; rows < count; rows += 1) {
+    const next = cumulative + rowStepWeight(rows);
+    if (target < (cumulative + next) / 2) return rows;
+    cumulative = next;
+  }
+  return count;
+}
+
+/** 整数行数 → 滑条位置 0–1（滑条滑块停在对应档位的行程位置）。 */
+export function sliderPositionForRowCount(rowCount: number, memberCount: number): number {
+  const count = Math.max(1, Math.floor(memberCount));
+  if (count <= 1) return 0;
+  const rows = clampRowCount(rowCount, count);
+  if (rows <= 1) return 0;
+  if (rows >= count) return 1;
+  let cumulative = 0;
+  for (let step = 1; step < rows; step += 1) cumulative += rowStepWeight(step);
+  let total = cumulative;
+  for (let step = rows; step < count; step += 1) total += rowStepWeight(step);
+  return total > 0 ? cumulative / total : 0;
+}
+
+/** 目标行宽：总宽度加上 `张数 − 行数` 个行内间距后平摊到各行，行间不留多余尾随间距。 */
+function targetRowWidth(widths: readonly number[], gap: number, rowCount: number): number {
+  if (widths.length === 0) return 0;
+  const total = widths.reduce((sum, width) => sum + width, 0)
+    + Math.max(0, widths.length - rowCount) * gap;
+  return total / Math.max(1, rowCount);
 }
 
 function rowWidthOf(widths: readonly number[], gap: number, start: number, end: number): number {
@@ -219,56 +249,105 @@ function rowWidthOf(widths: readonly number[], gap: number, start: number, end: 
   return width + (end - start - 1) * gap;
 }
 
-function greedyRowRanges(widths: readonly number[], gap: number, target: number): [number, number][] {
+/** 贪心断行（固定行数）：逐行尽量塞到目标行宽，同时给剩余行留够条目。 */
+function greedyRowRanges(
+  widths: readonly number[],
+  gap: number,
+  target: number,
+  rowCount: number,
+): [number, number][] {
   const ranges: [number, number][] = [];
   let start = 0;
-  let width = 0;
-  for (let index = 0; index < widths.length; index += 1) {
-    const itemWidth = widths[index];
-    const next = index === start ? itemWidth : width + gap + itemWidth;
-    if (index > start && next > target) {
-      ranges.push([start, index]);
-      start = index;
-      width = itemWidth;
-    } else {
-      width = next;
+  for (let row = 0; row < rowCount; row += 1) {
+    if (row === rowCount - 1) {
+      ranges.push([start, widths.length]);
+      break;
     }
+    const maxEnd = widths.length - (rowCount - row - 1);
+    let end = start + 1;
+    let width = widths[start];
+    while (end < maxEnd && width + gap + widths[end] <= target) {
+      width += gap + widths[end];
+      end += 1;
+    }
+    ranges.push([start, end]);
+    start = end;
   }
-  if (start < widths.length) ranges.push([start, widths.length]);
   return ranges;
 }
 
-/** 断行：最小化各行宽度与目标行宽的平方偏差，代价相同时把靠前的行排满。 */
-function rowRanges(widths: readonly number[], gap: number, target: number): [number, number][] {
-  if (widths.length === 0) return [];
-  if (widths.length > MAX_DP_ITEMS) return greedyRowRanges(widths, gap, target);
+/**
+ * 固定行数断行：把 widths 切成正好 `rowCount` 段连续非空的行，最小化
+ * `Σ(行宽 − 目标行宽)²`。代价矩阵满足 Monge 性质，用分治优化逐层求最小值。
+ */
+function optimalRowRanges(
+  widths: readonly number[],
+  gap: number,
+  target: number,
+  rowCount: number,
+): [number, number][] {
   const count = widths.length;
   const prefix = new Array<number>(count + 1).fill(0);
   for (let index = 0; index < count; index += 1) {
     prefix[index + 1] = prefix[index] + widths[index] + gap;
   }
-  const rowWidth = (start: number, end: number) => prefix[end] - prefix[start] - gap;
-  const best = new Array<number>(count + 1).fill(Number.POSITIVE_INFINITY);
-  const cut = new Array<number>(count + 1).fill(0);
-  best[0] = 0;
-  for (let end = 1; end <= count; end += 1) {
-    for (let start = 0; start < end; start += 1) {
-      const cost = best[start] + (rowWidth(start, end) - target) ** 2;
-      if (cost <= best[end]) {
-        best[end] = cost;
-        cut[end] = start;
+  const rowCost = (start: number, end: number) => {
+    const width = prefix[end] - prefix[start] - gap;
+    return (width - target) ** 2;
+  };
+  const cuts: number[][] = [];
+  let previous = new Array<number>(count + 1).fill(Number.POSITIVE_INFINITY);
+  previous[0] = 0;
+  for (let rows = 1; rows <= rowCount; rows += 1) {
+    const current = new Array<number>(count + 1).fill(Number.POSITIVE_INFINITY);
+    const cut = new Array<number>(count + 1).fill(-1);
+    const solve = (left: number, right: number, optLeft: number, optRight: number) => {
+      if (left > right) return;
+      const middle = (left + right) >> 1;
+      const firstStart = Math.max(rows - 1, optLeft);
+      const lastStart = Math.min(middle - 1, optRight);
+      let best = Number.POSITIVE_INFINITY;
+      let bestStart = firstStart;
+      for (let start = firstStart; start <= lastStart; start += 1) {
+        const cost = previous[start] + rowCost(start, middle);
+        // 代价相同时让更大的起点胜出：把靠前的行排满、让最后一行短一点。
+        if (cost <= best) {
+          best = cost;
+          bestStart = start;
+        }
       }
-    }
+      current[middle] = best;
+      cut[middle] = bestStart;
+      solve(left, middle - 1, optLeft, bestStart);
+      solve(middle + 1, right, bestStart, optRight);
+    };
+    solve(rows, count - (rowCount - rows), rows - 1, count - rowCount + rows - 1);
+    cuts.push(cut);
+    previous = current;
   }
   const ranges: [number, number][] = [];
   let end = count;
-  while (end > 0) {
-    const start = cut[end];
+  for (let rows = rowCount; rows >= 1; rows -= 1) {
+    const start = cuts[rows - 1][end];
     ranges.push([start, end]);
     end = start;
   }
   ranges.reverse();
   return ranges;
+}
+
+/** 按固定行数断行：小规模走精确动态规划，超过阈值退回贪心。 */
+function rowRangesForCount(
+  widths: readonly number[],
+  gap: number,
+  target: number,
+  rowCount: number,
+): [number, number][] {
+  if (widths.length === 0) return [];
+  if (rowCount <= 1) return [[0, widths.length]];
+  if (rowCount >= widths.length) return widths.map((_, index) => [index, index + 1]);
+  if (widths.length > MAX_DP_ITEMS) return greedyRowRanges(widths, gap, target, rowCount);
+  return optimalRowRanges(widths, gap, target, rowCount);
 }
 
 function emptyLayout(): ArrayLayout {
@@ -292,8 +371,9 @@ export function layoutArray(
   const gapRatio = Number.isFinite(options.gapRatio) ? Math.max(0, options.gapRatio) : 0;
   const gap = gapRatio * height;
   const widths = usable.map((member) => member.aspect * height);
-  const targetWidth = widthRatioToTargetWidth(widths, gap, options.widthRatio);
-  const ranges = rowRanges(widths, gap, targetWidth);
+  const rowCount = clampRowCount(options.rowCount, usable.length);
+  const targetWidth = targetRowWidth(widths, gap, rowCount);
+  const ranges = rowRangesForCount(widths, gap, targetWidth, rowCount);
   const rowWidths = ranges.map(([start, end]) => rowWidthOf(widths, gap, start, end));
   const blockWidth = rowWidths.reduce((max, width) => Math.max(max, width), 0);
   const blockHeight = ranges.length * height + Math.max(0, ranges.length - 1) * gap;
@@ -353,9 +433,9 @@ export function layoutArray(
 }
 
 /**
- * 进入编辑模式时的初始排版：统一高度取中位数、阅读序、按原选区形状估算行数与目标行宽。
+ * 进入编辑模式时的初始排版：统一高度取中位数、阅读序、按原选区形状估算行数并断行。
  *
- * 返回的 `widthRatio` 是能复现这次初始行宽结构的滑块位置；之后滑条与重排都从这一状态出发。
+ * 返回的 `rowCount` 直接作为行数滑条的起点；之后滑条与重排都从这一状态出发。
  * 全部尺寸非法时返回 null。
  */
 export function initialArrayState(
@@ -370,25 +450,16 @@ export function initialArrayState(
   for (const item of usable) aspects.set(item.itemId, item.width / item.height);
   const order = readingOrder(usable, unifiedHeight * BAND_RATIO);
   const ratioGap = Number.isFinite(gapRatio) ? Math.max(0, gapRatio) : 0;
-  const gap = ratioGap * unifiedHeight;
-  // 阅读序决定 widths 的顺序，目标行宽算式与顺序无关，直接用条目顺序即可。
-  const widths = usable.map((item) => (item.width / item.height) * unifiedHeight);
   const rows = targetRowCount(usable.length, trimmedAspect(usable));
-  // 目标行数行之间只有行内间距（共 `张数 − 行数` 个），与 Rust `target_row_width`
-  // 口径一致；按 `张数 − 1` 计会在多行时把目标行宽算得偏大。
-  const total = widths.reduce((sum, width) => sum + width, 0)
-    + Math.max(0, usable.length - rows) * gap;
-  const targetWidth = total / Math.max(1, rows);
-  const widthRatio = targetWidthToWidthRatio(widths, gap, targetWidth);
   const center = trimmedCenter(usable);
   const members = order.map((itemId) => ({ itemId, aspect: aspects.get(itemId) ?? 1 }));
   const layout = layoutArray(members, {
     unifiedHeight,
     gapRatio: ratioGap,
-    widthRatio,
+    rowCount: rows,
     center,
   });
-  return { order, aspects, unifiedHeight, center, widthRatio, layout };
+  return { order, aspects, unifiedHeight, center, rowCount: rows, layout };
 }
 
 /**

@@ -18,12 +18,13 @@ entries for the reader; they are not a template every entry has to fill.
 ### Added
 
 - Pin-board arrange now opens an interactive editor instead of applying the layout immediately.
-  Selected bitmaps are laid out as a live preview in a framed selection with a bottom bar for
-  confirm, cancel and row width. Dragging an image reorders it, dragging it outside the frame
-  removes it at the drop position, an outside bitmap dropped near the frame joins at that position,
-  and dragging the frame moves or scales the whole group. Nothing is saved or added to undo until
-  confirmed; cancelling restores the previous positions, selection and dirty state, and confirming
-  records the session as one undo entry.
+  Selected bitmaps are laid out as a live preview in a frame with corner handles, standing off the
+  image bounds, and a bottom bar for confirm, cancel and row count. Dragging an image reorders it,
+  dragging it outside the frame removes it at the drop position, an outside bitmap dropped near the
+  frame joins at that position, and dragging the frame or the padded margin around it moves the
+  whole group while its corner handles scale it. Nothing is saved or added to undo until confirmed;
+  cancelling restores the previous positions, selection and dirty state, and confirming records the
+  session as one undo entry.
 
 ### Changed
 

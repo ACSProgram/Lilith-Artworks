@@ -26,10 +26,13 @@ import type {
   SavePinBoardResult,
 } from "./types";
 import {
+  clampRowCount,
   initialArrayState,
   insertionIndexAtPoint,
   layoutArray,
   rectQuadFromBounds,
+  rowCountForSliderPosition,
+  sliderPositionForRowCount,
   type ArrayLayout,
   type ArrayMember,
 } from "./arrayEditing";
@@ -210,12 +213,12 @@ export interface PinBoardTextEditState {
   pixelsPerWorldUnit: number;
 }
 
-/** 阵列排序编辑模式的对外状态：底部工具条据此显示滑条、行数与成员数。 */
+/** 阵列排序编辑模式的对外状态：底部工具条据此显示行数滑条与成员数。 */
 export interface PinBoardArrangeEditState {
-  /** 宽度滑块位置 0–1：0 最窄（目标宽度取最宽单张），1 最宽（全部一行）。 */
-  widthRatio: number;
-  /** 当前排出的行数。 */
+  /** 当前排出的行数（也就是滑条档位，1..=成员数）。 */
   rowCount: number;
+  /** 行数在感知映射滑条上的位置 0–1。 */
+  rowCountPosition: number;
   /** 当前参与阵列的图片数（拖出后减少、拖入后增加）。 */
   memberCount: number;
 }
@@ -325,8 +328,10 @@ const ERASER_RING_MIN_CSS_PIXELS = 4;
 const ARRANGE_DROP_MARGIN_CSS_PIXELS = 24;
 /** 阵列编辑中，按下后移动超过该距离才算拖拽（与文字点击判定一致）。 */
 const ARRANGE_DRAG_THRESHOLD_CSS_PIXELS = 3;
-/** 阵列外框内缘可拖动的容差（CSS 像素）：缝隙很窄时也能稳稳按住移动整组。 */
-const ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS = 4;
+/** 阵列外框相对图片包围盒外扩的距离（CSS 像素）：外框不贴着图片，留出一圈呼吸空间。 */
+const ARRANGE_FRAME_PADDING_CSS_PIXELS = 8;
+/** 阵列外框可拖动平移的范围（CSS 像素）：外框内外各放宽一圈，更容易按住整组而不是拖动单张图片。 */
+const ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS = 16;
 
 /** 指针拖拽的进行中状态；`draw` 是绘制工具下的那一支，`erase` 是橡皮。 */
 type DragMode =
@@ -372,8 +377,8 @@ interface ArrangeSession {
   unifiedHeight: number;
   /** 阵列外框中心（世界坐标）。 */
   center: Point;
-  /** 宽度滑块位置 0–1。 */
-  widthRatio: number;
+  /** 目标行数（1..=成员数）：滑条直接指定，缩放时不变。 */
+  rowCount: number;
   /** 进入编辑时的阵列间距比例，会话期间不变。 */
   gapRatio: number;
   /** 最近一次应用的排版结果（拖拽预览时可能包含占位孔位）。 */
@@ -385,7 +390,7 @@ interface ArrangeSessionSnapshot {
   aspects: Map<number, number>;
   unifiedHeight: number;
   center: Point;
-  widthRatio: number;
+  rowCount: number;
 }
 
 interface ArrangeDragState {
@@ -408,7 +413,9 @@ interface ArrangeDragState {
   startLayoutBounds?: Bounds | null;
   // 平移 / 缩放整组
   anchor?: Point;
-  startDistance?: number;
+  /** 缩放开始时的图片包围盒宽高与固定外扩量：让四角手柄在缩放全程贴着指针。 */
+  startBoundsSize?: [number, number];
+  framePadding?: number;
 }
 
 function cloneSessionSnapshot(session: ArrangeSession): ArrangeSessionSnapshot {
@@ -417,7 +424,7 @@ function cloneSessionSnapshot(session: ArrangeSession): ArrangeSessionSnapshot {
     aspects: new Map(session.aspects),
     unifiedHeight: session.unifiedHeight,
     center: [...session.center] as Point,
-    widthRatio: session.widthRatio,
+    rowCount: session.rowCount,
   };
 }
 
@@ -1347,10 +1354,11 @@ export class PinBoardRenderer {
   private arrangeEditState(): PinBoardArrangeEditState | null {
     const session = this.arrangeSession;
     if (!session) return null;
+    const memberCount = session.order.length;
     return {
-      widthRatio: session.widthRatio,
       rowCount: session.layout.rowCount,
-      memberCount: session.order.length,
+      rowCountPosition: sliderPositionForRowCount(session.layout.rowCount, memberCount),
+      memberCount,
     };
   }
 
@@ -2199,7 +2207,7 @@ export class PinBoardRenderer {
    *
    * 进入时不写历史、不标脏、不触发自动保存：先在内存里把选中的位图按原阵列口径排好，
    * 之后用户可以在画布上拖动图片换位、拖出/拖入、拖动外框平移或缩放、用底部滑条调整
-   * 每行宽度，全部是实时预览；确认时才把这次变化作为一条撤销记录提交，取消则完整复原。
+   * 行数，全部是实时预览；确认时才把这次变化作为一条撤销记录提交，取消则完整复原。
    * 文字与笔迹不参与，它们保持原样留在背景里。
    */
   enterArrangeEdit(): boolean {
@@ -2236,7 +2244,7 @@ export class PinBoardRenderer {
       aspects: initial.aspects,
       unifiedHeight: initial.unifiedHeight,
       center: initial.center,
-      widthRatio: initial.widthRatio,
+      rowCount: initial.rowCount,
       gapRatio,
       layout: initial.layout,
     };
@@ -2254,19 +2262,26 @@ export class PinBoardRenderer {
     return true;
   }
 
-  /** 底部滑条：实时改变每行目标宽度并重排，不标脏、不进历史。 */
-  setArrangeWidthRatio(ratio: number): boolean {
+  /** 底部滑条按位置（0–1）设置行数：位置经感知映射换算成整数行数，实时重排，不标脏、不进历史。 */
+  setArrangeRowPosition(position: number): boolean {
     const session = this.arrangeSession;
     if (!session || this.locked) return false;
-    const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : session.widthRatio;
-    if (clamped === session.widthRatio && !this.arrangeDrag) return true;
-    session.widthRatio = clamped;
+    return this.setArrangeRowCount(rowCountForSliderPosition(position, session.order.length));
+  }
+
+  /** 底部滑条：直接设置目标行数并重排，不标脏、不进历史。 */
+  setArrangeRowCount(rows: number): boolean {
+    const session = this.arrangeSession;
+    if (!session || this.locked) return false;
+    const clamped = clampRowCount(rows, session.order.length);
+    if (clamped === session.rowCount && !this.arrangeDrag) return true;
+    session.rowCount = clamped;
     const layout = this.arrangeLayoutFor(
       session.order,
       session.aspects,
       session.unifiedHeight,
       session.center,
-      session.widthRatio,
+      session.rowCount,
       session.gapRatio,
     );
     session.layout = layout;
@@ -2275,7 +2290,7 @@ export class PinBoardRenderer {
     return true;
   }
 
-  /** 确认编辑：把整段会话（换位、拖入拖出、平移缩放、行宽变化）作为一条撤销记录提交。 */
+  /** 确认编辑：把整段会话（换位、拖入拖出、平移缩放、行数变化）作为一条撤销记录提交。 */
   confirmArrangeEdit(): boolean {
     const session = this.arrangeSession;
     if (!session) return false;
@@ -2334,14 +2349,14 @@ export class PinBoardRenderer {
     aspects: ReadonlyMap<number, number>,
     unifiedHeight: number,
     center: Point,
-    widthRatio: number,
+    rowCount: number,
     gapRatio: number,
   ): ArrayLayout {
     const members: ArrayMember[] = order.map((itemId) => ({
       itemId,
       aspect: aspects.get(itemId) ?? 1,
     }));
-    return layoutArray(members, { unifiedHeight, gapRatio, widthRatio, center });
+    return layoutArray(members, { unifiedHeight, gapRatio, rowCount, center });
   }
 
   /** 把排版结果写进条目四角点；`skipItemId` 用于拖拽时让被拖图片留在指针下。 */
@@ -2382,10 +2397,15 @@ export class PinBoardRenderer {
     return null;
   }
 
-  private pointInArrangeFrame(point: Point, paddingCssPixels: number): boolean {
+  /** 阵列编辑外框的显示范围：包围盒外扩固定屏幕距离，缩放时保持屏幕观感一致。 */
+  private arrangeFrameBounds(bounds: Bounds): Bounds {
+    return expandBounds(bounds, ARRANGE_FRAME_PADDING_CSS_PIXELS * this.worldUnitsPerCssPixel());
+  }
+
+  private pointInArrangeFrame(point: Point): boolean {
     const bounds = this.arrangeSession?.layout.bounds;
     if (!bounds) return false;
-    const margin = paddingCssPixels * this.worldUnitsPerCssPixel();
+    const margin = ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS * this.worldUnitsPerCssPixel();
     return pointInsideBounds(point, expandBounds(bounds, margin));
   }
 
@@ -2401,7 +2421,7 @@ export class PinBoardRenderer {
     const hit = handle === null ? this.hitBitmap(world) : null;
     const frame = handle === null
       && !hit
-      && this.pointInArrangeFrame(world, ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS);
+      && this.pointInArrangeFrame(world);
     this.canvas.classList.toggle("over-arrange-item", Boolean(hit));
     this.canvas.classList.toggle("over-arrange-frame", frame);
   }
@@ -2431,7 +2451,8 @@ export class PinBoardRenderer {
     const startWorld: Point = [world[0], world[1]];
     const handle = this.resizeHandleAt(event.clientX, event.clientY);
     if (handle !== null && session.layout.bounds) {
-      const quad = rectQuadFromBounds(session.layout.bounds);
+      const bounds = session.layout.bounds;
+      const quad = rectQuadFromBounds(this.arrangeFrameBounds(bounds));
       const anchor: Point = [quad[(handle + 2) % 4][0], quad[(handle + 2) % 4][1]];
       this.dragMode = "arrange-scale";
       this.arrangeDrag = {
@@ -2441,7 +2462,8 @@ export class PinBoardRenderer {
         moved: false,
         startSession: cloneSessionSnapshot(session),
         anchor,
-        startDistance: Math.max(Math.hypot(world[0] - anchor[0], world[1] - anchor[1]), 1e-6),
+        startBoundsSize: [bounds.maxX - bounds.minX, bounds.maxY - bounds.minY],
+        framePadding: ARRANGE_FRAME_PADDING_CSS_PIXELS * this.worldUnitsPerCssPixel(),
       };
       return true;
     }
@@ -2466,7 +2488,7 @@ export class PinBoardRenderer {
       };
       return true;
     }
-    if (this.pointInArrangeFrame(world, ARRANGE_FRAME_HIT_PADDING_CSS_PIXELS)) {
+    if (this.pointInArrangeFrame(world)) {
       this.dragMode = "arrange-move";
       this.arrangeDrag = {
         kind: "move",
@@ -2494,19 +2516,34 @@ export class PinBoardRenderer {
       const deltaY = world[1] - drag.startWorld[1];
       session.center = [start.center[0] + deltaX, start.center[1] + deltaY];
       session.unifiedHeight = start.unifiedHeight;
-      session.widthRatio = start.widthRatio;
+      session.rowCount = start.rowCount;
     } else {
       const anchor = drag.anchor ?? start.center;
-      const startDistance = Math.max(drag.startDistance ?? 1, 1e-6);
-      const distance = Math.hypot(world[0] - anchor[0], world[1] - anchor[1]);
+      const padding = drag.framePadding ?? 0;
+      const [startWidth, startHeight] = drag.startBoundsSize ?? [0, 0];
+      const directionX = Math.sign(start.center[0] - anchor[0]) || 1;
+      const directionY = Math.sign(start.center[1] - anchor[1]) || 1;
+      const offsetX = directionX * (world[0] - anchor[0]);
+      const offsetY = directionY * (world[1] - anchor[1]);
+      const distance = Math.hypot(offsetX, offsetY);
+      // 外框比包围盒固定外扩 padding，四角手柄也在外扩后的角上。要让角点始终贴着指针，
+      // 缩放比 s 需满足 (W·s + 2p)² + (H·s + 2p)² = d²，其中 W、H 为开始时包围盒宽高。
+      const quadraticA = startWidth * startWidth + startHeight * startHeight;
+      const quadraticB = 4 * padding * (startWidth + startHeight);
+      const quadraticC = 8 * padding * padding - distance * distance;
+      let factor = 1;
+      if (quadraticA > 1e-12) {
+        const discriminant = Math.max(quadraticB * quadraticB - 4 * quadraticA * quadraticC, 0);
+        factor = (-quadraticB + Math.sqrt(discriminant)) / (2 * quadraticA);
+      }
       const minimumFactor = Math.max(1e-4, 0.001 / Math.max(start.unifiedHeight, 1e-6));
-      const factor = Math.max(distance / startDistance, minimumFactor);
+      factor = Math.max(factor, minimumFactor);
       session.unifiedHeight = start.unifiedHeight * factor;
       session.center = [
-        anchor[0] + (start.center[0] - anchor[0]) * factor,
-        anchor[1] + (start.center[1] - anchor[1]) * factor,
+        anchor[0] + directionX * (startWidth * factor / 2 + padding),
+        anchor[1] + directionY * (startHeight * factor / 2 + padding),
       ];
-      session.widthRatio = start.widthRatio;
+      session.rowCount = start.rowCount;
     }
     session.order = [...start.order];
     session.aspects = new Map(start.aspects);
@@ -2515,7 +2552,7 @@ export class PinBoardRenderer {
       session.aspects,
       session.unifiedHeight,
       session.center,
-      session.widthRatio,
+      session.rowCount,
       session.gapRatio,
     );
     session.layout = layout;
@@ -2544,7 +2581,7 @@ export class PinBoardRenderer {
       othersAspects,
       start.unifiedHeight,
       start.center,
-      start.widthRatio,
+      start.rowCount,
       session.gapRatio,
     );
     const margin = ARRANGE_DROP_MARGIN_CSS_PIXELS * this.worldUnitsPerCssPixel();
@@ -2575,7 +2612,7 @@ export class PinBoardRenderer {
         candidateAspects,
         start.unifiedHeight,
         candidateCenter ?? start.center,
-        start.widthRatio,
+        start.rowCount,
         session.gapRatio,
       );
     }
@@ -2620,13 +2657,15 @@ export class PinBoardRenderer {
         session.aspects,
         session.unifiedHeight,
         session.center,
-        session.widthRatio,
+        session.rowCount,
         session.gapRatio,
       );
       this.setArrangeSelection(session.order);
     } else {
       session.layout = drag.baseLayout ?? session.layout;
     }
+    // 成员增减后把目标行数夹到 1..=成员数，避免拖出后行数越界、再拖回时突然跳变。
+    session.rowCount = clampRowCount(session.rowCount, session.order.length);
     const changed = this.writeArrangeLayout(session.layout);
     // 被拖出阵列、或拖入但松在范围外留在原位的图片不在排版结果里，点位已随指针平移。
     if (!session.order.includes(itemId) && this.imageById.has(itemId)) changed.push(itemId);
@@ -2643,13 +2682,13 @@ export class PinBoardRenderer {
     session.aspects = new Map(start.aspects);
     session.unifiedHeight = start.unifiedHeight;
     session.center = [...start.center] as Point;
-    session.widthRatio = start.widthRatio;
+    session.rowCount = start.rowCount;
     const layout = this.arrangeLayoutFor(
       session.order,
       session.aspects,
       session.unifiedHeight,
       session.center,
-      session.widthRatio,
+      session.rowCount,
       session.gapRatio,
     );
     session.layout = layout;
@@ -3641,7 +3680,7 @@ export class PinBoardRenderer {
         return;
       }
       const rect = this.canvas.getBoundingClientRect();
-      const worldQuad = rectQuadFromBounds(bounds);
+      const worldQuad = rectQuadFromBounds(this.arrangeFrameBounds(bounds));
       const screenQuad = worldQuad.map((point) => worldToScreen(point, rect, this.viewport)) as Quad;
       this.selectionScreenQuad = screenQuad;
       this.selectionElement.hidden = false;

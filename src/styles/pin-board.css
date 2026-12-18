@@ -205,7 +205,7 @@
   cursor: pointer;
 }
 
-/* 阵列排序编辑条：与标注工具条同样浮在画布底部，确认/取消与宽度滑条同排。 */
+/* 阵列排序编辑条：与标注工具条同样浮在画布底部，确认/取消与行数滑条同排。 */
 .pin-board-arrangebar {
   position: absolute;
   z-index: 5;
@@ -230,7 +230,7 @@
 .pin-board-arrange-confirm { color: var(--pb-accent-text); }
 .pin-board-arrange-confirm:hover { background: var(--pb-accent-soft); }
 .pin-board-arrange-cancel:hover { color: var(--danger); background: var(--pb-danger-soft); }
-.pin-board-arrange-width {
+.pin-board-arrange-rowcount {
   display: flex;
   height: 30px;
   flex: none;
@@ -243,8 +243,8 @@
   background: var(--control-bg);
   font-size: 11px;
 }
-.pin-board-arrange-width > span { flex: none; white-space: nowrap; }
-.pin-board-arrange-width-range {
+.pin-board-arrange-rowcount > span { flex: none; white-space: nowrap; }
+.pin-board-arrange-rowcount-range {
   width: 120px;
   height: 18px;
   margin: 0;
@@ -592,7 +592,7 @@
 .pin-board-selection[hidden],
 .pin-board-marquee[hidden] { display: none; }
 .pin-board-selection { border: 1px solid #f0b429; box-shadow: 0 0 0 1px rgba(30, 33, 31, 0.45); will-change: transform; }
-/* 阵列编辑外框：沿用同一组四角手柄做等比缩放，隐藏旋转杆，改用强调色与编辑标签。 */
+/* 阵列编辑外框：强调色虚线描边、不覆盖半透明底色，隐藏旋转杆，保留四角手柄做等比缩放。 */
 .pin-board-selection.arrange-frame { border: 1.5px dashed var(--accent); box-shadow: 0 0 0 1px rgba(30, 33, 31, 0.3); }
 .pin-board-selection.arrange-frame .pin-board-rotation-stem,
 .pin-board-selection.arrange-frame .pin-board-rotation-handle { display: none; }

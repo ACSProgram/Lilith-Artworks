@@ -387,6 +387,9 @@ export interface PinBoardCanvasStageProps {
 }
 
 /** 画布舞台：GPU 画布、占位/锁定/投放提示、标注工具条与图层面板挂载。 */
+/** 行数滑条的位置分辨率：足够让每个整数行数都落在可拖到的位置（精确步进仍由方向键兜底）。 */
+const ARRANGE_ROW_SLIDER_STEPS = 10000;
+
 export function PinBoardCanvasStage({
   active,
   artworkId,
@@ -563,21 +566,39 @@ export function PinBoardCanvasStage({
             onClick={() => renderer?.cancelArrangeEdit()}
           ><X size={17} /></button>
           <span className="pin-board-divider" />
-          <label className="pin-board-arrange-width">
-            <span>宽度</span>
+          <label className="pin-board-arrange-rowcount">
+            <span>行数</span>
             <input
               type="range"
-              className="pin-board-arrange-width-range"
+              className="pin-board-arrange-rowcount-range"
               min={0}
-              max={100}
+              max={ARRANGE_ROW_SLIDER_STEPS}
               step={1}
-              value={Math.round(arrangeEditing.widthRatio * 100)}
+              value={Math.round(arrangeEditing.rowCountPosition * ARRANGE_ROW_SLIDER_STEPS)}
               disabled={arrangeEditing.memberCount === 0}
-              aria-label="阵列宽度"
+              aria-label="阵列行数"
               aria-valuetext={arrangeEditing.memberCount === 0
                 ? "阵列已清空"
                 : `${arrangeEditing.rowCount} 行，${arrangeEditing.memberCount} 张图片`}
-              onChange={(event) => renderer?.setArrangeWidthRatio(Number(event.target.value) / 100)}
+              onChange={(event) => (
+                renderer?.setArrangeRowPosition(Number(event.target.value) / ARRANGE_ROW_SLIDER_STEPS)
+              )}
+              onKeyDown={(event) => {
+                if (!renderer || arrangeEditing.memberCount === 0) return;
+                if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+                  event.preventDefault();
+                  renderer.setArrangeRowCount(arrangeEditing.rowCount - 1);
+                } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  renderer.setArrangeRowCount(arrangeEditing.rowCount + 1);
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  renderer.setArrangeRowCount(1);
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  renderer.setArrangeRowCount(arrangeEditing.memberCount);
+                }
+              }}
             />
             <span className="pin-board-arrange-rows">
               {arrangeEditing.memberCount} 张 · {arrangeEditing.rowCount} 行

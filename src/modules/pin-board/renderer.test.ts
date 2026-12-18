@@ -1391,7 +1391,7 @@ describe("pin-board arrangement editing", () => {
       arrangeSession: {
         order: number[];
         unifiedHeight: number;
-        widthRatio: number;
+        rowCount: number;
         layout: { rowCount: number; bounds: { minX: number; maxX: number; minY: number; maxY: number } | null };
       } | null;
     };
@@ -1447,7 +1447,7 @@ describe("pin-board arrangement editing", () => {
     const originals = images.map((image) => structuredClone(image.points));
     const { renderer, onNotice } = arrangeRenderer(images, [1, 2, 3, 4]);
     renderer.enterArrangeEdit();
-    renderer.setArrangeWidthRatio(0);
+    renderer.setArrangeRowCount(4);
     expect(images[0].points).not.toEqual(originals[0]);
 
     const added = boardImage(9, [[500, 0], [600, 0], [600, -100], [500, -100]]);
@@ -1472,7 +1472,7 @@ describe("pin-board arrangement editing", () => {
   it("notifies when a changed preview is discarded implicitly but not on explicit cancel", () => {
     const { renderer, onNotice } = arrangeRenderer(fourImages(), [1, 2, 3, 4]);
     renderer.enterArrangeEdit();
-    renderer.setArrangeWidthRatio(0);
+    renderer.setArrangeRowCount(4);
     expect(renderer.cancelArrangeEdit(true)).toBe(true);
     expect(onNotice).toHaveBeenCalledTimes(1);
     expect(onNotice).toHaveBeenCalledWith("未确认的阵列编辑已丢弃");
@@ -1483,23 +1483,52 @@ describe("pin-board arrangement editing", () => {
     expect(onNotice).not.toHaveBeenCalled();
   });
 
-  it("changes rows live with the width slider without dirtying or history", () => {
+  it("changes rows live with the row-count slider without dirtying or history", () => {
     const { renderer, canvas } = arrangeRenderer(fourImages(), [1, 2, 3, 4]);
     renderer.enterArrangeEdit();
     expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(1);
 
-    renderer.setArrangeWidthRatio(0);
+    renderer.setArrangeRowCount(4);
     expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(4);
+    expect(internal(renderer).arrangeSession?.rowCount).toBe(4);
     expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(4);
     expect(renderer.interactionState.dirty).toBe(false);
     expect(renderer.interactionState.canUndo).toBe(false);
     expect(canvas.classList.add).toHaveBeenCalledWith("arranging");
 
-    renderer.setArrangeWidthRatio(0.45);
+    renderer.setArrangeRowCount(2);
     expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(2);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(2);
 
-    renderer.setArrangeWidthRatio(1);
+    renderer.setArrangeRowCount(3);
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(3);
+
+    renderer.setArrangeRowCount(1);
     expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(1);
+
+    // 超出成员数的行数夹到成员数。
+    renderer.setArrangeRowCount(99);
+    expect(internal(renderer).arrangeSession?.layout.rowCount).toBe(4);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(4);
+  });
+
+  it("maps slider positions to row counts through the perceptual curve", () => {
+    const { renderer } = arrangeRenderer(fourImages(), [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(1);
+    expect(renderer.interactionState.arrangeEditing?.rowCountPosition).toBe(0);
+
+    renderer.setArrangeRowPosition(0);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(1);
+
+    // 4 张图时 2 行停在总行程的 6/13 处（1→2 行的视觉变化最大，占行程最多）。
+    renderer.setArrangeRowPosition(6 / 13);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(2);
+    expect(renderer.interactionState.arrangeEditing?.rowCountPosition).toBeCloseTo(6 / 13);
+
+    renderer.setArrangeRowPosition(1);
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(4);
+    expect(renderer.interactionState.arrangeEditing?.rowCountPosition).toBe(1);
   });
 
   it("commits one undo entry on confirm and restores on cancel", () => {
@@ -1508,7 +1537,7 @@ describe("pin-board arrangement editing", () => {
     const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
 
     renderer.enterArrangeEdit();
-    renderer.setArrangeWidthRatio(0.45);
+    renderer.setArrangeRowCount(2);
     renderer.confirmArrangeEdit();
     expect(renderer.interactionState.arrangeEditing).toBeNull();
     expect(renderer.interactionState.dirty).toBe(true);
@@ -1522,7 +1551,7 @@ describe("pin-board arrangement editing", () => {
 
     // 再来一次并取消：位置、选中与脏标记完整复原，也不产生历史。
     renderer.enterArrangeEdit();
-    renderer.setArrangeWidthRatio(0);
+    renderer.setArrangeRowCount(4);
     renderer.cancelArrangeEdit();
     expect(images.map((image) => image.points)).toEqual(originals);
     expect(renderer.interactionState.arrangeEditing).toBeNull();
@@ -1594,26 +1623,36 @@ describe("pin-board arrangement editing", () => {
     expect(api.arrangeSession.center[1]).toBeCloseTo(startCenter[1] + 20);
     expect(api.arrangeSession.unifiedHeight).toBeCloseTo(100);
 
-    // 拖右上角手柄：以左下角为锚等比放大到 2 倍。
+    // 外框相对包围盒外扩 8 CSS 像素（本用例 1 世界单位 = 1 CSS 像素），
+    // 拖右上角手柄：以左下角外框角为锚等比放大到 2 倍，手柄全程贴着指针。
     const afterMove = api.arrangeSession.layout.bounds;
+    const framePadding = 8;
+    const frameBounds = {
+      minX: afterMove.minX - framePadding,
+      minY: afterMove.minY - framePadding,
+      maxX: afterMove.maxX + framePadding,
+      maxY: afterMove.maxY + framePadding,
+    };
     const screenQuad: [[number, number], [number, number], [number, number], [number, number]] = [
-      [afterMove.minX + 500, 500 - afterMove.maxY],
-      [afterMove.maxX + 500, 500 - afterMove.maxY],
-      [afterMove.maxX + 500, 500 - afterMove.minY],
-      [afterMove.minX + 500, 500 - afterMove.minY],
+      [frameBounds.minX + 500, 500 - frameBounds.maxY],
+      [frameBounds.maxX + 500, 500 - frameBounds.maxY],
+      [frameBounds.maxX + 500, 500 - frameBounds.minY],
+      [frameBounds.minX + 500, 500 - frameBounds.minY],
     ];
     api.selectionScreenQuad = screenQuad;
     const cornerScreen = screenQuad[1];
-    const cornerWorld: [number, number] = [afterMove.maxX, afterMove.maxY];
-    const anchor: [number, number] = [afterMove.minX, afterMove.minY];
+    const cornerWorld: [number, number] = [frameBounds.maxX, frameBounds.maxY];
+    const anchor: [number, number] = [frameBounds.minX, frameBounds.minY];
     const centerBefore = [...api.arrangeSession.center] as [number, number];
+    const startWidth = afterMove.maxX - afterMove.minX;
+    const startHeight = afterMove.maxY - afterMove.minY;
     expect(api.beginArrangePointer(
       { button: 0, clientX: cornerScreen[0], clientY: cornerScreen[1] } as PointerEvent,
       cornerWorld,
     )).toBe(true);
     const targetWorld: [number, number] = [
-      anchor[0] + (cornerWorld[0] - anchor[0]) * 2,
-      anchor[1] + (cornerWorld[1] - anchor[1]) * 2,
+      anchor[0] + startWidth * 2 + framePadding * 2,
+      anchor[1] + startHeight * 2 + framePadding * 2,
     ];
     api.moveArrangeTransformDrag(targetWorld, {
       clientX: cornerScreen[0] + 200,
@@ -1621,11 +1660,80 @@ describe("pin-board arrangement editing", () => {
     });
     api.finishInteraction(false);
     expect(api.arrangeSession.unifiedHeight).toBeCloseTo(200);
-    expect(api.arrangeSession.center[0]).toBeCloseTo(anchor[0] + (centerBefore[0] - anchor[0]) * 2);
-    expect(api.arrangeSession.center[1]).toBeCloseTo(anchor[1] + (centerBefore[1] - anchor[1]) * 2);
+    expect(api.arrangeSession.center[0]).toBeCloseTo(
+      anchor[0] + (startWidth * 2) / 2 + framePadding,
+    );
+    expect(api.arrangeSession.center[1]).toBeCloseTo(
+      anchor[1] + (startHeight * 2) / 2 + framePadding,
+    );
+    expect(api.arrangeSession.center[0]).toBeGreaterThan(centerBefore[0]);
+    expect(api.arrangeSession.center[1]).toBeGreaterThan(centerBefore[1]);
+    const scaled = api.arrangeSession.layout.bounds;
+    expect(scaled.maxX + framePadding).toBeCloseTo(targetWorld[0]);
+    expect(scaled.maxY + framePadding).toBeCloseTo(targetWorld[1]);
     // 只改预览：确认前不产生撤销记录，也不标脏。
     expect(renderer.interactionState.canUndo).toBe(false);
     expect(renderer.interactionState.dirty).toBe(false);
+  });
+
+  it("moves the whole arrangement from the padded margin around the frame", () => {
+    const images = fourImages();
+    const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
+    renderer.enterArrangeEdit();
+    const api = internal(renderer) as unknown as {
+      arrangeSession: {
+        center: [number, number];
+        unifiedHeight: number;
+        layout: { bounds: Bounds };
+      };
+      arrangeFrameBounds(bounds: Bounds): Bounds;
+      dragMode: string | null;
+      beginArrangePointer(event: PointerEvent, world: [number, number]): boolean;
+      moveArrangeTransformDrag(
+        world: [number, number],
+        pointer: { clientX: number; clientY: number },
+      ): void;
+      finishInteraction(allowTextEdit?: boolean, cancelled?: boolean): void;
+    };
+    const bounds = api.arrangeSession.layout.bounds;
+    // 外框比包围盒外扩一圈，判定范围再放宽到 16 CSS 像素。
+    expect(api.arrangeFrameBounds(bounds)).toEqual({
+      minX: bounds.minX - 8,
+      minY: bounds.minY - 8,
+      maxX: bounds.maxX + 8,
+      maxY: bounds.maxY + 8,
+    });
+    const startCenter = [...api.arrangeSession.center] as [number, number];
+    const startHeight = api.arrangeSession.unifiedHeight;
+    // 按在图片右侧外扩的空白里：不属于任何图片，但落在整体移动的判定范围内。
+    const marginWorld: [number, number] = [
+      bounds.maxX + 12,
+      (bounds.minY + bounds.maxY) / 2,
+    ];
+    expect(api.beginArrangePointer(
+      { button: 0, clientX: marginWorld[0] + 500, clientY: 500 - marginWorld[1] } as PointerEvent,
+      marginWorld,
+    )).toBe(true);
+    expect(api.dragMode).toBe("arrange-move");
+    api.moveArrangeTransformDrag(
+      [marginWorld[0] + 15, marginWorld[1] + 5],
+      { clientX: marginWorld[0] + 515, clientY: 500 - marginWorld[1] - 5 },
+    );
+    api.finishInteraction(false);
+    expect(api.arrangeSession.center[0]).toBeCloseTo(startCenter[0] + 15);
+    expect(api.arrangeSession.center[1]).toBeCloseTo(startCenter[1] + 5);
+    expect(api.arrangeSession.unifiedHeight).toBeCloseTo(startHeight);
+
+    // 超出判定范围（16 CSS 像素）就不再接管，避免误拦画布其它位置。
+    const movedBounds = api.arrangeSession.layout.bounds;
+    const outsideWorld: [number, number] = [
+      movedBounds.maxX + 17,
+      (movedBounds.minY + movedBounds.maxY) / 2,
+    ];
+    expect(api.beginArrangePointer(
+      { button: 0, clientX: outsideWorld[0] + 500, clientY: 500 - outsideWorld[1] } as PointerEvent,
+      outsideWorld,
+    )).toBe(false);
   });
 
   it("removes a member dropped outside the frame and leaves it at the drop position", () => {
@@ -1633,6 +1741,7 @@ describe("pin-board arrangement editing", () => {
     const { renderer } = arrangeRenderer(images, [1, 2, 3, 4]);
     const originalFirst = structuredClone(images[0].points);
     renderer.enterArrangeEdit();
+    renderer.setArrangeRowCount(4);
     const api = internal(renderer);
     const first = images[0];
     const startWorld: [number, number] = [first.points[0][0] + 50, first.points[0][1] - 50];
@@ -1655,6 +1764,9 @@ describe("pin-board arrangement editing", () => {
     expect(first.points[0][1]).toBeCloseTo(dropQuadBefore[0][1] + dropDelta[1]);
     expect(renderer.selectedImageIds()).toEqual([2, 3, 4]);
     expect(renderer.interactionState.arrangeEditing?.memberCount).toBe(3);
+    // 拖出后成员数从 4 减到 3，行数随之夹到 3。
+    expect(renderer.interactionState.arrangeEditing?.rowCount).toBe(3);
+    expect(api.arrangeSession?.rowCount).toBe(3);
 
     renderer.cancelArrangeEdit();
     expect(first.points).toEqual(originalFirst);
