@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::error::AppError;
+use crate::error::{keys, AppError};
 use crate::{
     app::{command_runtime::CommandContext, scheduling::TaskKind},
     library::{
@@ -44,12 +44,16 @@ pub(crate) fn move_to_internal(
     // 作品作用域留空：作品根锁由 usecase 内部显式持有，并在删源前释放，
     // 否则仍在持有的锁库会让源文件夹永远判不空。
     context.run_foreground_task(None, None, TaskKind::Generic, |session| {
-        context.report_progress("正在复制作品文件", 0, 1000);
+        context.report_progress(keys::progress::external_artworks::COPYING_FILES, 0, 1000);
         let report =
             library::move_external_artwork_to_internal(session.root(), artwork_id, || {
                 context.is_cancelled()
             })?;
-        context.report_progress("作品已转到库内", 1000, 1000);
+        context.report_progress(
+            keys::progress::external_artworks::MOVED_TO_LIBRARY,
+            1000,
+            1000,
+        );
         Ok(report)
     })
 }

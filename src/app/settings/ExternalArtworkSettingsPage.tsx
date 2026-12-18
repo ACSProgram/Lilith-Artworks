@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
 import { formatBytes } from "../../shared/format";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
 import { SettingsOperationProgress } from "../SettingsOperationProgress";
 import type { RepositoryMaintenance } from "../useRepositoryMaintenance";
@@ -140,7 +141,7 @@ export function ExternalArtworkSettingsPage({
                   {artwork.schemaVersion != null ? `作品库 v${artwork.schemaVersion} · ` : ""}
                   {artwork.state === "ready"
                     ? `${formatBytes(artwork.managedBytes ?? 0)} · ${artwork.managedFiles ?? 0} 个作品文件`
-                    : artwork.detail ?? "作品库不可用"}
+                    : translateUiText(artwork.detail) || "作品库不可用"}
                   {artwork.otherEntries != null && artwork.otherEntries > 0
                     ? ` · 另有 ${artwork.otherEntries} 个其它文件，不参与备份与转到库内`
                     : ""}
@@ -180,7 +181,7 @@ export function ExternalArtworkSettingsPage({
           </small>
           {lastExternalRelocation.failed.map((failure) => (
             <small key={failure.artworkId} className="is-danger-text">
-              {failure.title}：{failure.reason}
+              {failure.title}：{translateUiText(failure.reason)}
             </small>
           ))}
           {lastExternalRelocation.unmatchedCandidates.map((path) => (
@@ -188,7 +189,7 @@ export function ExternalArtworkSettingsPage({
           ))}
           {lastExternalRelocation.unreadableCandidates.map((candidate) => (
             <small key={candidate.path} className="is-danger-text">
-              无法读取的文件夹：{candidate.path}（{candidate.reason}）
+              无法读取的文件夹：{candidate.path}（{translateUiText(candidate.reason)}）
             </small>
           ))}
         </div>
@@ -200,7 +201,7 @@ export function ExternalArtworkSettingsPage({
           <small>
             {lastExternalMove.files} 个文件 · {formatBytes(lastExternalMove.bytes)}
             {lastExternalMove.cleanupError
-              ? ` · 源文件夹清理未完成：${lastExternalMove.cleanupError}`
+              ? ` · 源文件夹清理未完成：${translateUiText(lastExternalMove.cleanupError)}`
               : lastExternalMove.cleanupPending
                 ? " · 源文件夹剩余数据待清理"
                 : ""}

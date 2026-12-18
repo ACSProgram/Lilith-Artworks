@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import { formatBytes } from "../shared/format";
+import { translateUiText, type UiText } from "../shared/i18n/uiText";
 import { SettingsOperationProgress } from "./SettingsOperationProgress";
 import type {
   ExternalArtworkStorage,
@@ -57,7 +58,7 @@ interface RepositoryStoragePanelProps {
   scanning: boolean;
   cancelPending: boolean;
   busy: boolean;
-  busyLabel: string | null;
+  busyLabel: UiText | null;
   runtime: BackupRuntimeStatus | null;
   onRefresh: () => void;
   onScan: () => void;
@@ -195,7 +196,7 @@ export function RepositoryStoragePanel({
           <small>只读统计。库内记录、库外记录和磁盘实际占用分开显示，不会自动合并。</small>
           {busy && (
             <small className="storage-busy-note" role="status">
-              当前任务：{busyLabel ?? "已有备份操作正在运行"}
+              当前任务：{translateUiText(busyLabel) || "已有备份操作正在运行"}
             </small>
           )}
         </div>
@@ -511,7 +512,7 @@ export function RepositoryStoragePanel({
                         <span>
                           {usage.unavailableReason === null
                             ? `作品数据 ${formatBytes(usage.managedBytes ?? 0)}`
-                            : usage.unavailableReason}
+                            : translateUiText(usage.unavailableReason)}
                           {usage.unavailableReason === null && (usage.otherEntries ?? 0) > 0
                             ? ` · 另有 ${usage.otherEntries} 个其它文件`
                             : ""}

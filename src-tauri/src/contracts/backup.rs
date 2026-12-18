@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::cancel::CancelToken;
 use crate::error::AppError;
+use crate::i18n::UiKey;
 
 /// 灾备副本的完整性校验结果。计数只用于报告，不改变 manifest 的逐文件摘要。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -30,6 +31,6 @@ pub(crate) trait RepositoryIntegrityProvider: Send + Sync {
         &self,
         root: &Path,
         cancel: &CancelToken,
-        progress: &mut dyn FnMut(&str, u64, u64),
+        progress: &mut dyn FnMut(UiKey, u64, u64),
     ) -> Result<BackupIntegrityReport, AppError>;
 }

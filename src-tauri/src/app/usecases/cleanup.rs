@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::error::{keys, AppError};
 use crate::{app::command_runtime::CommandContext, cleanup};
 
 pub(crate) fn list_pending(
@@ -23,11 +23,13 @@ pub(crate) fn scan_unreferenced(
     context: &CommandContext,
 ) -> Result<Vec<cleanup::ScanCandidate>, AppError> {
     context.run_write(|session| {
-        context.report_progress("正在扫描垃圾文件", 0, 0);
+        context.report_progress(keys::progress::cleanup::SCAN_UNREFERENCED, 0, 0);
         cleanup::scan_unreferenced(
             session.root(),
             || context.is_cancelled(),
-            |current, total| context.report_progress("正在扫描垃圾文件", current, total),
+            |current, total| {
+                context.report_progress(keys::progress::cleanup::SCAN_UNREFERENCED, current, total)
+            },
         )
     })
 }

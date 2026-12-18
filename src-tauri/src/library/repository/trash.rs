@@ -971,13 +971,16 @@ mod tests {
         fs::rename(&directory, &unplugged).unwrap();
         let failed = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
         assert_eq!(failed.failures.len(), 1, "{failed:?}");
-        assert!(failed.failures[0].error.contains("不可达"), "{failed:?}");
+        assert!(
+            failed.failures[0].error.to_string().contains("不可达"),
+            "{failed:?}"
+        );
         let pending = crate::cleanup::list_pending(&fixture.root).unwrap();
         assert_eq!(pending.len(), 1, "不可达不能按成功出队");
         assert!(pending[0]
             .last_error
-            .as_deref()
-            .is_some_and(|error| error.contains("不可达")));
+            .as_ref()
+            .is_some_and(|error| error.to_string().contains("不可达")));
 
         fs::rename(&unplugged, &directory).unwrap();
         let retried = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();

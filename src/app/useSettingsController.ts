@@ -19,6 +19,7 @@ import {
   type DiagnosticsStatus,
 } from "../shared/diagnostics";
 import { errorMessage } from "../shared/errors";
+import { translateUiText } from "../shared/i18n/uiText";
 import type { Notify } from "../shared/notice";
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
 import type {
@@ -115,7 +116,7 @@ export function useSettingsController(notify: Notify): SettingsController {
       const nextSnapshot = await appApi.getSettings();
       setSnapshot(nextSnapshot);
       setDraft(nextSnapshot.settings);
-      if (nextSnapshot.warning) notify(nextSnapshot.warning, "warning");
+      if (nextSnapshot.warning) notify(translateUiText(nextSnapshot.warning), "warning");
       else notify(null);
     } catch (error) {
       notify(errorMessage(error));

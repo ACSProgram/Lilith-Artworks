@@ -211,9 +211,9 @@ fn memory_allowance(edge: u32) -> u64 {
 fn g3_publish_cancellation_at_each_stage_is_clean() {
     let fixture = Fixture::new();
     for (label, stage) in [
-        ("render", "认证渲染"),
-        ("encode", "认证编码"),
-        ("sign", "认证签名"),
+        ("render", "auth.render"),
+        ("encode", "auth.encode"),
+        ("sign", "auth.sign"),
     ] {
         fixture.enter_publication(&fixture.artifact).expect_ok();
         assert_eq!(

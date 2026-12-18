@@ -24,6 +24,7 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::storage;
 
 use super::fingerprint::{DatabaseFingerprint, PayloadFingerprint};
@@ -64,7 +65,7 @@ pub(crate) enum CommitAuthorization {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpgradeFailure {
     pub(crate) artwork_id: String,
-    pub(crate) reason: String,
+    pub(crate) reason: UiText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +405,28 @@ mod tests {
         );
         state.phase = phase;
         state
+    }
+
+    #[test]
+    fn legacy_string_failure_reason_deserializes_as_legacy_text() {
+        let mut state = minimal_state("legacy", UpgradePhase::AwaitingDecision);
+        state.failed.push(UpgradeFailure {
+            artwork_id: "art-1".into(),
+            reason: UiText::keyed(keys::errors::common::UNKNOWN),
+        });
+        // 新格式以 keyed 对象往返。
+        let round_trip: UpgradeState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(round_trip.failed, state.failed);
+        assert!(round_trip.failed[0].reason.is_keyed());
+        // 旧 state.json 的明文 reason 仍可读成 Legacy。
+        let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy["failed"] = serde_json::json!([
+            { "artworkId": "art-1", "reason": "旧格式失败原因" }
+        ]);
+        let decoded: UpgradeState = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.failed.len(), 1);
+        assert_eq!(decoded.failed[0].reason, UiText::legacy("旧格式失败原因"));
     }
 
     #[test]

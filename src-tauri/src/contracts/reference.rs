@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiKey;
 use rusqlite::Connection;
 
 /// 受管理文件的所有者类别。用于清理引用复查时标注「谁还在引用这条路径」。
@@ -52,7 +53,7 @@ pub(crate) struct ManagedFile {
 pub(crate) struct ScanCandidateFile {
     pub(crate) path: PathBuf,
     pub(crate) logical_path: Option<String>,
-    pub(crate) reason: &'static str,
+    pub(crate) reason: UiKey,
 }
 
 /// 列出 `directory` 的直属普通文件，把 `accept` 认可的文件记为扫描候选。
@@ -61,7 +62,7 @@ pub(crate) struct ScanCandidateFile {
 /// 不跟随符号链接，指向文件的链接不会被当成普通文件。
 pub(crate) fn collect_candidate_files(
     directory: &Path,
-    reason: &'static str,
+    reason: UiKey,
     accept: impl Fn(&str) -> bool,
     files: &mut Vec<ScanCandidateFile>,
 ) -> Result<(), AppError> {
@@ -116,7 +117,7 @@ pub(crate) fn collect_candidate_files(
 #[derive(Debug, Clone)]
 pub(crate) struct RedundantFile {
     pub(crate) path: String,
-    pub(crate) reason: &'static str,
+    pub(crate) reason: UiKey,
 }
 
 /// 一个领域对受管理文件清单与文件布局的公开视图。
@@ -202,7 +203,7 @@ impl ReferenceInventories {
     pub(crate) fn collect_redundant(
         &self,
         connection: &Connection,
-    ) -> Result<HashMap<String, &'static str>, AppError> {
+    ) -> Result<HashMap<String, UiKey>, AppError> {
         let mut redundant = HashMap::new();
         for inventory in &self.inventories {
             for file in inventory.redundant_targets(connection)? {

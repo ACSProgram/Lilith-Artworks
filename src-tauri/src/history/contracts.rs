@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::error::AppError;
+use crate::error::{keys, AppError};
 use crate::{
     contracts::{
         collect_candidate_files, ManagedFile, ManagedFileOwner, RedundantFile, ReferenceInventory,
@@ -69,13 +69,13 @@ impl ReferenceInventory for HistoryReferenceInventory {
     ) -> Result<(), AppError> {
         collect_candidate_files(
             &artwork_directory.join("snapshots"),
-            "历史快照未被引用",
+            keys::errors::cleanup::candidates::HISTORY_SNAPSHOT_UNREFERENCED,
             is_snapshot_name,
             files,
         )?;
         collect_candidate_files(
             &artwork_directory.join("deltas"),
-            "历史增量未被引用",
+            keys::errors::cleanup::candidates::HISTORY_DELTA_UNREFERENCED,
             is_delta_name,
             files,
         )?;
@@ -84,7 +84,7 @@ impl ReferenceInventory for HistoryReferenceInventory {
         // 进程被强杀或断电时残留，且永远不会进入引用清单。
         collect_candidate_files(
             &artwork_directory.join("temp"),
-            "备份或恢复中断后残留的临时文件",
+            keys::errors::cleanup::candidates::INTERRUPTED_TEMP_FILE,
             is_scratch_name,
             files,
         )
@@ -116,9 +116,9 @@ impl ReferenceInventory for HistoryReferenceInventory {
             files.push(RedundantFile {
                 path,
                 reason: if kind == 0 {
-                    "检查点已持有快照，冗余增量"
+                    keys::errors::cleanup::redundant::CHECKPOINT_SNAPSHOT_EDGE_DELTA
                 } else {
-                    "节点已持有快照，遗留增量记录"
+                    keys::errors::cleanup::redundant::NODE_SNAPSHOT_LEGACY_DELTA
                 },
             });
         }
@@ -255,7 +255,10 @@ mod tests {
 
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, residue);
-        assert_eq!(files[0].reason, "备份或恢复中断后残留的临时文件");
+        assert_eq!(
+            files[0].reason,
+            keys::errors::cleanup::candidates::INTERRUPTED_TEMP_FILE
+        );
         assert!(!is_scratch_name(".tmp"));
     }
 }

@@ -5,6 +5,7 @@ use tauri::AppHandle;
 
 use super::error::CommandErrorSummary;
 use super::types::OperationDomain;
+use crate::i18n::{UiKey, UiText};
 
 /// `AppEvent` 契约版本。v1 的信封字段与事件语义冻结：后续只能追加可选字段，
 /// 新事件类型以独立版本号引入。
@@ -74,6 +75,9 @@ pub(crate) struct AppEvent {
     pub(crate) domain: Option<OperationDomain>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) phase: Option<String>,
+    /// 进度阶段的结构化文本；与冻结的中文 `phase` 并存，供按语言渲染。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) phase_text: Option<UiText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) current: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +109,7 @@ impl AppEvent {
             operation_id,
             domain,
             phase: None,
+            phase_text: None,
             current: None,
             total: None,
             cancellable,
@@ -169,11 +174,11 @@ pub(crate) type SharedEventSink = Arc<dyn EventSink>;
 /// 额外的进度观察者。GUI 不需要它（事件与运行状态已足够）；无头入口用它将
 /// use-case 的进度原样写成 `stage` marker，保持压力测试的检查点语义。
 pub(crate) trait OperationObserver: Send + Sync {
-    fn progress(&self, label: &str, current: u64, total: u64);
+    fn progress(&self, key: UiKey, current: u64, total: u64);
 }
 
 pub(crate) struct NoopObserver;
 
 impl OperationObserver for NoopObserver {
-    fn progress(&self, _label: &str, _current: u64, _total: u64) {}
+    fn progress(&self, _key: UiKey, _current: u64, _total: u64) {}
 }

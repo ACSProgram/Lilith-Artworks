@@ -15,12 +15,14 @@ pub(crate) use contracts::HistoryReferenceInventory;
 pub(crate) use deletion_repository::{
     delete_branch, delete_subtree_prechecked, preflight_subtree_deletion, reset_artwork_history,
 };
+#[cfg(test)]
+pub(crate) use model::VERIFY_UNVERIFIABLE_MARKER;
 pub(crate) use model::{
-    classify_verify_failure, ArtworkBranch, ArtworkHistory, BackupDisableNoticeTarget,
+    classify_verify_issue, ArtworkBranch, ArtworkHistory, BackupDisableNoticeTarget,
     BranchDeletion, BranchRecord, CheckMode, CompactionTarget, ForkBranchRequest, HistoryCommit,
     HistoryDeletion, HistoryNode, HistoryRecord, NodePreview, NodeVerifyIssue,
     RenameHistoryNodeRequest, ScheduledBranch, SourceBaseline, UpdateBranchBackupRequest,
-    VerifyChainNode, VerifyNodeTarget, VERIFY_MISSING_MARKER, VERIFY_UNVERIFIABLE_MARKER,
+    VerifyChainNode, VerifyNodeTarget,
 };
 pub(crate) use repository::{
     apply_compaction, artwork_directory, checkpoint_snapshot_holder, commit, compaction_target,

@@ -138,7 +138,7 @@ pub(crate) fn delete_subtree(
         // 预检必须在固化父节点检查点之前完成：被拒绝的删除请求不应留下检查点。
         let preflight = history::preflight_subtree_deletion(&handle, history_id, branch_id)?;
         if let Some(parent_id) = target.parent_id.as_deref() {
-            context.report_progress("正在固化保留历史", 0, 1);
+            context.report_progress(keys::progress::backup::FREEZE_RETAINED, 0, 1);
             backup::restore::ensure_checkpoint_with_progress(
                 session.root(),
                 artwork_id,
@@ -150,7 +150,7 @@ pub(crate) fn delete_subtree(
             .map_err(|error| {
                 context.cancelled_or(keys::errors::app::usecases::backup::DELETE_CANCELLED, error)
             })?;
-            context.report_progress("正在删除历史节点", 1, 1);
+            context.report_progress(keys::progress::backup::DELETE_NODES, 1, 1);
         }
         let deletion =
             history::delete_subtree_prechecked(&handle, history_id, branch_id, &preflight)?;
@@ -197,7 +197,7 @@ pub(crate) fn set_checkpoint(
         };
         let mut rebuilt: Option<(String, u64)> = None;
         if plan.existing_delta.is_none() {
-            context.report_progress("正在重建检查点增量", 0, 0);
+            context.report_progress(keys::progress::backup::REBUILD_CHECKPOINT_DELTA, 0, 0);
             rebuilt = Some(
                 backup::restore::build_reverse_delta(
                     session.root(),
@@ -226,9 +226,9 @@ pub(crate) fn set_checkpoint(
         );
         match result {
             Ok(Some(cleanup_ids)) => {
-                context.report_progress("正在释放检查点并恢复增量统计", 0, 1);
+                context.report_progress(keys::progress::backup::RELEASE_CHECKPOINT, 0, 1);
                 cleanup::replay(root, &cleanup_ids);
-                context.report_progress("检查点已取消", 1, 1);
+                context.report_progress(keys::progress::backup::CHECKPOINT_CANCELLED, 1, 1);
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -270,21 +270,33 @@ pub(crate) fn scrub_repository(
     // 只读命令不得变成写者的原则不再适用于这个入口。
     context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
         let root = session.root();
-        context.report_progress("正在检查历史文件", 0, 0);
+        context.report_progress(keys::progress::backup::CHECK_HISTORY_FILES, 0, 0);
         let history_nodes = backup::scrub_history(root, context.cancel(), |current, total| {
-            context.report_progress("正在检查历史文件", current, total)
+            context.report_progress(keys::progress::backup::CHECK_HISTORY_FILES, current, total)
         })?;
-        context.report_progress("正在检查发布文件", 0, 0);
+        context.report_progress(keys::progress::backup::CHECK_PUBLICATION_FILES, 0, 0);
         let controlled = authenticity::scrub_controlled_files(
             root,
             || context.is_cancelled(),
-            |current, total| context.report_progress("正在检查发布文件", current, total),
+            |current, total| {
+                context.report_progress(
+                    keys::progress::backup::CHECK_PUBLICATION_FILES,
+                    current,
+                    total,
+                )
+            },
         )?;
-        context.report_progress("正在检查画板图片", 0, 0);
+        context.report_progress(keys::progress::backup::CHECK_PIN_BOARD_IMAGES, 0, 0);
         let board_dds = pin_board::scrub::scrub_board_dds(
             root,
             || context.is_cancelled(),
-            |current, total| context.report_progress("正在检查画板图片", current, total),
+            |current, total| {
+                context.report_progress(
+                    keys::progress::backup::CHECK_PIN_BOARD_IMAGES,
+                    current,
+                    total,
+                )
+            },
         )?;
         Ok(RepositoryScrubReport {
             history_nodes,
@@ -308,12 +320,18 @@ pub(crate) fn scrub_history_and_controlled(
     context.run_foreground_task(None, None, TaskKind::RepositoryScan, |session| {
         let root = session.root();
         let nodes = backup::scrub_history(root, context.cancel(), |current, total| {
-            context.report_progress("全库扫描", current, total)
+            context.report_progress(keys::progress::backup::FULL_SCAN, current, total)
         })?;
         let (final_artifacts, certification_records) = authenticity::scrub_controlled_files(
             root,
             || context.is_cancelled(),
-            |current, total| context.report_progress("认证受控文件检查", current, total),
+            |current, total| {
+                context.report_progress(
+                    keys::progress::backup::CHECK_CERTIFICATION_FILES,
+                    current,
+                    total,
+                )
+            },
         )?;
         Ok((nodes, final_artifacts, certification_records))
     })
@@ -325,7 +343,7 @@ pub(crate) fn create_repository_backup(
     options: &backup::RepositoryBackupOptions,
 ) -> Result<backup::RepositoryBackupReport, AppError> {
     context.run_foreground_task(None, None, TaskKind::RepositoryBackup, |session| {
-        context.report_progress("正在准备备份", 0, 1000);
+        context.report_progress(keys::progress::backup::PREPARING, 0, 1000);
         let report = backup::create_repository_backup(
             session.root(),
             destination_parent,

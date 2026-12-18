@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{UiKey, UiText};
 use crate::platform::path::{
     display_path, equivalence_key, path_namespace, source_path_key, storage_root_key, PathNamespace,
 };
@@ -624,7 +625,7 @@ pub(crate) fn external_artwork_records(
 /// 不可用原因直接面向界面：文件夹不在、作品库不在与读不到分开说，用户才能分清
 /// “盘没插”和“库丢了”。只有探针通过的根才统计占用，避免对不可达的盘做遍历。
 pub(crate) struct ExternalArtworkProbe {
-    pub(crate) unavailable_reason: Option<String>,
+    pub(crate) unavailable_reason: Option<UiText>,
     pub(crate) usage: Option<ManagedUsage>,
 }
 
@@ -632,11 +633,15 @@ pub(crate) fn probe_external_artwork_root(artwork_root: &Path) -> ExternalArtwor
     let unavailable_reason = match probe_artwork_root(artwork_root) {
         Ok(()) => None,
         Err(error) if artwork_root_unreachable(&error) => Some(if artwork_root.is_dir() {
-            format!("作品库不在（缺少 {}）", ARTWORK_DATABASE_NAME)
+            UiText::keyed(keys::errors::storage::probe_external_artwork_root::MISSING_DATABASE)
+                .with_param("database", ARTWORK_DATABASE_NAME)
         } else {
-            "作品文件夹不在（盘可能未连接）".to_owned()
+            UiText::keyed(keys::errors::storage::probe_external_artwork_root::MISSING_FOLDER)
         }),
-        Err(error) => Some(format!("无法读取作品文件夹：{error}")),
+        Err(error) => Some(
+            UiText::keyed(keys::errors::storage::probe_external_artwork_root::UNREADABLE)
+                .with_param("error", error),
+        ),
     };
     let usage = unavailable_reason
         .is_none()
@@ -1104,7 +1109,7 @@ pub(crate) fn database_error(error: rusqlite::Error) -> AppError {
 
 /// 数据库错误按分类映射：锁冲突是可重试的 `repository_busy`，其余保持内部错误。
 /// `key` 决定用户文案模板，参数统一为 `{error}`。
-pub(crate) fn database_error_with_key(error: rusqlite::Error, key: crate::i18n::UiKey) -> AppError {
+pub(crate) fn database_error_with_key(error: rusqlite::Error, key: UiKey) -> AppError {
     let busy = matches!(
         &error,
         rusqlite::Error::SqliteFailure(inner, _)
@@ -1177,11 +1182,15 @@ pub(crate) fn validate_repository_relative_path(value: &str) -> Result<(), AppEr
 /// 取消；网络位置会在这一步静默向远端主机发起认证，设备命名空间则是另一类对象。
 /// 返回 `Some(原因)` 表示该分支不参与自动备份：跳过它，并把原因写进分支记录，
 /// 与「未选择工作文件的分支不参与自动备份」沿用同一条口径。
-pub(crate) fn unattended_source_path_rejection(value: &str) -> Option<String> {
+pub(crate) fn unattended_source_path_rejection(value: &str) -> Option<UiText> {
     match path_namespace(value) {
         PathNamespace::Local => None,
-        PathNamespace::Network => Some("工作文件位于网络位置，已跳过自动备份".into()),
-        PathNamespace::Device => Some("工作文件位于设备命名空间，已跳过自动备份".into()),
+        PathNamespace::Network => Some(UiText::keyed(
+            keys::errors::storage::unattended_source_path_rejection::NETWORK,
+        )),
+        PathNamespace::Device => Some(UiText::keyed(
+            keys::errors::storage::unattended_source_path_rejection::DEVICE,
+        )),
     }
 }
 
@@ -1706,9 +1715,9 @@ mod tests {
     fn unattended_paths_skip_network_and_device_namespaces() {
         assert!(unattended_source_path_rejection(r"C:\work\artwork.psd").is_none());
         let network = unattended_source_path_rejection(r"\\nas\share\artwork.psd").unwrap();
-        assert!(network.contains("网络位置"), "{network}");
+        assert!(network.to_string().contains("网络位置"), "{network}");
         let device = unattended_source_path_rejection(r"\\.\PhysicalDrive0").unwrap();
-        assert!(device.contains("设备命名空间"), "{device}");
+        assert!(device.to_string().contains("设备命名空间"), "{device}");
     }
 
     #[test]

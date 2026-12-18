@@ -217,7 +217,7 @@ pub(crate) fn delete_branch(
 ) -> Result<history::ArtworkHistory, AppError> {
     context.run_write_artwork(Some(branch_id), artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
-        context.report_progress("正在删除分支历史", 0, 1);
+        context.report_progress(keys::progress::history::DELETE_BRANCH, 0, 1);
         let deletion = history::delete_branch(&handle, branch_id)?;
         if deletion.artwork_id != artwork_id {
             return Err(AppError::internal(
@@ -227,7 +227,7 @@ pub(crate) fn delete_branch(
         // 已无引用的历史文件已在删除事务内入队，提交成功后单遍重放；
         // 删除失败只留队列可重试，不改变分支删除的成功语义。
         cleanup::replay(session.root(), &deletion.cleanup_ids);
-        context.report_progress("分支删除完成", 1, 1);
+        context.report_progress(keys::progress::history::BRANCH_DELETED, 1, 1);
         history::list(&handle)
     })
 }
@@ -244,12 +244,12 @@ pub(crate) fn reset_artwork_history(
     let result = context.run_write_artwork(None, artwork_id, |session| {
         let handle = super::artwork_handle(session, artwork_id)?;
         let root = session.root();
-        context.report_progress("正在清空作品历史", 0, 2);
+        context.report_progress(keys::progress::history::RESET_ARTWORK, 0, 2);
         let cleanup_ids = history::reset_artwork_history(&handle, quick_default)?;
         // 与分支删除一致：文件清理失败只留队列可重试，不改变重置本身的成功语义。
-        context.report_progress("正在清理历史文件", 1, 2);
+        context.report_progress(keys::progress::history::CLEANING_FILES, 1, 2);
         cleanup::replay(root, &cleanup_ids);
-        context.report_progress("作品历史已重置", 2, 2);
+        context.report_progress(keys::progress::history::ARTWORK_RESET, 2, 2);
         history::list(&handle)
     });
     context.backup_state().wake_scheduler();
@@ -278,7 +278,9 @@ pub(crate) fn reverify_branch(
                 artwork_id,
                 branch_id,
                 context.cancel(),
-                |current, total| context.report_progress("正在校验分支历史", current, total),
+                |current, total| {
+                    context.report_progress(keys::progress::history::VERIFY_BRANCH, current, total)
+                },
             ) {
                 Ok(total) => total,
                 Err(error) => {
@@ -290,7 +292,7 @@ pub(crate) fn reverify_branch(
                     return Err(error);
                 }
             };
-            context.report_progress("分支校验完成", total, total);
+            context.report_progress(keys::progress::history::BRANCH_VERIFIED, total, total);
             history::list(&handle)
         },
     );

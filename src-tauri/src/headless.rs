@@ -35,10 +35,11 @@ use crate::{
     authenticity::{self, AuthenticityState, PathAuthorization},
     backup::BackupState,
     error::{keys, AppError, ErrorCode},
-    i18n::UiText,
+    i18n::{UiKey, UiText},
     library,
     platform::process::peak_memory_bytes,
     repository_lock,
+    stage_markers::STAGE_COMMIT_UNCOMMITTED,
 };
 
 const EXIT_OK: i32 = 0;
@@ -79,7 +80,7 @@ static INTERLOCK: OnceLock<Interlock> = OnceLock::new();
 pub(crate) fn commit_marker() -> bool {
     match INTERLOCK.get() {
         Some(interlock) => {
-            interlock.stage("事务已写入，尚未提交");
+            interlock.stage(STAGE_COMMIT_UNCOMMITTED);
             interlock.checkpoint()
         }
         None => false,
@@ -89,8 +90,8 @@ pub(crate) fn commit_marker() -> bool {
 /// 认证流水线的取消检查点（渲染 / 编码 / 签名）。
 ///
 /// 与 [`commit_marker`] 同一范式，是三处为测试而触及产品代码的标记点中的**第二处**：
-/// 调用点在领域函数 `authenticity::rendition` 内部、由 `feature = "headless"` 门控，
-/// 发布产物中不存在，GUI 路径行为逐位不变。
+/// 领域函数经 `authenticity::rendition::auth_checkpoint` 包装，在 `feature = "headless"`
+/// 构建里才进入本函数；发布产物中不存在，GUI 路径行为逐位不变。
 /// 返回「此刻是否已请求取消」，调用方据此放弃发布。
 pub(crate) fn auth_checkpoint(stage: &str) -> bool {
     match INTERLOCK.get() {
@@ -750,7 +751,8 @@ impl Interlock {
     /// 进度回调在热路径上逐块触发（一次大文件恢复可达十万次），逐次写标记行会
     /// 让标记文件随处理字节数膨胀，而压测的轮询每次都要整文件重读。`last_stage`
     /// 仍每块刷新，检查点行因此带着最新进度。
-    fn progress_stage(&self, label: &str, current: u64, total: u64) {
+    fn progress_stage(&self, key: UiKey, current: u64, total: u64) {
+        let label = key.as_str();
         if let Ok(mut stage) = self.last_stage.lock() {
             *stage = format!("{label} {current}/{total}");
         }
@@ -852,8 +854,8 @@ impl HeadlessRuntime {
     }
 
     /// 不走协调器的命令（升级执行器自己管理维护租约）也复用同一份进度与取消来源。
-    fn progress(&self, label: &str, current: u64, total: u64) {
-        self.observer.progress(label, current, total);
+    fn progress(&self, key: UiKey, current: u64, total: u64) {
+        self.observer.progress(key, current, total);
     }
 
     fn cancel(&self) -> CancelToken {
@@ -866,8 +868,8 @@ struct HeadlessObserver {
 }
 
 impl OperationObserver for HeadlessObserver {
-    fn progress(&self, label: &str, current: u64, total: u64) {
-        self.interlock.progress_stage(label, current, total);
+    fn progress(&self, key: UiKey, current: u64, total: u64) {
+        self.interlock.progress_stage(key, current, total);
     }
 }
 
@@ -953,8 +955,8 @@ fn upgrade_repository(options: &Options, runtime: &HeadlessRuntime) -> Result<Va
         take_over_expired_lease: options.flag("take-over-expired-maintenance")?,
         cleanup_old_root: options.flag("cleanup-old-root")?,
     };
-    let progress = |label: &str, current: u64, total: u64| {
-        runtime.progress(label, current, total);
+    let progress = |key: UiKey, current: u64, total: u64| {
+        runtime.progress(key, current, total);
     };
     log::info!(
         "headless upgrade started: repository={}, action={:?}",

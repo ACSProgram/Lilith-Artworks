@@ -8,6 +8,7 @@ import type {
   UpgradeReport,
 } from "../types";
 import { errorMessage } from "../../shared/errors";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { setRuntimeEventRepositoryKey, useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import { preparePinBoardRuntimeChange } from "../../modules/pin-board/lifecycle";
 
@@ -112,7 +113,7 @@ export function useStartupController(): StartupController {
         setBackupOperationId(event.operationId);
       }
       if (event.type === "operationProgress") {
-        setProgress({ label: event.phase ?? "正在备份仓库", current: event.current ?? 0, total: event.total ?? 0 });
+        setProgress({ label: translateUiText(event.phaseText) || event.phase || "正在备份仓库", current: event.current ?? 0, total: event.total ?? 0 });
       }
       if (event.type === "operationFinished") setProgress(null);
     }
@@ -122,7 +123,7 @@ export function useStartupController(): StartupController {
     }
     if (event.type === "operationProgress") {
       setProgress({
-        label: event.phase ?? "正在升级",
+        label: translateUiText(event.phaseText) || event.phase || "正在升级",
         current: event.current ?? 0,
         total: event.total ?? 0,
       });
@@ -140,7 +141,7 @@ export function useStartupController(): StartupController {
         const task = runtime.tasks?.find((item) => item.kind === "repositoryBackup" && item.repositoryMaintenance);
         if (!disposed && task) {
           setBackupOperationId((current) => current ?? task.operationId);
-          setProgress({ label: task.progressLabel ?? "正在准备备份", current: task.progressCurrent, total: task.progressTotal });
+          setProgress({ label: translateUiText(task.progressLabel) || "正在准备备份", current: task.progressCurrent, total: task.progressTotal });
         }
       } catch { /* Operation result remains authoritative. */ }
     };

@@ -8,10 +8,11 @@ use std::{collections::HashMap, path::Path};
 use rusqlite::params;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{decode_stored, encode_stored, UiText};
 use crate::storage::{self, ArtworkHandle};
 
 use super::{
-    classify_verify_failure, ArtworkScheduleSummary, NodeVerifyIssue, VerifyChainNode,
+    classify_verify_issue, ArtworkScheduleSummary, NodeVerifyIssue, VerifyChainNode,
     VerifyNodeTarget,
 };
 
@@ -466,11 +467,15 @@ impl VerificationWriter {
         })
     }
 
-    pub(crate) fn record_error(&mut self, history_id: &str, error: &str) -> Result<(), AppError> {
+    pub(crate) fn record_error(
+        &mut self,
+        history_id: &str,
+        error: &UiText,
+    ) -> Result<(), AppError> {
         self.push(PendingVerification {
             history_id: history_id.to_owned(),
             verified_ms: None,
-            verify_error: Some(error.to_owned()),
+            verify_error: Some(encode_stored(error)),
         })
     }
 
@@ -560,7 +565,7 @@ pub(crate) fn mark_node_verified(
 pub(crate) fn mark_node_verify_error(
     handle: &ArtworkHandle,
     history_id: &str,
-    error: &str,
+    error: &UiText,
 ) -> Result<(), AppError> {
     record_node_verification(handle, history_id, None, Some(error))
 }
@@ -572,13 +577,14 @@ fn record_node_verification(
     handle: &ArtworkHandle,
     history_id: &str,
     verified_ms: Option<i64>,
-    error: Option<&str>,
+    error: Option<&UiText>,
 ) -> Result<(), AppError> {
+    let stored = error.map(encode_stored);
     let changed = handle
         .open_data()?
         .execute(
             "UPDATE history_nodes SET verified_ms = ?2, verify_error = ?3 WHERE id = ?1",
-            params![history_id, verified_ms, error],
+            params![history_id, verified_ms, stored],
         )
         .map_err(storage::database_error)?;
     if changed == 0 {
@@ -592,7 +598,7 @@ fn record_node_verification(
 
 pub(crate) struct NodeVerificationState {
     parent_id: Option<String>,
-    verify_error: Option<String>,
+    verify_error: Option<UiText>,
     verified_ms: Option<i64>,
 }
 
@@ -608,11 +614,12 @@ pub(crate) fn node_verification_states(
         .map_err(storage::database_error)?;
     let states = statement
         .query_map([artwork_id], |row| {
+            let raw: Option<String> = row.get(2)?;
             Ok((
                 row.get::<_, String>(0)?,
                 NodeVerificationState {
                     parent_id: row.get(1)?,
-                    verify_error: row.get(2)?,
+                    verify_error: raw.as_deref().map(decode_stored),
                     verified_ms: row.get(3)?,
                 },
             ))
@@ -626,7 +633,7 @@ pub(crate) fn node_verification_states(
 /// 从 head 沿父链派生的分支校验状态。
 pub(crate) struct BranchVerification {
     /// 链上第一个「有问题」节点的文案；全部正常时为空。
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiText>,
     /// 链上确认出问题的节点数（丢失/损坏）。摘要只说「无法读取」，计数让界面能说清
     /// 「有几个」。
     pub(crate) failure_count: u32,
@@ -663,16 +670,16 @@ pub(crate) fn derive_branch_verification(
     let mut seen = false;
     while let Some(state) = nodes.get(current) {
         seen = true;
-        if let Some(message) = state.verify_error.as_deref() {
-            let classified = classify_verify_failure(message);
+        if let Some(message) = state.verify_error.as_ref() {
+            let classified = classify_verify_issue(message);
             // 「无法检查」不是这个节点自己的问题，单独计数：把它算进「无法读取」
             // 会让用户以为坏了 N 个，而实际上可能有 N-1 个只是被别人挡住。
             if classified == NodeVerifyIssue::Unverifiable {
                 unverifiable_count += 1;
-                blocked_error.get_or_insert_with(|| message.to_owned());
+                blocked_error.get_or_insert_with(|| message.clone());
             } else {
                 failure_count += 1;
-                error.get_or_insert_with(|| message.to_owned());
+                error.get_or_insert_with(|| message.clone());
             }
             issue = Some(classified.worst(issue));
         }
@@ -751,7 +758,9 @@ mod tests {
             (Some(456), None),
             "达到批量阈值时必须提交"
         );
-        writer.record_error("root", "未提交的失败").unwrap();
+        writer
+            .record_error("root", &UiText::legacy("未提交的失败"))
+            .unwrap();
         drop(writer);
         assert_eq!(
             verification_state(&fixture.root),

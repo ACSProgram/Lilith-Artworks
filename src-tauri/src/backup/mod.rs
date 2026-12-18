@@ -12,6 +12,8 @@ pub(crate) mod worker;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::UiText;
+
 pub(crate) use commands::*;
 pub(crate) use repository_backup::{
     create_repository_backup, last_repository_backup_run, record_repository_backup_run,
@@ -32,7 +34,7 @@ pub(crate) struct BackupRuntimeStatus {
     /// 兼容字段：第一条活动任务的类型。
     pub(crate) task_kind: Option<BackupTaskKind>,
     pub(crate) operation: Option<String>,
-    pub(crate) progress_label: Option<String>,
+    pub(crate) progress_label: Option<UiText>,
     pub(crate) progress_current: u64,
     pub(crate) progress_total: u64,
     pub(crate) automatic_scheduling: bool,
@@ -61,7 +63,7 @@ pub(crate) struct BackupRuntimeTask {
     pub(crate) repository_maintenance: bool,
     pub(crate) tier: crate::app::scheduling::TaskTier,
     pub(crate) operation: Option<String>,
-    pub(crate) progress_label: Option<String>,
+    pub(crate) progress_label: Option<UiText>,
     pub(crate) progress_current: u64,
     pub(crate) progress_total: u64,
     pub(crate) started_ms: i64,

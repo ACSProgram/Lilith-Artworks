@@ -23,6 +23,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::AppError;
+use crate::i18n::UiText;
 use crate::storage;
 
 mod disk;
@@ -382,7 +383,7 @@ pub(crate) struct ExternalArtworkStorage {
     pub(crate) title: String,
     pub(crate) storage_root: String,
     /// 不能纳入备份、也没有占用统计的原因；`None` 表示作品根与作品库都在。
-    pub(crate) unavailable_reason: Option<String>,
+    pub(crate) unavailable_reason: Option<UiText>,
     pub(crate) managed_bytes: Option<u64>,
     pub(crate) managed_files: Option<u64>,
     pub(crate) other_entries: Option<u64>,

@@ -27,6 +27,15 @@ entries for the reader; they are not a template every entry has to fill.
   background settlement and renderer retry decisions use `retryable` and `code`
   instead of matching Chinese messages, and settings-save conflicts are reported
   as retryable `settings_conflict` errors.
+- Progress stages, persisted failure text and report DTOs across the Rust backend
+  are now structured for localization. Progress callbacks and events carry a
+  stable `UiKey` (with an optional `phaseText` alongside the frozen `phase`
+  field), error/verify/cleanup/branch-failure fields and upgrade/headless reports
+  use `UiText` rendered through a minimal frontend text layer (`translateUiText`)
+  with Chinese display unchanged, and new persisted values are encoded with an
+  `i18n:v1:` prefix while legacy plain-text rows still read back. Headless
+  progress markers and checkpoints use stable ASCII stage ids, and the i18n guard
+  script gains phase-two rules for progress and report channels.
 
 ## 0.4.0-beta.1 - 2026-12-18
 

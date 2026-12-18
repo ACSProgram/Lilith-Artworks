@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use super::{catalog, Locale, UiKey};
 
 /// 持久化文本的前缀：`i18n:v1:` + 紧凑 JSON（`{"key":"...","params":{...}}`）。
-#[cfg_attr(not(test), allow(dead_code))] // 阶段二写入持久化列时使用。
 const STORED_PREFIX: &str = "i18n:v1:";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +37,7 @@ impl UiText {
         Self::Legacy(raw.into())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // 阶段二展示点与测试断言使用。
+    #[cfg_attr(not(test), allow(dead_code))] // 目前仅测试断言使用。
     pub(crate) fn is_keyed(&self) -> bool {
         matches!(self, Self::Keyed { .. })
     }
@@ -54,7 +53,6 @@ impl UiText {
         self.key() == Some(key.as_str())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // 阶段二展示点与测试断言使用。
     pub(crate) fn params(&self) -> Option<&BTreeMap<String, String>> {
         match self {
             Self::Keyed { params, .. } => Some(params),
@@ -96,7 +94,6 @@ impl From<&str> for UiText {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // 阶段二接入持久化文本编码时使用。
 #[derive(Serialize, Deserialize)]
 struct StoredKeyed {
     key: String,
@@ -106,7 +103,6 @@ struct StoredKeyed {
 
 /// 把 `UiText` 编码成可持久化的字符串：keyed 值写 `i18n:v1:` + 紧凑 JSON（字段与参数
 /// 顺序固定，同值同串）；`Legacy` 原样返回。
-#[cfg_attr(not(test), allow(dead_code))] // 阶段二写入持久化列时使用。
 pub(crate) fn encode_stored(text: &UiText) -> String {
     match text {
         UiText::Keyed { key, params } => {
@@ -122,7 +118,6 @@ pub(crate) fn encode_stored(text: &UiText) -> String {
 }
 
 /// 解码持久化文本：没有前缀或 JSON 损坏一律回落 `Legacy(raw)`，绝不丢原文。
-#[cfg_attr(not(test), allow(dead_code))] // 阶段二读取持久化列时使用。
 pub(crate) fn decode_stored(raw: &str) -> UiText {
     let Some(rest) = raw.strip_prefix(STORED_PREFIX) else {
         return UiText::Legacy(raw.to_owned());

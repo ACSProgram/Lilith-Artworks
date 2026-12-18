@@ -28,6 +28,8 @@ interface AppEventBase {
   operationId?: string;
   domain?: string;
   phase?: string;
+  /** 结构化阶段文案；旧消费者继续读 `phase`，新展示优先用它。 */
+  phaseText?: UiText;
   current?: number;
   total?: number;
   cancellable: boolean;

@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{decode_stored, encode_stored, UiKey, UiText};
 use crate::{
     cancel::CancelToken,
     contracts::{reference_inventories, ScanCandidateFile},
@@ -75,7 +76,7 @@ const SCRATCH_FILE_PREFIX: &str = ".tmp";
 pub(crate) struct CleanupFailure {
     pub(crate) id: String,
     pub(crate) path: String,
-    pub(crate) error: String,
+    pub(crate) error: UiText,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +100,7 @@ pub(crate) struct ScanCandidate {
     /// 仓库相对路径（`/` 分隔），与 `pending_file_cleanup.path` 同一口径。
     pub(crate) path: String,
     pub(crate) byte_size: u64,
-    pub(crate) reason: String,
+    pub(crate) reason: UiText,
 }
 
 /// 待清理队列中的一条条目，供设置页展示与重试。`last_attempt_ms` / `last_error`
@@ -123,7 +124,7 @@ pub(crate) struct PendingCleanupEntry {
     pub(crate) reason: String,
     pub(crate) created_ms: i64,
     pub(crate) last_attempt_ms: Option<i64>,
-    pub(crate) last_error: Option<String>,
+    pub(crate) last_error: Option<UiText>,
     pub(crate) expected_sha256: Option<String>,
     pub(crate) artwork_title: Option<String>,
 }
@@ -563,7 +564,10 @@ pub(crate) fn list_pending(root: &Path) -> Result<Vec<PendingCleanupEntry>, AppE
                 reason: row.get(3)?,
                 created_ms: row.get(4)?,
                 last_attempt_ms: row.get(5)?,
-                last_error: row.get(6)?,
+                last_error: row
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .map(decode_stored),
                 expected_sha256: row.get(7)?,
                 artwork_title: row.get(8)?,
             })
@@ -658,7 +662,10 @@ fn load_pending_scope(connection: &Connection) -> Result<Vec<PendingCleanupEntry
                 reason: row.get(3)?,
                 created_ms: row.get(4)?,
                 last_attempt_ms: row.get(5)?,
-                last_error: row.get(6)?,
+                last_error: row
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .map(decode_stored),
                 expected_sha256: row.get(7)?,
                 // 所属作品由调用方按队列归属补上：根队列回查认证投影，作品队列
                 // 直接用该作品的标题。
@@ -1124,18 +1131,18 @@ fn commit_batch(
                 *cleaned_count += 1;
             }
             Err(error) => {
-                let error = error.to_string();
+                let stored = encode_stored(error.text());
                 transaction
                     .execute(
                         "UPDATE pending_file_cleanup
                          SET last_attempt_ms = ?2, last_error = ?3 WHERE id = ?1",
-                        params![id, now, &error],
+                        params![id, now, &stored],
                     )
                     .map_err(storage::database_error)?;
                 failures.push(CleanupFailure {
                     id: id.clone(),
                     path: path.clone(),
-                    error: error.clone(),
+                    error: error.text().clone(),
                 });
             }
         }
@@ -1450,9 +1457,10 @@ pub(crate) fn scan_unreferenced(
             candidates.push(ScanCandidate {
                 path: relative.clone(),
                 byte_size: metadata.len(),
-                reason: redundant
-                    .get(&relative)
-                    .map_or_else(|| file.reason.to_owned(), |reason| (*reason).to_owned()),
+                reason: redundant.get(&relative).map_or_else(
+                    || UiText::keyed(file.reason),
+                    |reason| UiText::keyed(*reason),
+                ),
             });
         }
         progress(index as u64 + 1, total);
@@ -1646,7 +1654,7 @@ fn collect_split_scan_inputs(
 ) -> Result<
     (
         HashMap<String, crate::contracts::ManagedFileOwner>,
-        HashMap<String, &'static str>,
+        HashMap<String, UiKey>,
         Vec<ScanCandidateFile>,
     ),
     AppError,
@@ -2008,7 +2016,7 @@ fn external_directory_has_managed_entries(directory: &Path) -> bool {
 }
 
 /// 删除一条受管条目：目录递归删除、文件与链接只删链接本身。不存在的视为已清理。
-fn remove_managed_entry(path: &Path, failures: &mut Vec<String>) -> usize {
+fn remove_managed_entry(path: &Path, failures: &mut Vec<UiText>) -> usize {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return 0;
     };
@@ -2020,7 +2028,11 @@ fn remove_managed_entry(path: &Path, failures: &mut Vec<String>) -> usize {
     match result {
         Ok(()) => 1,
         Err(error) => {
-            failures.push(format!("无法删除 {}：{error}", display_path(path)));
+            failures.push(
+                UiText::keyed(keys::errors::cleanup::REMOVE_MANAGED_ENTRY)
+                    .with_param("path", display_path(path))
+                    .with_param("error", error),
+            );
             0
         }
     }
@@ -2378,7 +2390,12 @@ mod tests {
         assert_eq!(entry.reason, "history_commit_release");
         assert!(entry.created_ms > 0);
         assert!(entry.last_attempt_ms.is_some());
-        assert!(entry.last_error.as_deref().unwrap().contains("仍被"));
+        assert!(entry
+            .last_error
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("仍被"));
     }
 
     #[test]
@@ -2637,7 +2654,10 @@ mod tests {
             candidates[0].path,
             storage::relative_path(&root, &residue).unwrap()
         );
-        assert_eq!(candidates[0].reason, "备份或恢复中断后残留的临时文件");
+        assert_eq!(
+            candidates[0].reason,
+            UiText::keyed(keys::errors::cleanup::candidates::INTERRUPTED_TEMP_FILE)
+        );
         assert_eq!(candidates[0].byte_size, 7);
     }
 
@@ -2950,18 +2970,20 @@ mod tests {
             .iter()
             .map(|candidate| (candidate.path.clone(), candidate.reason.clone()))
             .collect::<Vec<_>>();
-        reported.sort();
+        reported.sort_by_key(|(path, reason)| (path.clone(), reason.to_string()));
         // 只有不被记录引用的副本进候选；宽限期内的副本可能仍在写入，不报告。
         assert_eq!(
             reported,
             vec![
                 (
                     storage::relative_path(&root, &retained_certification).unwrap(),
-                    "认证副本未被引用".to_owned(),
+                    UiText::keyed(
+                        keys::errors::cleanup::candidates::CERTIFICATION_COPY_UNREFERENCED
+                    ),
                 ),
                 (
                     storage::relative_path(&root, &retained_artifact).unwrap(),
-                    "最终成品副本未被引用".to_owned(),
+                    UiText::keyed(keys::errors::cleanup::candidates::FINAL_ARTIFACT_UNREFERENCED),
                 ),
             ]
         );
@@ -3057,7 +3079,10 @@ mod tests {
         let report = run(&root, &[id]).unwrap();
 
         assert_eq!(report.failures.len(), 1);
-        assert!(report.failures[0].error.contains("仍被"), "{report:?}");
+        assert!(
+            report.failures[0].error.to_string().contains("仍被"),
+            "{report:?}"
+        );
         assert!(shared.is_dir());
         assert_eq!(report.pending_count, 1);
     }
@@ -3094,7 +3119,10 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1);
         assert!(
-            report.failures[0].error.contains("认证导出记录"),
+            report.failures[0]
+                .error
+                .to_string()
+                .contains("认证导出记录"),
             "{report:?}"
         );
         assert!(output.is_file());
@@ -3209,7 +3237,10 @@ mod tests {
         let candidates = scan_unreferenced(&root, || false, |_, _| {}).unwrap();
         assert_eq!(candidates.len(), 1, "{candidates:?}");
         assert_eq!(candidates[0].path, delta);
-        assert_eq!(candidates[0].reason, "检查点已持有快照，冗余增量");
+        assert_eq!(
+            candidates[0].reason,
+            UiText::keyed(keys::errors::cleanup::redundant::CHECKPOINT_SNAPSHOT_EDGE_DELTA)
+        );
 
         // 确认清理：文件删除的同时边上的记录必须清空，否则会留下指向已删文件的
         // 悬空引用，取消检查点时会误判「增量仍然可用」。
@@ -3511,7 +3542,10 @@ mod tests {
         let report = run(&fixture.root, &["outside".to_owned()]).unwrap();
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert!(report.failures[0].error.contains("受管条目"), "{report:?}");
+        assert!(
+            report.failures[0].error.to_string().contains("受管条目"),
+            "{report:?}"
+        );
         assert!(path.is_dir(), "越界目录不能被删除");
         assert_eq!(list_pending(&fixture.root).unwrap().len(), 1);
     }
@@ -3572,7 +3606,10 @@ mod tests {
         let report = run(&fixture.root, &[id.to_owned()]).unwrap();
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert!(report.failures[0].error.contains("作品仓库"), "{report:?}");
+        assert!(
+            report.failures[0].error.to_string().contains("作品仓库"),
+            "{report:?}"
+        );
         assert!(repository.join(storage::DATABASE_NAME).is_file());
     }
 
@@ -3693,7 +3730,7 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.contains("另一件作品"),
+            report.failures[0].error.to_string().contains("另一件作品"),
             "{report:?}"
         );
         assert!(external.join("snapshots").join("a.lbc").is_file());
@@ -3728,7 +3765,10 @@ mod tests {
         let report = run(&fixture.root, &[missing.clone()]).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.contains("无法核对作品身份"),
+            report.failures[0]
+                .error
+                .to_string()
+                .contains("无法核对作品身份"),
             "{report:?}"
         );
         assert!(payload.is_file());
@@ -3851,7 +3891,10 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.contains("正在被另一个仓库使用"),
+            report.failures[0]
+                .error
+                .to_string()
+                .contains("正在被另一个仓库使用"),
             "{report:?}"
         );
         assert!(payload.is_file());
@@ -3973,7 +4016,10 @@ mod tests {
         mark_for_test(&fixture.root, &external_id);
         let report = run(&fixture.root, &[]).unwrap();
         assert_eq!(report.failures.len(), 1, "{report:?}");
-        assert!(report.failures[0].error.contains("受管条目"), "{report:?}");
+        assert!(
+            report.failures[0].error.to_string().contains("受管条目"),
+            "{report:?}"
+        );
         assert!(user_file.is_file());
     }
 

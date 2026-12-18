@@ -1,6 +1,7 @@
 import { LoaderCircle, X } from "lucide-react";
 import type { BackupRuntimeStatus } from "../shared/backupRuntime";
 import { formatProgressPercent } from "../shared/format";
+import { translateUiText } from "../shared/i18n/uiText";
 
 export function SettingsOperationProgress({
   runtime,
@@ -16,7 +17,7 @@ export function SettingsOperationProgress({
     <div className="settings-operation-progress" role="status" aria-live="polite">
       <div>
         <LoaderCircle className="spin" aria-hidden="true" size={15} />
-        <span>{runtime.progressLabel ?? "正在处理"}</span>
+        <span>{translateUiText(runtime.progressLabel) || "正在处理"}</span>
         <strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong>
       </div>
       <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />

@@ -26,6 +26,7 @@ use std::{
 use rusqlite::{params, Connection, TransactionBehavior};
 
 use crate::error::{keys, AppError};
+use crate::i18n::{decode_stored, encode_stored, UiText};
 use crate::storage;
 
 use super::{
@@ -36,7 +37,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArtworkMigrationFailure {
     pub(crate) artwork_id: String,
-    pub(crate) reason: String,
+    pub(crate) reason: UiText,
 }
 
 /// 一次拆库迁移的结果。
@@ -111,7 +112,7 @@ pub(crate) fn split_v6_repository_with_progress(
                 report.migrated.push(artwork_id);
             }
             Err(reason) => {
-                let reason = reason.to_string();
+                let reason = reason.into_text();
                 mark_artwork_failed(&root, &artwork_id, &reason)?;
                 report
                     .failed
@@ -491,10 +492,15 @@ fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), App
     transaction.commit().map_err(storage::database_error)
 }
 
-fn mark_artwork_failed(root: &Connection, artwork_id: &str, reason: &str) -> Result<(), AppError> {
+fn mark_artwork_failed(
+    root: &Connection,
+    artwork_id: &str,
+    reason: &UiText,
+) -> Result<(), AppError> {
+    let stored = encode_stored(reason);
     root.execute(
         "UPDATE artworks SET migration_failed_reason = ?2 WHERE id = ?1",
-        params![artwork_id, reason],
+        params![artwork_id, stored],
     )
     .map_err(|error| {
         AppError::internal(keys::errors::library::schema::split::MARK_ARTWORK_FAILED)
@@ -743,7 +749,7 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
                 |row| row.get(0),
             )
             .map_err(storage::database_error)?;
-        if marker.as_deref() != Some(failure.reason.as_str()) {
+        if marker.as_deref().map(decode_stored).as_ref() != Some(&failure.reason) {
             return Err(AppError::internal(
                 keys::errors::library::schema::split::validate_root::MSG_6,
             )

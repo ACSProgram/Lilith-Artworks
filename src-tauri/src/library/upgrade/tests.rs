@@ -631,7 +631,7 @@ fn upgrades_every_supported_source_version() {
 
         let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
         assert_eq!(report.status, UpgradeStatus::Committed, "v{version}");
-        assert_eq!(report.self_check.as_deref(), Some("passed"));
+        assert!(report.self_check.as_ref().unwrap().passed);
         assert_eq!(
             storage::repository_schema_version(&fixture.root).unwrap(),
             TARGET_SCHEMA_VERSION,
@@ -1004,8 +1004,9 @@ fn a_really_corrupt_artwork_database_keeps_the_old_root_instead_of_cleanup() {
     let report = run_request(&fixture.root, with_cleanup).unwrap();
 
     assert_eq!(report.status, UpgradeStatus::AlreadyUpgraded);
-    let self_check = report.self_check.as_deref().unwrap_or_default();
-    assert!(self_check.starts_with("failed:"), "{self_check}");
+    let self_check = report.self_check.as_ref().unwrap();
+    assert!(!self_check.passed);
+    let self_check = self_check.error.as_ref().unwrap().to_string();
     assert!(
         self_check.contains(fixture.artworks[1].as_str()),
         "自检报错要指名损坏的作品：{self_check}"
@@ -1022,8 +1023,8 @@ fn cancelling_during_the_build_leaves_residue_for_startup_cleanup() {
     let result = run(
         &fixture.root,
         &request(UpgradeAction::Build),
-        &|label, current, _total| {
-            if label == "拆分作品数据" && current > 0 {
+        &|key, current, _total| {
+            if key == keys::progress::upgrade::SPLITTING_ARTWORKS && current > 0 {
                 seen.fetch_add(1, Ordering::SeqCst);
                 if seen.load(Ordering::SeqCst) == 1 {
                     cancel.cancel();
@@ -1214,7 +1215,7 @@ fn an_interrupted_artwork_move_resumes_the_commit_on_the_next_run() {
     }
     let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
     assert_eq!(report.status, UpgradeStatus::Committed);
-    assert_eq!(report.self_check.as_deref(), Some("passed"));
+    assert!(report.self_check.as_ref().unwrap().passed);
     for artwork_id in &fixture.artworks {
         assert!(storage::artwork_database_path(&fixture.root, artwork_id)
             .unwrap()
@@ -1303,7 +1304,7 @@ fn a_hard_stop_after_the_root_replacement_is_recovered_on_the_next_start() {
 
     let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
     assert_eq!(report.status, UpgradeStatus::AlreadyUpgraded);
-    assert_eq!(report.self_check.as_deref(), Some("passed"));
+    assert!(report.self_check.as_ref().unwrap().passed);
     assert!(fixture.staging().done.is_some());
     assert_eq!(cleanup_committed(&fixture.root).unwrap(), 1);
 }
@@ -1386,11 +1387,10 @@ fn a_failed_self_check_keeps_the_old_root_for_the_next_attempt() {
     };
     assert_eq!(report.status, UpgradeStatus::Committed);
     assert!(
-        report
+        !report
             .self_check
-            .as_deref()
-            .unwrap_or_default()
-            .starts_with("failed:"),
+            .as_ref()
+            .is_some_and(|self_check| self_check.passed),
         "{:?}",
         report.self_check
     );
@@ -1608,7 +1608,7 @@ fn upgraded_history_nodes_restore_to_the_committed_bytes() {
     let fixture = seed_real_v6();
     let report = run_action(&fixture.root, UpgradeAction::Build).unwrap();
     assert_eq!(report.status, UpgradeStatus::Committed);
-    assert_eq!(report.self_check.as_deref(), Some("passed"));
+    assert!(report.self_check.as_ref().unwrap().passed);
 
     // 逐节点恢复：容器与元数据经过拆库搬运后，恢复出的字节必须与提交时一致。
     let output = fixture.directory.path().join("restored.bin");

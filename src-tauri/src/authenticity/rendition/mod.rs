@@ -214,10 +214,11 @@ pub(crate) fn ensure_not_cancelled(operation: &AuthenticityOperation) -> Authent
 
 /// 认证流水线的一个取消检查点。
 ///
-/// release 构建下它**逐位等价于** [`ensure_not_cancelled`]；headless 构建下额外经过
-/// 无头进程的闸门（`crate::headless::auth_checkpoint`），使外部测试能在确定的位置取消
-/// 发布（渲染 / 编码 / 签名）——与 `history::commit` 的事务标记点同一范式：调用点由
-/// `feature = "headless"` 门控，发布产物中不存在，GUI 路径行为逐位不变。
+/// 所有构建下它都至少执行 [`ensure_not_cancelled`]；headless 构建下额外经过无头
+/// 进程的闸门（`crate::headless::auth_checkpoint`），使外部测试能在确定的位置取消
+/// 发布（渲染 / 编码 / 签名）——与 `history::commit` 的事务标记点同一范式。闸门只在
+/// headless 构建存在，发布产物中行为与 [`ensure_not_cancelled`] 逐位一致，GUI 路径
+/// 不变；`stage` 参数只在 headless 构建被使用。
 #[inline]
 pub(crate) fn auth_checkpoint(
     operation: &AuthenticityOperation,

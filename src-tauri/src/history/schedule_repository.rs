@@ -8,6 +8,7 @@ use std::{collections::HashSet, path::Path};
 use rusqlite::{params, OptionalExtension};
 
 use crate::error::{keys, AppError};
+use crate::i18n::{decode_stored, encode_stored, UiText};
 use crate::storage::{self, ArtworkHandle};
 
 use super::{BackupDisableNoticeTarget, CheckMode, ScheduledBranch};
@@ -117,7 +118,7 @@ pub(crate) enum BranchFailure<'a> {
     /// 自动备份失败：写错误、递增失败数、写重试时间，第 5 次连续失败时关闭。
     Automatic { error: &'a AppError, failed_ms: i64 },
     /// 工作文件位于网络位置或设备命名空间：写原因、清零失败与重试，不关闭自动备份。
-    Ineligible { reason: &'a str },
+    Ineligible { reason: &'a UiText },
 }
 
 /// 写入一次分支状态。只有 [`BranchFailure::Automatic`] 返回「本次是否关闭了自动备份」。
@@ -139,9 +140,10 @@ pub(crate) fn record_branch_failure(
                 )
                 .optional()
                 .map_err(storage::database_error)?;
+            let stored = encode_stored(reason);
             let unchanged = match current {
                 None => true,
-                Some(Some(value)) => value == reason,
+                Some(Some(value)) => decode_stored(&value) == *reason,
                 Some(None) => false,
             };
             if unchanged {
@@ -153,7 +155,7 @@ pub(crate) fn record_branch_failure(
                     "UPDATE branches SET last_error = ?2, consecutive_backup_failures = 0,
                         backup_retry_at_ms = NULL
                      WHERE id = ?1 AND (last_error IS NULL OR last_error <> ?2)",
-                    params![branch_id, reason],
+                    params![branch_id, stored],
                 )
                 .map_err(storage::database_error)?;
             crate::projection::apply_after_write(handle);
@@ -182,6 +184,7 @@ pub(crate) fn record_branch_failure(
             };
             let retry_at_ms = (!disabled)
                 .then(|| failed_ms.saturating_add(i64::from(retry_minutes).saturating_mul(60_000)));
+            let stored = encode_stored(error.text());
             transaction
                 .execute(
                     "UPDATE branches
@@ -193,7 +196,7 @@ pub(crate) fn record_branch_failure(
                      WHERE id = ?1",
                     params![
                         branch_id,
-                        error.to_string(),
+                        stored,
                         failures,
                         retry_at_ms,
                         i64::from(disabled),
@@ -543,7 +546,8 @@ mod tests {
                 .unwrap();
         assert_eq!(state.0, Some(100));
         assert_eq!(state.1, Some(100));
-        assert_eq!(state.2.as_deref(), Some("发生了未知错误"));
+        let expected_error = encode_stored(&UiText::keyed(keys::errors::common::UNKNOWN));
+        assert_eq!(state.2.as_deref(), Some(expected_error.as_str()));
         assert_eq!(state.3, 5);
         assert!(!state.4);
         assert!(state.5);

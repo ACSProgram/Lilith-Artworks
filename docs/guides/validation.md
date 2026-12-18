@@ -101,18 +101,26 @@ DDS 损坏与损坏后内容变化再提交 R7）、`stress_format` ChunkFile �
 - **提交路径的检查点序号集中在一处，并由测试自己守护**：`tests/stress_support/mod.rs` 的
   `COMMIT_AFTER_PUBLISH_CHECKPOINT` / `COMMIT_TRANSACTION_CHECKPOINT` / `COMMIT_CHECKPOINTS`
   是强杀与取消用例的唯一定位来源（依次为：载入分支后、快照落盘后、缩略图提取后、发布前、
-  发布后、事务内标记点）。`stress_cancel` 的 A0 会在边界数量或最后一枚的阶段名变化时先失败，
-  提示同步这几个常量与相关注释；事务内标记点由 B4 按阶段名（`事务已写入，尚未提交`）定位，
+  发布后、事务内标记点）。`stress_cancel` 的 A0 会在边界数量或最后一枚的阶段 id 变化时先失败，
+  提示同步这几个常量与相关注释；事务内标记点由 B4 按稳定阶段 id（`commit.uncommitted`）定位，
   不依赖序号。2026-10-19 的缩略图边界就是因为只改产品、没改序号而让 B1/B4/B5 杀错了位置。
+- **无头 marker 的阶段 id 是稳定 ASCII 键**：无头检查点的固定阶段 id 常量集中在
+  `src-tauri/src/stage_markers.rs`（`headless.rs`、认证发布与投影调用点共用）：
+  `commit.uncommitted`、`auth.render`、`auth.encode`、`auth.sign`、`projection.after-apply`、
+  `projection.before-clear`，`stress_support` 与各 `stress_*.rs` 按这些 id 匹配，不随中文
+  文案调整；进度驱动的 `stage` 行使用进度 key 本身（如
+  `stage progress.backup.copying-files 0/total`、`stage progress.backup.full-scan 2/3`），
+  测试按 `progress.*` 键前缀匹配，不按中文阶段名。改 `progress.json` 的文案不影响测试；改
+  `stage_markers.rs` 的常量或进度 key 时必须同步 `stress_support` 和各压力测试。
 - **投影重放的标记点默认关闭，只给专用用例**：`projection.rs` 的 `apply_split_artwork` 有两枚
   测试专用边界（根库投影已应用、待处理行未删除；待处理行已删除、脏标记未清除），是重放唯一
   可能留下半应用状态的位置。它们与其他标记点同一机制，但只在测试显式传
   `--projection-checkpoints`（`stress_support::Spawn::projection_checkpoints`）时写 marker：
   投影重放发生在每条命令的仓库打开路径上，默认发 marker 会让所有按序号定位的取消用例整体错位。
   打开后它们接在提交的 6 枚检查点之后（`PROJECTION_AFTER_APPLY_CHECKPOINT` /
-  `PROJECTION_BEFORE_CLEAR_CHECKPOINT`，阶段名见 `stress_support` 的常量注释）。A7 钉住这条
-  序号契约，A8 用同一组常量按序号定位，B6/B7 按阶段名强杀并只在首轮核对序号，`stress_crash`
-  里各重复 20 次以确认不依赖时序运气。
+  `PROJECTION_BEFORE_CLEAR_CHECKPOINT`，阶段 id 为 `projection.after-apply` /
+  `projection.before-clear`）。A7 钉住这条序号契约，A8 用同一组常量按序号定位，B6/B7 按阶段
+  id 强杀并只在首轮核对序号，`stress_crash` 里各重复 20 次以确认不依赖时序运气。
 - **按成本分层**：**九组便宜的分组（`stress_cancel` / `stress_crash` / `stress_cleanup` /
   `stress_damage` / `stress_format` / `stress_pin_board` / `stress_authenticity` /
   `stress_concurrency` / `stress_input`，2026-12-06 本地实测约 26 秒；含投影重放窗口

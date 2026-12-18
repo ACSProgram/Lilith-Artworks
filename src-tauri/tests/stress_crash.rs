@@ -109,12 +109,10 @@ fn b6_commit_killed_after_projection_applied_converges_on_reopen() {
             .projection_checkpoints()
             .gate()
             .start()
-            .kill_at(|_index, stage| stage.contains("投影已应用"));
+            .kill_at(|_index, stage| stage.contains("projection.after-apply"));
         outcome.expect_killed();
         assert!(
-            outcome
-                .target_stage()
-                .contains("投影已应用，待处理行未删除"),
+            outcome.target_stage() == "projection.after-apply",
             "强杀应落在「根库已应用、待处理行未删除」的窗口：\n{}",
             outcome.describe()
         );
@@ -178,12 +176,10 @@ fn b7_commit_killed_before_clearing_the_dirty_marker_converges_on_reopen() {
             .projection_checkpoints()
             .gate()
             .start()
-            .kill_at(|_index, stage| stage.contains("脏标记未清除"));
+            .kill_at(|_index, stage| stage.contains("projection.before-clear"));
         outcome.expect_killed();
         assert!(
-            outcome
-                .target_stage()
-                .contains("待处理行已删除，脏标记未清除"),
+            outcome.target_stage() == "projection.before-clear",
             "强杀应落在「待处理行已删、脏标记未清」的窗口：\n{}",
             outcome.describe()
         );
@@ -428,10 +424,12 @@ fn b3_repository_backup_killed_during_copy_leaves_identifiable_staging() {
         .arg("destination", destination.to_string_lossy())
         .gate()
         .start()
-        .kill_at(|_index, stage| stage.contains("正在复制仓库文件"));
+        .kill_at(|_index, stage| stage.contains("progress.backup.copying-files"));
     outcome.expect_killed();
     assert!(
-        outcome.target_stage().contains("正在复制仓库文件"),
+        outcome
+            .target_stage()
+            .starts_with("progress.backup.copying-files"),
         "强杀应落在复制阶段：\n{}",
         outcome.describe()
     );
@@ -521,7 +519,7 @@ fn b4_commit_killed_inside_transaction_discards_uncommitted_writes() {
 
     // 第二次提交：发布路径上的检查点全部放行，在事务内标记点强杀。
     //
-    // 这里按**阶段名**而不是序号定位：`事务已写入，尚未提交` 只由 `commit_marker`
+    // 这里按**阶段名**而不是序号定位：`commit.uncommitted` 只由 `commit_marker`
     // 标记一次，因此发布路径上插入新的取消边界也不会把强杀点挪走。序号契约由
     // `stress_cancel` 的 A0 单独守护。
     write_work_file(&fixture.work, 72 * 1024, 32);
@@ -530,10 +528,10 @@ fn b4_commit_killed_inside_transaction_discards_uncommitted_writes() {
         .arg("note", "killed inside the commit transaction")
         .gate()
         .start()
-        .kill_at(|_index, stage| stage.contains("尚未提交"));
+        .kill_at(|_index, stage| stage.contains("commit.uncommitted"));
     outcome.expect_killed();
     assert!(
-        outcome.target_stage().contains("尚未提交"),
+        outcome.target_stage() == "commit.uncommitted",
         "强杀应落在事务写入之后、提交之前：\n{}",
         outcome.describe()
     );

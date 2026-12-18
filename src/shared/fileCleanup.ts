@@ -1,7 +1,9 @@
+import type { UiText } from "./i18n/uiText";
+
 export interface CleanupFailure {
   id: string;
   path: string;
-  error: string;
+  error: UiText;
 }
 
 export interface CleanupReport {
@@ -22,7 +24,7 @@ export interface PendingCleanupEntry {
   /** 上次删除尝试时间；尚未尝试过时为空。 */
   lastAttemptMs: number | null;
   /** 上次删除失败原因；尚未尝试或上次成功时为空。 */
-  lastError: string | null;
+  lastError: UiText | null;
   /** 入队时记录的期望 SHA-256；外部文件条目必填，删除前据此比对内容。 */
   expectedSha256: string | null;
   /** 外部文件条目所属作品标题；按导出路径回查不到记录时为空。 */
@@ -43,7 +45,7 @@ export function isExternalCleanupEntry(entry: PendingCleanupEntry): boolean {
 export interface UnreferencedScanCandidate {
   path: string;
   byteSize: number;
-  reason: string;
+  reason: UiText;
 }
 
 /**

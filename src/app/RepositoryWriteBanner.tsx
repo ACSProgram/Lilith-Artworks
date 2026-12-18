@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { formatProgressPercent } from "../shared/format";
 import { useRuntimeProgress } from "../shared/runtimeProgressContext";
 import { useRepositoryWriteState } from "../shared/repositoryWriteState";
+import { translateUiText } from "../shared/i18n/uiText";
 
 export function RepositoryWriteBanner() {
   const { exclusiveTask } = useRepositoryWriteState();
@@ -24,7 +25,7 @@ export function RepositoryWriteBanner() {
   const progress = exclusiveTask.progressTotal > 0
     ? formatProgressPercent(exclusiveTask.progressCurrent, exclusiveTask.progressTotal)
     : null;
-  const label = exclusiveTask.progressLabel ?? "仓库维护进行中";
+  const label = translateUiText(exclusiveTask.progressLabel) || "仓库维护进行中";
 
   return (
     <aside className="repository-write-banner" role="status" aria-live="polite">

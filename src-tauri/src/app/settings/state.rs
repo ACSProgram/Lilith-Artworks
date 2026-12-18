@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::app::diagnostics::{self, DiagnosticsState};
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 
 use super::model::AppSettings;
 use super::service::SettingsService;
@@ -33,7 +34,7 @@ pub(crate) struct AppState {
     /// 进程角色（`gui` / `headless`），写入 owner lock 元数据用于诊断。
     process_role: &'static str,
     log_directory: PathBuf,
-    warning: Arc<RwLock<Option<String>>>,
+    warning: Arc<RwLock<Option<UiText>>>,
     validated_repository: Arc<Mutex<Option<PathBuf>>>,
     /// 串行化仓库变更。恢复、精简这类物化任务会持有它数分钟，因此只读命令
     /// 不得获取它。跨作品操作（整仓备份、垃圾扫描、全库校验、永久删除）持它；
@@ -69,7 +70,7 @@ impl AppState {
         settings: AppSettings,
         settings_path: PathBuf,
         log_directory: PathBuf,
-        warning: Option<String>,
+        warning: Option<UiText>,
     ) -> Self {
         Self::with_role(settings, settings_path, log_directory, warning, "gui")
     }
@@ -78,7 +79,7 @@ impl AppState {
         settings: AppSettings,
         settings_path: PathBuf,
         log_directory: PathBuf,
-        warning: Option<String>,
+        warning: Option<UiText>,
         process_role: &'static str,
     ) -> Self {
         // 引用清单是进程级注册：GUI 与无头共用这一处装配点，重复调用只保留
@@ -515,7 +516,7 @@ pub(crate) struct SettingsSnapshot {
     pub(crate) settings: AppSettings,
     pub(crate) settings_path: String,
     pub(crate) log_directory: String,
-    pub(crate) warning: Option<String>,
+    pub(crate) warning: Option<UiText>,
     pub(crate) automatic_backup_file_count: Option<usize>,
     /// 待校验的历史节点数（与空闲检查的派生集合同一口径）。
     pub(crate) idle_integrity_pending_count: Option<usize>,

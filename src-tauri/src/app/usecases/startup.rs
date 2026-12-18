@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{
     app::{
         command_runtime::{CommandContext, RepositorySwitchMode},
@@ -78,7 +79,7 @@ pub(crate) struct StartupState {
     pub(crate) version: Option<i64>,
     pub(crate) target_version: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) maintenance: Option<MaintenanceInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,7 +112,7 @@ impl StartupState {
 pub(crate) struct StartupSelfCheck {
     pub(crate) passed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiText>,
     pub(crate) old_root_kept: bool,
 }
 
@@ -141,7 +142,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     let inspection = match library::inspect_path(root) {
         Ok(value) => value,
         Err(error) => {
-            state.error = Some(error.to_string());
+            state.error = Some(error.into_text());
             return state;
         }
     };
@@ -189,7 +190,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     if check_owner_lock {
         if let Err(error) = repository_lock::probe(root) {
             state.status = StartupStatus::RepositoryBusy;
-            state.error = Some(error.to_string());
+            state.error = Some(error.into_text());
             return state;
         }
     }
@@ -197,7 +198,7 @@ fn probe_with_owner_check(root: &Path, check_owner_lock: bool) -> StartupState {
     let version = match storage::repository_schema_version(root) {
         Ok(version) => version,
         Err(error) => {
-            state.error = Some(error.to_string());
+            state.error = Some(error.into_text());
             return state;
         }
     };
@@ -354,7 +355,7 @@ pub(crate) fn self_check(context: &CommandContext) -> Result<StartupSelfCheck, A
         }
         Err(error) => StartupSelfCheck {
             passed: false,
-            error: Some(error.to_string()),
+            error: Some(error.into_text()),
             old_root_kept,
         },
     };
@@ -389,7 +390,7 @@ pub(crate) fn backup_repository(
         &root,
         crate::app::scheduling::TaskKind::RepositoryBackup,
         |_session| {
-            context.report_progress("正在准备备份", 0, 1000);
+            context.report_progress(keys::progress::backup::PREPARING, 0, 1000);
             let report = backup::create_repository_backup(
                 &root,
                 destination_parent,

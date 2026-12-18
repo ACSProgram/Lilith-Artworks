@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::error::{keys, AppError};
 use crate::{app::command_runtime::CommandContext, storage_overview};
 
 /// 仓储空间的记录口径。`refresh` 为真时跳过进程内缓存重算（设置页「刷新」按钮），
@@ -21,11 +21,17 @@ pub(crate) fn scan_disk(
     context: &CommandContext,
 ) -> Result<storage_overview::RepositoryStorageDiskScan, AppError> {
     context.run_foreground_read(None, |session| {
-        context.report_progress("正在扫描仓库磁盘占用", 0, 0);
+        context.report_progress(keys::progress::storage::SCANNING_DISK_USAGE, 0, 0);
         storage_overview::scan_disk(
             session.root(),
             || context.is_cancelled(),
-            |current, total| context.report_progress("正在扫描仓库磁盘占用", current, total),
+            |current, total| {
+                context.report_progress(
+                    keys::progress::storage::SCANNING_DISK_USAGE,
+                    current,
+                    total,
+                )
+            },
         )
     })
 }

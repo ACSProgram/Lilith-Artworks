@@ -23,6 +23,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiKey;
 use crate::{
     cancel::CancelToken,
     library::{known_artworks, prune_deleted},
@@ -302,9 +303,9 @@ fn apply_split_artwork(
         // headless 构建，且只有测试显式打开 `--projection-checkpoints` 时才发 marker；
         // 强杀或取消后待处理行与脏标记都还在，下一次重放按幂等 upsert 重新应用同一批行。
         #[cfg(feature = "headless")]
-        if crate::headless::projection_checkpoint(&format!(
-            "投影已应用，待处理行未删除 artwork={artwork_id}"
-        )) {
+        if crate::headless::projection_checkpoint(
+            crate::stage_markers::STAGE_PROJECTION_AFTER_APPLY,
+        ) {
             return Err(AppError::cancelled(
                 keys::errors::projection::APPLY_SPLIT_ARTWORK,
             ));
@@ -328,9 +329,7 @@ fn apply_split_artwork(
     // 强杀标记点：待处理行已删、脏标记未清。重开后重放会打开作品库确认队列为空，
     // 然后清掉标记，不会重复应用；取消时同样保持脏，下一次打开继续收敛。
     #[cfg(feature = "headless")]
-    if crate::headless::projection_checkpoint(&format!(
-        "待处理行已删除，脏标记未清除 artwork={artwork_id}"
-    )) {
+    if crate::headless::projection_checkpoint(crate::stage_markers::STAGE_PROJECTION_BEFORE_CLEAR) {
         return Err(AppError::cancelled(
             keys::errors::projection::APPLY_SPLIT_ARTWORK,
         ));
@@ -443,7 +442,7 @@ pub(crate) struct CertificationIndexRebuildReport {
 pub(crate) fn rebuild_certification_index(
     root: &Path,
     cancel: &CancelToken,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<CertificationIndexRebuildReport, AppError> {
     if !storage::is_split_repository(root)? {
         return Err(AppError::internal(
@@ -465,7 +464,7 @@ pub(crate) fn rebuild_certification_index(
             ));
         }
         progress(
-            &format!("正在重建作品 {artwork_id} 的认证索引"),
+            keys::progress::projection::REBUILDING_CERTIFICATION_INDEX,
             position as u64,
             total,
         );
@@ -477,7 +476,11 @@ pub(crate) fn rebuild_certification_index(
             }
         }
     }
-    progress("认证索引重建完成", total, total);
+    progress(
+        keys::progress::projection::CERTIFICATION_INDEX_REBUILT,
+        total,
+        total,
+    );
     Ok(CertificationIndexRebuildReport {
         indexed,
         total_artworks: artwork_ids.len(),

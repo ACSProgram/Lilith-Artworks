@@ -4,6 +4,7 @@ import {
 import { SettingsOperationProgress } from "../SettingsOperationProgress";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import { formatBytes } from "../../shared/format";
+import { translateUiText } from "../../shared/i18n/uiText";
 import type {
   AppSettings,
   ExternalArtworkStorage,
@@ -170,7 +171,7 @@ export function BackupSettingsPage({
                       <small title={artwork.storageRoot}>{artwork.storageRoot}</small>
                     </span>
                     <small className={`settings-backup-external-size${unavailable ? " is-reason" : ""}`}>
-                      {unavailable ? artwork.unavailableReason : formatBytes(artwork.managedBytes ?? 0)}
+                      {unavailable ? translateUiText(artwork.unavailableReason) : formatBytes(artwork.managedBytes ?? 0)}
                     </small>
                   </label>
                 </li>

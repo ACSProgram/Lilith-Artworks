@@ -346,7 +346,7 @@ fn verify_artwork(
         return Ok(());
     }
     let total = targets.len() as u64;
-    state.report_progress_untracked("verify", "正在校验历史节点", 0, total);
+    state.report_progress_untracked("verify", keys::progress::verify::HISTORY_NODES, 0, total);
     let handle = storage::ArtworkHandle::new(root, artwork_id)?;
     let mut writer: Option<history::VerificationWriter> = None;
     let mut examined = 0_u64;
@@ -427,7 +427,12 @@ fn verify_artwork(
         }
         examined += 1;
         counters.checked += 1;
-        state.report_progress_untracked("verify", "正在校验历史节点", examined, total);
+        state.report_progress_untracked(
+            "verify",
+            keys::progress::verify::HISTORY_NODES,
+            examined,
+            total,
+        );
     }
     // 正常结束与被前台抢占都提交已完成节点：本批最多一档预算，未走满批量阈值的
     // 部分由这里统一落库。

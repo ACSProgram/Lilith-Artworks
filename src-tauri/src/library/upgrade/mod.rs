@@ -23,6 +23,7 @@ mod state;
 mod tests;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{decode_stored, UiKey, UiText};
 use std::{fs, path::Path};
 
 use serde::Serialize;
@@ -123,6 +124,14 @@ pub(crate) struct PendingUpgrade {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct UpgradeSelfCheck {
+    pub(crate) passed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<UiText>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct UpgradeReport {
     pub(crate) status: UpgradeStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,11 +145,11 @@ pub(crate) struct UpgradeReport {
     /// 暂存里的 `old-root.sqlite3` 是否仍在（新版本首次打开自检通过、正常退出后删除）。
     pub(crate) old_root_kept: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) self_check: Option<String>,
+    pub(crate) self_check: Option<UpgradeSelfCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<PendingUpgrade>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) notes: Vec<String>,
+    pub(crate) notes: Vec<UiText>,
 }
 
 impl UpgradeReport {
@@ -165,7 +174,7 @@ impl UpgradeReport {
 pub(crate) fn run(
     root: &Path,
     request: &UpgradeRequest,
-    progress: &dyn Fn(&str, u64, u64),
+    progress: &dyn Fn(UiKey, u64, u64),
     cancel: &CancelToken,
 ) -> Result<UpgradeReport, AppError> {
     if !root.is_dir() {
@@ -235,7 +244,7 @@ pub(crate) fn run(
         if current.source_root != source_root {
             log::warn!(
                 "{}",
-                crate::i18n::UiText::keyed(keys::errors::library::upgrade::r#mod::STAGING_EXPIRED)
+                UiText::keyed(keys::errors::library::upgrade::r#mod::STAGING_EXPIRED)
                     .with_param("batch", &staging.batch_id)
             );
             // 提交已开始时暂存里记着已移进 `artworks/` 的作品库：丢弃暂存前先清掉它们，
@@ -284,12 +293,9 @@ pub(crate) fn run(
                     report.source_version = current.source_version;
                     report.migrated = current.migrated.clone();
                     report.failed = current.failed.clone();
-                    report.notes.push(
-                        crate::i18n::UiText::keyed(
-                            keys::errors::library::upgrade::r#mod::PREVIOUS_COMMIT_UNAUTHORIZED,
-                        )
-                        .to_string(),
-                    );
+                    report.notes.push(UiText::keyed(
+                        keys::errors::library::upgrade::r#mod::PREVIOUS_COMMIT_UNAUTHORIZED,
+                    ));
                     return Ok(report);
                 }
             }
@@ -305,7 +311,11 @@ pub(crate) fn run(
         UpgradeState::new(batch_id.clone(), source_version, source_root, payload, now);
     state::save_state(&directory, &current)?;
 
-    progress("拆分作品数据", 0, probe.artwork_ids.len() as u64);
+    progress(
+        keys::progress::upgrade::SPLITTING_ARTWORKS,
+        0,
+        probe.artwork_ids.len() as u64,
+    );
     ensure_not_cancelled(cancel)?;
     let split = build_staging(
         root,
@@ -318,7 +328,7 @@ pub(crate) fn run(
     )?;
     fault::hit(fault::AFTER_SPLIT)?;
     progress(
-        "拆分作品数据",
+        keys::progress::upgrade::SPLITTING_ARTWORKS,
         probe.artwork_ids.len() as u64,
         probe.artwork_ids.len() as u64,
     );
@@ -424,12 +434,9 @@ fn status_report(root: &Path, version: i64) -> Result<UpgradeReport, AppError> {
                 committed: true,
             });
         } else {
-            report.notes.push(
-                crate::i18n::UiText::keyed(
-                    keys::errors::library::upgrade::r#mod::ORPHAN_STAGING_NOTE,
-                )
-                .to_string(),
-            );
+            report.notes.push(UiText::keyed(
+                keys::errors::library::upgrade::r#mod::ORPHAN_STAGING_NOTE,
+            ));
         }
     }
     if version == TARGET_SCHEMA_VERSION {
@@ -454,9 +461,10 @@ fn failed_artworks_in_root(root: &Path) -> Result<Vec<UpgradeFailure>, AppError>
         .map_err(storage::database_error)?;
     let failures = statement
         .query_map([], |row| {
+            let raw: String = row.get(1)?;
             Ok(UpgradeFailure {
                 artwork_id: row.get(0)?,
-                reason: row.get(1)?,
+                reason: decode_stored(&raw),
             })
         })
         .map_err(storage::database_error)?
@@ -468,7 +476,7 @@ fn failed_artworks_in_root(root: &Path) -> Result<Vec<UpgradeFailure>, AppError>
 fn already_upgraded(
     root: &Path,
     request: &UpgradeRequest,
-    progress: &dyn Fn(&str, u64, u64),
+    progress: &dyn Fn(UiKey, u64, u64),
 ) -> Result<UpgradeReport, AppError> {
     let active = state::read_root_batch_id(root)?;
     let mut staging = state::find_staging(root)?;
@@ -516,28 +524,33 @@ fn already_upgraded(
         request.action,
         UpgradeAction::Build | UpgradeAction::Continue
     ) {
-        progress("自检", 0, 1);
+        progress(keys::progress::upgrade::SELF_CHECK, 0, 1);
         match self_check(root) {
             Ok(()) => {
-                progress("自检", 1, 1);
-                report.self_check = Some("passed".into());
+                progress(keys::progress::upgrade::SELF_CHECK, 1, 1);
+                report.self_check = Some(UpgradeSelfCheck {
+                    passed: true,
+                    error: None,
+                });
                 if request.cleanup_old_root {
                     match state::cleanup_committed(root) {
                         Ok(removed) if removed > 0 => report.old_root_kept = false,
                         Ok(_) => {}
                         Err(error) => report.notes.push(
-                            crate::i18n::UiText::keyed(
+                            UiText::keyed(
                                 keys::errors::library::upgrade::r#mod::CLEANUP_BACKUP_FAILED,
                             )
-                            .with_param("error", error)
-                            .to_string(),
+                            .with_param("error", error),
                         ),
                     }
                 }
             }
             Err(error) => {
                 log::warn!("新仓库自检失败：{error}");
-                report.self_check = Some(format!("failed: {error}"));
+                report.self_check = Some(UpgradeSelfCheck {
+                    passed: false,
+                    error: Some(error.into_text()),
+                });
             }
         }
     }
@@ -622,7 +635,7 @@ fn discard_staging(
         if let Err(error) = remove_moved_artwork_database(root, artwork_id) {
             log::warn!("丢弃升级暂存时无法清理作品 {artwork_id} 的作品库：{error}");
             problems.push(
-                crate::i18n::UiText::keyed(keys::errors::library::upgrade::r#mod::DISCARD_PARTIAL)
+                UiText::keyed(keys::errors::library::upgrade::r#mod::DISCARD_PARTIAL)
                     .with_param("artworkId", artwork_id)
                     .with_param("error", error)
                     .to_string(),
@@ -685,7 +698,7 @@ fn build_staging(
     batch_id: &str,
     source_version: i64,
     total: usize,
-    progress: &dyn Fn(&str, u64, u64),
+    progress: &dyn Fn(UiKey, u64, u64),
     cancel: &CancelToken,
 ) -> Result<schema::SplitReport, AppError> {
     let source_database = storage::database_path(root);
@@ -706,12 +719,16 @@ fn build_staging(
             fault::hit(fault::DURING_SPLIT)?;
             let current = u64::try_from(processed + 1).unwrap_or(u64::MAX);
             let total = u64::try_from(count).unwrap_or(u64::MAX);
-            progress("拆分作品数据", current, total);
+            progress(keys::progress::upgrade::SPLITTING_ARTWORKS, current, total);
             log::debug!("升级拆库：作品 {artwork_id}（{current}/{total}）");
             Ok(())
         },
     )?;
-    progress("拆分作品数据", total_progress, total_progress);
+    progress(
+        keys::progress::upgrade::SPLITTING_ARTWORKS,
+        total_progress,
+        total_progress,
+    );
 
     let connection = storage::open_database(&storage::database_path(directory))?;
     connection
@@ -735,7 +752,7 @@ fn commit(
     staging: Staging,
     mut current: UpgradeState,
     request: &UpgradeRequest,
-    progress: &dyn Fn(&str, u64, u64),
+    progress: &dyn Fn(UiKey, u64, u64),
     lease: &MaintenanceLease,
 ) -> Result<UpgradeReport, AppError> {
     if current.authorization.is_none() {
@@ -744,7 +761,7 @@ fn commit(
         ));
     }
 
-    progress("核对源仓库", 0, 1);
+    progress(keys::progress::upgrade::VERIFYING_SOURCE, 0, 1);
     let source_root = DatabaseFingerprint::capture(&storage::database_path(root))?;
     if source_root != current.source_root {
         let residue = discard_staging(root, &staging, &current, lease)
@@ -756,9 +773,9 @@ fn commit(
                 .with_param("residue", residue),
         );
     }
-    progress("核对源仓库", 1, 1);
+    progress(keys::progress::upgrade::VERIFYING_SOURCE, 1, 1);
 
-    progress("核对作品载荷", 0, 1);
+    progress(keys::progress::upgrade::VERIFYING_PAYLOADS, 0, 1);
     let payload = PayloadFingerprint::capture(root)?;
     let changed = current.payload.changed_artworks(&payload);
     if !changed.is_empty() {
@@ -772,10 +789,10 @@ fn commit(
                 .with_param("residue", residue),
         );
     }
-    progress("核对作品载荷", 1, 1);
+    progress(keys::progress::upgrade::VERIFYING_PAYLOADS, 1, 1);
 
     // 提交开始后不再接受取消：要么完成替换，要么停在可清理的半成品。
-    progress("准备提交", 0, 1);
+    progress(keys::progress::upgrade::PREPARING_COMMIT, 0, 1);
     checkpoint_database(&storage::database_path(root))?;
     checkpoint_database(&staging.database_path())?;
     for artwork_id in &current.migrated {
@@ -789,7 +806,11 @@ fn commit(
     current.touch(storage::now_ms()?);
     state::save_state(&staging.directory, &current)?;
 
-    progress("移动作品库", 0, current.migrated.len() as u64);
+    progress(
+        keys::progress::upgrade::MOVING_DATABASES,
+        0,
+        current.migrated.len() as u64,
+    );
     for (index, artwork_id) in current.migrated.clone().into_iter().enumerate() {
         // 每一步移动前确认租约仍属于本次升级：墙钟前跳让别人误判过期并接管时，
         // 这里会立刻停手，不会出现两个执行器同时改写仓库。
@@ -807,14 +828,14 @@ fn commit(
             fault::hit(fault::DURING_MOVE)?;
         }
         progress(
-            "移动作品库",
+            keys::progress::upgrade::MOVING_DATABASES,
             u64::try_from(index + 1).unwrap_or(u64::MAX),
             current.migrated.len() as u64,
         );
     }
 
     // 唯一提交点：先移作品库、后换根库。反过来会出现「新根库 + 缺作品库」。
-    progress("替换根库", 0, 1);
+    progress(keys::progress::upgrade::REPLACING_ROOT, 0, 1);
     // 换根库是最后一道不可逆门槛：租约已不属于本次升级时绝不替换。
     lease.checkpoint()?;
     fault::hit(fault::BEFORE_REPLACE)?;
@@ -832,7 +853,7 @@ fn commit(
                 .with_param("error", error),
         );
     }
-    progress("替换根库", 1, 1);
+    progress(keys::progress::upgrade::REPLACING_ROOT, 1, 1);
     fault::hit(fault::AFTER_REPLACE)?;
 
     current.phase = UpgradePhase::Committed;
@@ -848,19 +869,25 @@ fn commit(
         log::warn!("升级完成后写完成标记失败：{error}");
     }
 
-    progress("自检", 0, 1);
+    progress(keys::progress::upgrade::SELF_CHECK, 0, 1);
     let self_check = match self_check(root) {
         Ok(()) => {
-            progress("自检", 1, 1);
-            Some("passed".to_owned())
+            progress(keys::progress::upgrade::SELF_CHECK, 1, 1);
+            UpgradeSelfCheck {
+                passed: true,
+                error: None,
+            }
         }
         Err(error) => {
             log::warn!("升级提交后自检失败：{error}");
-            Some(format!("failed: {error}"))
+            UpgradeSelfCheck {
+                passed: false,
+                error: Some(error.into_text()),
+            }
         }
     };
     let mut old_root_kept = backup.is_file();
-    if self_check.as_deref() == Some("passed") && request.cleanup_old_root {
+    if self_check.passed && request.cleanup_old_root {
         match fault::hit(fault::DURING_CLEANUP) {
             Err(error) => log::warn!("自检通过后清理旧根库失败：{error}"),
             Ok(()) => match state::remove_staging(&staging.directory) {
@@ -882,7 +909,7 @@ fn commit(
     report.failed = current.failed;
     report.authorization = current.authorization;
     report.old_root_kept = old_root_kept;
-    report.self_check = self_check;
+    report.self_check = Some(self_check);
     Ok(report)
 }
 

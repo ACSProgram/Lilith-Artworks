@@ -8,7 +8,7 @@ pub(crate) mod catalog;
 pub(crate) mod keys;
 pub(crate) mod text;
 
-pub(crate) use text::UiText;
+pub(crate) use text::{decode_stored, encode_stored, UiText};
 
 /// 目前支持的语言。`ZhCn` 是源语言与最终兜底。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,7 +18,7 @@ pub(crate) enum Locale {
 }
 
 impl Locale {
-    #[cfg_attr(not(test), allow(dead_code))] // 阶段二/四接入语言解析与托盘文案后使用。
+    #[cfg_attr(not(test), allow(dead_code))] // 阶段三/四接入语言解析与托盘文案后使用。
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::ZhCn => "zh-CN",
@@ -32,7 +32,7 @@ impl Locale {
 /// `"zh-CN"` / `"en-US"` 显式值优先；`"system"` 时看 `system_tag`：忽略大小写以 `"zh"`
 /// 开头取 `ZhCn`，其它显式标签取 `EnUs`，没有标签（非 Windows 或读取失败）回退
 /// `ZhCn`。未知偏好按 `"system"` 处理。这是「跟随系统」唯一的解析点。
-#[cfg_attr(not(test), allow(dead_code))] // 阶段二/四由设置快照构造调用。
+#[cfg_attr(not(test), allow(dead_code))] // 阶段三/四由设置快照构造调用。
 pub(crate) fn resolve_locale(preference: &str, system_tag: Option<&str>) -> Locale {
     match preference {
         "zh-CN" => Locale::ZhCn,

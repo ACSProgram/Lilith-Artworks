@@ -4,6 +4,7 @@ import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import type { RepositoryStatus } from "../types";
 import type { RepositoryMaintenance } from "../useRepositoryMaintenance";
 import { formatBytes } from "../../shared/format";
+import { translateUiText } from "../../shared/i18n/uiText";
 import {
   cleanupReasonLabel,
   isExternalCleanupEntry,
@@ -121,7 +122,7 @@ export function SpaceSettingsPage({
                     {externalDirectory ? "外置作品数据 · " : external ? "仓库外文件 · " : ""}
                     {cleanupReasonLabel(entry.reason)}
                     {external && ` · 所属作品：${entry.artworkTitle ?? folderName(entry.path)}`}
-                    {entry.lastError ? ` · 上次失败：${entry.lastError}` : external ? "" : " · 等待清理"}
+                    {entry.lastError ? ` · 上次失败：${translateUiText(entry.lastError)}` : external ? "" : " · 等待清理"}
                     {entry.lastAttemptMs ? ` · ${new Date(entry.lastAttemptMs).toLocaleString()}` : ""}
                   </small>
                   {external && !externalDirectory && (
@@ -174,7 +175,7 @@ export function SpaceSettingsPage({
               {scanCandidates.map((candidate) => (
                 <li key={candidate.path}>
                   <span title={candidate.path}>{candidate.path}</span>
-                  <small>{candidate.reason} · {formatBytes(candidate.byteSize)}</small>
+                  <small>{translateUiText(candidate.reason)} · {formatBytes(candidate.byteSize)}</small>
                 </li>
               ))}
             </ul>

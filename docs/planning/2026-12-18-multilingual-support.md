@@ -1,7 +1,7 @@
 # 多语言与界面文案集中化计划（2026-12-18）
 
-来源：维护者 2026-12-18 确认的多语言方向。状态：**实施中**——阶段一已落地并提交
-（常规验证与 `headless` 构建通过），阶段二至四待实施。
+来源：维护者 2026-12-18 确认的多语言方向。状态：**实施中**——阶段一已落地并提交；阶段二已落地
+（改动在本地，待维护者审阅提交），阶段三至四待实施。
 2026-12-18 完成两轮架构复核与第二轮审核报告整改，本版为当前计划。
 
 维护者已确认的四项前提：
@@ -88,7 +88,7 @@
 
 - `mod.rs`：导出 `Locale`（`ZhCn` / `EnUs`，`as_str()` 为 `"zh-CN"` / `"en-US"`）、`resolve_locale(preference: &str, system_tag: Option<&str>) -> Locale`（显式值优先；`"system"` 时 `system_tag` 忽略大小写以 `"zh"` 开头取 `ZhCn`，否则 `EnUs`，`None` 回退 `ZhCn`）、`UiKey`、`UiText`、`catalog`、`keys`。
 - `catalog.rs`：`OnceLock` 懒加载两份表为 `HashMap<&'static str, &'static str>`（9 份 JSON 合并，启动解析约两千条的代价在毫秒内且只做一次）；`render(locale, key, params) -> Option<String>` 按兜底链渲染，做单层 `{name}` 替换，并按「英文且 `count` 为 1 取 `_one`，否则 `_other`（有变体时）」选择复数形式；`text(locale, key, params) -> String` 找不到任何译文时返回 key。编译产物内嵌文案表，locale 改动会经 `include_str!` 的依赖记录触发 Rust 重编译。
-- `keys.rs`（生成物）：`#[derive(Clone, Copy)] pub(crate) struct UiKey(&'static str)`，提供 `pub(crate) const fn new(id: &'static str) -> Self` 与 `as_str()`；常量由 `gen-i18n-keys.mjs` 按 JSON 点分路径生成嵌套模块，不手写。错误构造函数、进度回调、`UiText::keyed` 只接受 `UiKey`，漏登记 key 由生成步骤、编译器和守门脚本共同拦截。无头进度 marker 直接用 `UiKey::as_str()` 作稳定阶段 id；非进度检查点的 stage id 放在 `headless.rs` 的固定 ASCII 常量里，不进文案表。
+- `keys.rs`（生成物）：`#[derive(Clone, Copy)] pub(crate) struct UiKey(&'static str)`，提供 `pub(crate) const fn new(id: &'static str) -> Self` 与 `as_str()`；常量由 `gen-i18n-keys.mjs` 按 JSON 点分路径生成嵌套模块，不手写。错误构造函数、进度回调、`UiText::keyed` 只接受 `UiKey`，漏登记 key 由生成步骤、编译器和守门脚本共同拦截。无头进度 marker 直接用 `UiKey::as_str()` 作稳定阶段 id；非进度检查点的 stage id 放在 `src-tauri/src/stage_markers.rs` 的固定 ASCII 常量里，不进文案表。
 - `text.rs`：
   - `UiText` 是唯一的跨边界结构化文本，`#[serde(untagged)]`：`Keyed { key: String, #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] params: BTreeMap<String, String> }` 或 `Legacy(String)`。线上 JSON 形态因此是 `{ "key": "...", "params": { ... } }` 或纯字符串；前者用于新文案，后者用于旧持久值/无法解析的旧数据。
   - 构造：`UiText::keyed(UiKey)`、`.with_param(name, value)`、`.with_params(...)`；查询：`is_keyed()`、`key()`、`params()`；渲染：`render(locale) -> String`（`Legacy` 原样返回），`Display` 输出 `zh-CN` 渲染结果（供日志、headless、测试断言）。`Display` 保留中文输出，现有 `.contains("中文")` 断言与日志格式无需改写。

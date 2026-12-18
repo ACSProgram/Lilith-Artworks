@@ -7,6 +7,7 @@ import { ArtworkWorkspace } from "./ArtworkWorkspace";
 import { createHistoryCache } from "../modules/history/historyCache";
 import { historyApi } from "../modules/history/api";
 import { appApi } from "./api";
+import { translateUiText } from "../shared/i18n/uiText";
 import { AppRuntimeProvider } from "./AppRuntimeProvider";
 import { useAppRuntime } from "./appRuntimeContext";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -86,7 +87,7 @@ function AppShell() {
   // 主界面仍挂载时（例如从设置页切换仓库），开始界面的错误没有可渲染的卡片，
   // 交给统一提示通道。
   useEffect(() => {
-    if (startup.error && startup.ready) notify(startup.error);
+    if (startup.error && startup.ready) notify(translateUiText(startup.error));
   }, [notify, startup.error, startup.ready]);
 
   const onChangeRepository = () => {

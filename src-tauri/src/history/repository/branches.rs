@@ -9,9 +9,10 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::error::{keys, AppError};
 use crate::history::{
-    classify_verify_failure, ArtworkBranch, ArtworkHistory, BranchRecord, CheckMode, HistoryNode,
+    classify_verify_issue, ArtworkBranch, ArtworkHistory, BranchRecord, CheckMode, HistoryNode,
     NodeVerifyIssue,
 };
+use crate::i18n::decode_stored;
 use crate::storage::{self, ArtworkHandle};
 
 use super::super::verification_repository::{derive_branch_verification, node_verification_states};
@@ -64,7 +65,10 @@ pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, AppError> {
                     .get::<_, Option<String>>(17)?
                     .as_deref()
                     .and_then(CheckMode::from_db),
-                last_error: row.get(9)?,
+                last_error: row
+                    .get::<_, Option<String>>(9)?
+                    .as_deref()
+                    .map(decode_stored),
                 consecutive_backup_failures: row.get(10)?,
                 backup_retry_at_ms: row.get(11)?,
                 backup_disable_notice_pending: row.get::<_, i64>(12)? != 0,
@@ -109,9 +113,10 @@ pub(crate) fn list(handle: &ArtworkHandle) -> Result<ArtworkHistory, AppError> {
     let nodes = node_statement
         .query_map([artwork_id], |row| {
             let verify_error: Option<String> = row.get(13)?;
-            // 失败归类从已有文案派生，不单独建列：写入与读取共用同一个标记常量。
+            let verify_error = verify_error.as_deref().map(decode_stored);
+            // 失败归类从已有文案派生，不单独建列：写入与读取共用同一套 key/标记。
             let verify_issue: Option<NodeVerifyIssue> =
-                verify_error.as_deref().map(classify_verify_failure);
+                verify_error.as_ref().map(classify_verify_issue);
             Ok(HistoryNode {
                 id: row.get(0)?,
                 created_on_branch_id: row.get(1)?,

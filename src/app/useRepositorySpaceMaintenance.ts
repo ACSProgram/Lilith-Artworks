@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { appApi } from "./api";
 import { errorMessage } from "../shared/errors";
 import { formatBytes } from "../shared/format";
+import { translateUiText } from "../shared/i18n/uiText";
 import { useRequestEpoch } from "../shared/useRequestEpoch";
 import { useRuntimeSubscription } from "../shared/useRuntimeSubscription";
 import {
@@ -202,7 +203,7 @@ export function useRepositorySpaceMaintenance(
           ? `，另有 ${report.skippedArtworks} 个作品暂时无法访问，本次没有处理`
           : "";
         if (report.failures.length > 0) {
-          notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${report.failures[0].error}${skipped}`, "warning");
+          notify(`已清理 ${report.cleanedCount} 个文件，仍有 ${report.failures.length} 个文件无法删除：${translateUiText(report.failures[0].error)}${skipped}`, "warning");
         } else if (report.cleanedCount > 0) {
           notify(`已清理 ${report.cleanedCount} 个待清理文件${skipped}。`, report.skippedArtworks > 0 ? "warning" : "success");
         } else if (report.skippedArtworks > 0) {

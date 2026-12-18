@@ -16,7 +16,7 @@
 | 命令执行底座：协调器锁序、长任务配额、定向取消、typed 错误分类 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/app/command_runtime/` |
 | 错误契约、i18n 文案表与生成 key 索引 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/error.rs`、`src-tauri/src/i18n/`、`src-tauri/src/app/command_runtime/error.rs`、`locales/`、`tools/ci/gen-i18n-keys.mjs`、`tools/ci/check-i18n.mjs` |
 | 跨模块中立契约：引用清单与灾备完整性 provider | `docs/architecture/overview.md` 的跨模块旁路说明 | `src-tauri/src/contracts/` |
-| 无界面命令行入口（headless，仅压力测试调用真实可执行文件） | `docs/architecture/overview.md` 的无界面入口段、`docs/guides/validation.md` 的「压力测试」 | `src-tauri/src/headless.rs` |
+| 无界面命令行入口（headless，仅压力测试调用真实可执行文件） | `docs/architecture/overview.md` 的无界面入口段、`docs/guides/validation.md` 的「压力测试」 | `src-tauri/src/headless.rs`、`src-tauri/src/stage_markers.rs`（检查点阶段 id） |
 | 发布、成品、C2PA、TrustMark、识别 | `docs/modules/authenticity.md` | `src/modules/authenticity/`、`src-tauri/src/authenticity/` |
 | 素材板、画板、图片导入导出、画板回收站、笔迹、图层、整画布导出 | `docs/modules/pin-board.md` | `src/modules/pin-board/`、`src-tauri/src/pin_board/` |
 | 设置、托盘、窗口生命周期 | `docs/architecture/overview.md` | `src-tauri/src/app/settings/`（`model`/`service`/`state`/`window`/`commands`）、`src/app/SettingsDialog.tsx`、`src/app/settings/`、`src-tauri/src/lib.rs` |

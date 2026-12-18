@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::UiText;
+
 /// 保存仓库路径前的只读探测结果。探测不创建目录，也不初始化或迁移数据库。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +52,7 @@ pub(crate) struct ArtworkSummary {
     pub(crate) backup_disable_notice_count: u64,
     pub(crate) primary_branch: Option<PrimaryBranch>,
     /// 拆库升级时该作品迁移失败的原因。非空表示作品库不存在，但载荷仍是受管数据。
-    pub(crate) migration_failed_reason: Option<String>,
+    pub(crate) migration_failed_reason: Option<UiText>,
     /// 位置：在库（`NULL`）或外置（根库记录的绝对路径）。
     pub(crate) location: ArtworkLocation,
     /// 外置作品的根路径；库内作品为 `null`。

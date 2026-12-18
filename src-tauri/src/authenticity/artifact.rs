@@ -84,13 +84,15 @@ pub(crate) fn store_final_artifact(
     };
     if let Err(error) = staged.persist_noclobber(&final_path) {
         let message = match cleanup::discard(root, std::slice::from_ref(&cleanup_id)) {
-            Ok(()) => format!("无法发布最终成品：{error}"),
-            Err(cleanup_error) => format!(
-                "无法发布最终成品：{}；无法撤销清理登记：{}",
-                error, cleanup_error
-            ),
+            Ok(()) => UiText::keyed(keys::errors::authenticity::artifact::PUBLISH_FAILED)
+                .with_param("error", error),
+            Err(cleanup_error) => {
+                UiText::keyed(keys::errors::authenticity::artifact::PUBLISH_FAILED_WITH_CLEANUP)
+                    .with_param("error", error)
+                    .with_param("cleanupError", cleanup_error)
+            }
         };
-        return Err(AuthenticityError::Task(UiText::legacy(message)).into());
+        return Err(AuthenticityError::Task(message).into());
     }
     let artifact = NewFinalArtifact {
         id: &artifact_id,
@@ -105,26 +107,26 @@ pub(crate) fn store_final_artifact(
     if let Err(error) =
         publication_repository::insert_final_artifact(handle, &artifact, &cleanup_id)
     {
-        return Err(
-            AuthenticityError::Task(UiText::legacy(recover_failed_artifact(
-                root,
-                &cleanup_id,
-                error.to_string(),
-            )))
-            .into(),
-        );
+        return Err(AuthenticityError::Task(recover_failed_artifact(
+            root,
+            &cleanup_id,
+            AppError::from(error).into_text(),
+        ))
+        .into());
     }
     Ok(())
 }
 
-fn recover_failed_artifact(root: &Path, cleanup_id: &str, error: String) -> String {
+fn recover_failed_artifact(root: &Path, cleanup_id: &str, error: UiText) -> UiText {
     match cleanup::run(root, &[cleanup_id.to_owned()]) {
         Ok(report) if report.failures.is_empty() => error,
-        Ok(report) => format!(
-            "{}；有 {} 个最终成品文件清理失败，将在下次启动时重试",
-            error,
-            report.failures.len()
-        ),
-        Err(cleanup_error) => format!("{}；最终成品清理任务失败：{}", error, cleanup_error),
+        Ok(report) => UiText::keyed(keys::errors::authenticity::artifact::CLEANUP_FAILURES)
+            .with_param("error", error)
+            .with_param("count", report.failures.len()),
+        Err(cleanup_error) => {
+            UiText::keyed(keys::errors::authenticity::artifact::CLEANUP_TASK_FAILED)
+                .with_param("error", error)
+                .with_param("cleanupError", cleanup_error)
+        }
     }
 }

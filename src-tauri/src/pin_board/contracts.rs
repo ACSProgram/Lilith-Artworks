@@ -102,7 +102,12 @@ impl ReferenceInventory for PinBoardReferenceInventory {
             if !file_type.is_dir() {
                 continue;
             }
-            collect_candidate_files(&entry.path(), "画板图片未被引用", is_dds_name, files)?;
+            collect_candidate_files(
+                &entry.path(),
+                keys::errors::cleanup::candidates::PIN_BOARD_IMAGE_UNREFERENCED,
+                is_dds_name,
+                files,
+            )?;
         }
         Ok(())
     }

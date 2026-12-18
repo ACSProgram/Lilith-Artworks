@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { UiText } from "./i18n/uiText";
 
-/** 后端结构化文本的线上形态：keyed 对象或旧持久值/旧文案字符串。 */
-export type UiText = string | { key: string; params?: Record<string, string> };
+export type { UiText } from "./i18n/uiText";
 
 /** 结构化命令错误的可选字段。命令出口统一返回 `CommandError` 后，前端把
  * `code` / `kind` / `retryable` / `operationId` / `text` 挂到 Error 上；

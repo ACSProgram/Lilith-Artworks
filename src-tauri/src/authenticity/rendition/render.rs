@@ -47,7 +47,7 @@ pub(crate) fn render_cached_rendition(
     } else {
         flattened
     };
-    auth_checkpoint(operation, "认证编码")?;
+    auth_checkpoint(operation, crate::stage_markers::STAGE_AUTH_ENCODE)?;
     let render_ms = elapsed_ms(render_started);
     let encode_started = Instant::now();
     let (jpeg_path, metadata_path) = cache_paths(repository_root, token)?;

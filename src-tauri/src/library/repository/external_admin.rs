@@ -18,6 +18,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::{keys, AppError, ErrorCode};
+use crate::i18n::{decode_stored, UiText};
 use crate::{
     cleanup,
     platform::{
@@ -58,7 +59,7 @@ pub(crate) struct ExternalArtworkDetail {
     pub(crate) trashed: bool,
     pub(crate) state: ExternalArtworkState,
     /// 打不开时的具体原因；`Ready` 为空。
-    pub(crate) detail: Option<String>,
+    pub(crate) detail: Option<UiText>,
     pub(crate) schema_version: Option<i64>,
     pub(crate) managed_bytes: Option<u64>,
     pub(crate) managed_files: Option<u64>,
@@ -80,7 +81,7 @@ pub(crate) struct RelocatedArtwork {
 pub(crate) struct RelocationFailure {
     pub(crate) artwork_id: String,
     pub(crate) title: String,
-    pub(crate) reason: String,
+    pub(crate) reason: UiText,
 }
 
 /// 新目录里「像作品、却读不出来」的文件夹：作品库打不开，或里面没有可识别的身份。
@@ -91,7 +92,7 @@ pub(crate) struct RelocationFailure {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UnreadableCandidate {
     pub(crate) path: String,
-    pub(crate) reason: String,
+    pub(crate) reason: UiText,
 }
 
 /// 批量重新定位的结果：配对上并改完的、离线但没配上的、以及新目录里多出来的作品库。
@@ -121,7 +122,7 @@ pub(crate) struct ExternalMoveReport {
     pub(crate) bytes: u64,
     /// 源文件夹的受管条目清理是否仍留在队列里（用户文件不会被删）。
     pub(crate) cleanup_pending: bool,
-    pub(crate) cleanup_error: Option<String>,
+    pub(crate) cleanup_error: Option<UiText>,
 }
 
 /// 生成管理页列表。逐个作品真开：身份、版本与损坏原因只有打开才知道。
@@ -141,7 +142,7 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
         let artwork_id = record.artwork_id;
         let title = record.title;
         let storage_root = record.storage_root;
-        let migration_failed_reason = record.migration_failed_reason;
+        let migration_failed_reason = record.migration_failed_reason.as_deref().map(decode_stored);
         // 作品根或作品库不在都算离线：只看到文件夹不能说明作品数据还在，
         // 备份与管理页不能被一个空壳目录骗成可达。原因由探针给出，与管理页的
         // 状态文案分开：这里只搬运，不再各自猜一遍。
@@ -175,7 +176,7 @@ pub(crate) fn list_external_artworks(root: &Path) -> Result<Vec<ExternalArtworkD
                 detail.schema_version = Some(version);
             }
             Err(error) => {
-                let error = error.to_string();
+                let error = error.into_text();
                 detail.state = classify_open_error(&error);
                 detail.detail = Some(error);
             }
@@ -201,17 +202,39 @@ fn read_artwork_identity(root: &Path, artwork_id: &str) -> Result<i64, AppError>
 
 /// 把打开失败的原始原因映射成状态。认不出的错误一律中性：另一个进程短暂占用
 /// 作品库、文件被占用之类的临时原因会被报成“损坏”，用户会以为数据坏了。
-/// **没有结论时不说坏**。
-fn classify_open_error(error: &str) -> ExternalArtworkState {
-    if error.contains("身份不匹配") || error.contains("缺少 artwork_meta 身份") {
-        ExternalArtworkState::ForeignDatabase
-    } else if error.contains("尚未升级") || error.contains("更新版本") {
-        ExternalArtworkState::VersionMismatch
-    } else if error.contains("integrity_check")
-        || error.contains("校验失败")
-        || error.contains("malformed")
-        || error.contains("not a database")
+/// **没有结论时不说坏**。新错误按 key 分类；旧 `Legacy` 明文只保留 SQLite
+/// 损坏特征的兜底判断。
+fn classify_open_error(error: &UiText) -> ExternalArtworkState {
+    if error.has_key(keys::errors::storage::VERIFY_ARTWORK_META)
+        || error.has_key(keys::errors::storage::VERIFY_ARTWORK_META_MISSING)
+        || error.has_key(keys::errors::storage::READ_ARTWORK_IDENTITY)
+        || error
+            .has_key(keys::errors::library::repository::external_admin::READ_CANDIDATE_ARTWORK_ID)
     {
+        return ExternalArtworkState::ForeignDatabase;
+    }
+    if error.has_key(keys::errors::storage::VERIFY_ARTWORK_VERSION_MISSING)
+        || error.has_key(keys::errors::storage::VERIFY_ARTWORK_VERSION_NEWER)
+        || error.has_key(keys::errors::storage::VERIFY_ARTWORK_VERSION_OLDER)
+    {
+        return ExternalArtworkState::VersionMismatch;
+    }
+    let detail = error
+        .params()
+        .and_then(|params| params.get("error"))
+        .map(String::as_str)
+        .unwrap_or_default();
+    let legacy_rendered = if error.key().is_none() {
+        error.to_string()
+    } else {
+        String::new()
+    };
+    let is_corrupt = [detail, legacy_rendered.as_str()].iter().any(|text| {
+        text.contains("integrity_check")
+            || text.contains("malformed")
+            || text.contains("not a database")
+    });
+    if is_corrupt {
         ExternalArtworkState::Corrupt
     } else {
         ExternalArtworkState::Unavailable
@@ -288,12 +311,16 @@ pub(crate) fn relocate_external_artworks_by_directory(
             [] => failed.push(RelocationFailure {
                 artwork_id: artwork_id.clone(),
                 title: title.clone(),
-                reason: "新目录里没有与作品 ID 匹配的作品文件夹".into(),
+                reason: UiText::keyed(
+                    keys::errors::library::repository::external_admin::relocate::NO_MATCHING_FOLDER,
+                ),
             }),
             _ => failed.push(RelocationFailure {
                 artwork_id: artwork_id.clone(),
                 title: title.clone(),
-                reason: "新目录里有多个同 ID 的作品文件夹，无法判断该用哪一个".into(),
+                reason: UiText::keyed(
+                    keys::errors::library::repository::external_admin::relocate::AMBIGUOUS_FOLDERS,
+                ),
             }),
         }
     }
@@ -314,7 +341,11 @@ pub(crate) fn relocate_external_artworks_by_directory(
                 failed.push(RelocationFailure {
                     artwork_id: artwork_id.clone(),
                     title: title.clone(),
-                    reason: format!("作品库版本 v{version} 与当前仓库 v{expected_version} 不一致"),
+                    reason: UiText::keyed(
+                        keys::errors::library::repository::external_admin::relocate::VERSION_MISMATCH,
+                    )
+                    .with_param("version", version)
+                    .with_param("expected", expected_version),
                 });
                 continue;
             }
@@ -324,7 +355,7 @@ pub(crate) fn relocate_external_artworks_by_directory(
             Err(error) => failed.push(RelocationFailure {
                 artwork_id,
                 title,
-                reason: error.to_string(),
+                reason: error.into_text(),
             }),
         }
     }
@@ -514,19 +545,16 @@ pub(crate) fn move_external_artwork_to_internal(
             .failures
             .iter()
             .find(|failure| failure.id == cleanup_id)
-            .map(|failure| failure.error.to_string()),
-        Err(error) => Some(error.to_string()),
+            .map(|failure| failure.error.clone()),
+        Err(error) => Some(error.into_text()),
     };
     let cleanup_pending = cleanup_entry_pending(root, &cleanup_id);
     if cleanup_pending && cleanup_error.is_none() {
         // 条目还在队列却没有失败原因：本轮没真正执行到它（例如另一处并发改动了
         // 队列）。照样如实回报“仍在队列”，不结算、不假装成功。
-        cleanup_error = Some(
-            crate::i18n::UiText::keyed(
-                keys::errors::library::repository::external_admin::CLEANUP_PENDING,
-            )
-            .to_string(),
-        );
+        cleanup_error = Some(UiText::keyed(
+            keys::errors::library::repository::external_admin::CLEANUP_PENDING,
+        ));
     }
     Ok(ExternalMoveReport {
         artwork_id: artwork_id.to_owned(),
@@ -793,7 +821,7 @@ fn scan_candidate_directories(
                 );
                 unreadable.push(UnreadableCandidate {
                     path: display_path(&path),
-                    reason: error.to_string(),
+                    reason: error.into_text(),
                 });
                 continue;
             }
@@ -807,7 +835,10 @@ fn scan_candidate_directories(
                 );
                 unreadable.push(UnreadableCandidate {
                     path: display_path(&path),
-                    reason: format!("作品库缺少可识别的身份：{error}"),
+                    reason: UiText::keyed(
+                        keys::errors::library::repository::external_admin::scan_candidates::MISSING_IDENTITY,
+                    )
+                    .with_param("error", &error),
                 });
                 continue;
             }
@@ -1475,7 +1506,7 @@ mod tests {
             move_external_artwork_to_internal(&fixture.root, &artwork_id, || false).unwrap();
         assert!(report.cleanup_pending, "部分失败必须报“仍在队列”");
         let error = report.cleanup_error.expect("部分失败必须带上原因");
-        assert!(error.contains("无法删除"), "{error}");
+        assert!(error.to_string().contains("无法删除"), "{error}");
         assert_eq!(
             stored_root(&fixture.root, &artwork_id),
             None,
@@ -1492,8 +1523,8 @@ mod tests {
         assert!(
             entry
                 .last_error
-                .as_deref()
-                .is_some_and(|error| error.contains("无法删除")),
+                .as_ref()
+                .is_some_and(|error| error.to_string().contains("无法删除")),
             "{:?}",
             entry.last_error
         );
@@ -1546,8 +1577,8 @@ mod tests {
         assert!(
             entry
                 .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("作品库不在")),
+                .as_ref()
+                .is_some_and(|detail| detail.to_string().contains("作品库不在")),
             "离线原因要指向作品库而不是泛泛的损坏：{:?}",
             entry.detail
         );
@@ -1559,19 +1590,46 @@ mod tests {
     #[test]
     fn unknown_open_errors_are_not_classified_as_corrupt() {
         assert_eq!(
-            classify_open_error("作品数据库操作失败：database is locked"),
+            classify_open_error(&UiText::legacy("database is locked")),
             ExternalArtworkState::Unavailable
         );
         assert_eq!(
-            classify_open_error("作品数据库操作失败：unable to open database file"),
+            classify_open_error(&UiText::legacy("unable to open database file")),
             ExternalArtworkState::Unavailable
         );
         assert_eq!(
-            classify_open_error("作品数据库操作失败：database disk image is malformed"),
+            classify_open_error(&UiText::legacy("database disk image is malformed")),
             ExternalArtworkState::Corrupt
         );
         assert_eq!(
-            classify_open_error("作品数据库操作失败：file is not a database"),
+            classify_open_error(&UiText::legacy("file is not a database")),
+            ExternalArtworkState::Corrupt
+        );
+    }
+
+    #[test]
+    fn open_errors_are_classified_by_key_and_structured_detail() {
+        assert_eq!(
+            classify_open_error(&UiText::keyed(keys::errors::storage::VERIFY_ARTWORK_META)),
+            ExternalArtworkState::ForeignDatabase
+        );
+        assert_eq!(
+            classify_open_error(&UiText::keyed(
+                keys::errors::storage::VERIFY_ARTWORK_VERSION_NEWER
+            )),
+            ExternalArtworkState::VersionMismatch
+        );
+        let unknown_key = keys::errors::common::UNKNOWN;
+        assert_eq!(
+            classify_open_error(
+                &UiText::keyed(unknown_key).with_param("error", "database is locked")
+            ),
+            ExternalArtworkState::Unavailable
+        );
+        assert_eq!(
+            classify_open_error(
+                &UiText::keyed(unknown_key).with_param("error", "database disk image is malformed")
+            ),
             ExternalArtworkState::Corrupt
         );
     }
@@ -1694,7 +1752,7 @@ mod tests {
             .find(|candidate| candidate.path.ends_with("corrupt"))
             .expect("坏库要出现在读不出来的候选里");
         assert!(
-            corrupt_entry.reason.contains("not a database"),
+            corrupt_entry.reason.to_string().contains("not a database"),
             "{:?}",
             report.unreadable_candidates
         );
@@ -1704,7 +1762,10 @@ mod tests {
             .find(|candidate| candidate.path.ends_with("anonymous"))
             .expect("无身份库要出现在读不出来的候选里");
         assert!(
-            anonymous_entry.reason.contains("缺少可识别的身份"),
+            anonymous_entry
+                .reason
+                .to_string()
+                .contains("缺少可识别的身份"),
             "{:?}",
             report.unreadable_candidates
         );

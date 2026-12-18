@@ -1,4 +1,5 @@
 import type { PinBoardTextureCacheLevel } from "../modules/pin-board/types";
+import type { UiText } from "../shared/i18n/uiText";
 import type { ManagedUsageSummary } from "../shared/storageUsage";
 
 export type Theme = "system" | "light" | "dark";
@@ -52,7 +53,7 @@ export interface SettingsSnapshot {
   settings: AppSettings;
   settingsPath: string;
   logDirectory: string;
-  warning: string | null;
+  warning: UiText | null;
   automaticBackupFileCount: number | null;
   /** 与空闲完整性检查同口径的待校验历史节点数。 */
   idleIntegrityPendingCount: number | null;
@@ -125,9 +126,14 @@ export interface UpgradeReport {
   failed: UpgradeFailure[];
   authorization?: UpgradeAuthorization | null;
   oldRootKept: boolean;
-  selfCheck?: string | null;
+  selfCheck?: UpgradeSelfCheck | null;
   pending?: PendingUpgrade | null;
-  notes: string[];
+  notes: UiText[];
+}
+
+export interface UpgradeSelfCheck {
+  passed: boolean;
+  error?: UiText | null;
 }
 
 export interface StartupMaintenanceInfo {
@@ -143,7 +149,7 @@ export interface StartupState {
   path: string;
   version?: number | null;
   targetVersion: number;
-  error?: string | null;
+  error?: UiText | null;
   maintenance?: StartupMaintenanceInfo | null;
   upgrade?: UpgradeReport | null;
   oldRootKept: boolean;
@@ -151,7 +157,7 @@ export interface StartupState {
 
 export interface StartupSelfCheck {
   passed: boolean;
-  error?: string | null;
+  error?: UiText | null;
   oldRootKept: boolean;
 }
 
@@ -369,7 +375,7 @@ export interface ExternalArtworkStorage extends ManagedUsageSummary {
   title: string;
   storageRoot: string;
   /** 不能纳入备份、也没有占用统计的原因；`null` 表示作品根与作品库都在。 */
-  unavailableReason: string | null;
+  unavailableReason: UiText | null;
 }
 
 /** 外置作品管理页的状态。树里只分“就绪/离线”，管理页真开作品库后还能区分身份与损坏。 */
@@ -389,7 +395,7 @@ export interface ExternalArtworkDetail extends ManagedUsageSummary {
   storageRoot: string;
   trashed: boolean;
   state: ExternalArtworkState;
-  detail: string | null;
+  detail: UiText | null;
   schemaVersion: number | null;
 }
 
@@ -428,5 +434,5 @@ export interface ExternalMoveReport {
   files: number;
   bytes: number;
   cleanupPending: boolean;
-  cleanupError: string | null;
+  cleanupError: UiText | null;
 }

@@ -228,8 +228,23 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   `operationFinished` / `repositoryChanged` / `cleanupQueueChanged`）已冻结；事件消费侧只做订阅
   与轮询降级，不重定义事件。`operationFinished` 追加了两个可选字段：后台调度任务用
   `artworkId` 声明完成所属作品，用 `structureChanged` 声明本次是否改变了历史图结构；命令事件
-  不带这两个字段，前端按未知处理。旧客户端忽略未知字段，v1 信封本身不变。进度事件按阶段变化、
-  完成或 100 ms 间隔节流，headless 的 marker 观察者不节流。
+  不带这两个字段，前端按未知处理。旧客户端忽略未知字段，v1 信封本身不变。进度事件追加可选
+  `phaseText`（`UiText`，按阶段键渲染），冻结的 `phase` 字段仍保留旧版中文渲染文案以兼容 v1
+  客户端；前端展示优先取 `phaseText`，旧事件再回退 `phase`。进度事件按阶段变化、完成或
+  100 ms 间隔节流（按阶段键比较，不比较渲染文案），headless 的 marker 观察者不节流。
+- **进度通道与可本地化文本**：Rust 进度回调（`OperationObserver`、`progress`、运行时任务
+  上报与事件 `phaseText`）接收 `UiKey`，文案来自 `locales/zh-CN/progress.json`；运行状态与
+  后台任务 DTO 的进度标签（如 `progressLabel`）是 `UiText | null`，前端统一经
+  `shared/i18n/uiText.ts` 的 `translateUiText` 渲染。日志正文继续用 `zh-CN` 渲染的 `message`。
+  除错误与进度外，报表、持久化记录与对外 DTO 中的人类可读文本字段（如 `reason`、`detail`、
+  `lastError`、`verifyError`、`cleanupError`、`unavailableReason`、`migrationFailedReason`、
+  `notes`）统一使用 `UiText`，升级报告的自检结果 `selfCheck` 是结构化对象
+  `{ passed, error }`（`error` 为 `UiText`）；前端新增 `shared/i18n/messages.ts` 作为最小文案表
+  查询层；当前界面语言固定 `zh-CN`，阶段三再接入语言选择。链式错误通过 `with_param` 传入的
+  嵌套 `UiText` / `AppError` 目前按 `Display`（`zh-CN`）字符串化，英文界面下内嵌错误详情仍会
+  显示中文；这是阶段四接入英文时需要收口或登记的已知债务。无头入口的交互检查点与进度阶段
+  id 使用稳定 ASCII 键（见 `docs/guides/validation.md`），日志与旧客户端兼容字段保持中文
+  渲染。
 - 命令注册表集中在 `app/command_registry.rs` 的 `handler()` 中按领域分组列出全部命令，`lib.rs`
   只把它交给 `invoke_handler`；Tauri 的 `generate_handler!` 需要编译期函数列表，因此这里是一张
   静态表，不是运行时注册。

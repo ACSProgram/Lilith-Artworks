@@ -298,7 +298,7 @@ fn j3_reads_answer_while_a_repository_backup_holds_the_lock() {
         .arg("destination", destination.to_string_lossy())
         .gate()
         .drive(|_index, stage| {
-            if reads.is_empty() && stage.contains("正在复制仓库文件") {
+            if reads.is_empty() && stage.contains("progress.backup.copying-files") {
                 reads = assert_reads_answer_while_locked(&fixture, "J3", 2);
             }
             false
@@ -306,7 +306,7 @@ fn j3_reads_answer_while_a_repository_backup_holds_the_lock() {
     outcome.expect_ok();
     assert!(
         !reads.is_empty(),
-        "应当有检查点落在「正在复制仓库文件」阶段：\n{}",
+        "应当有检查点落在复制仓库文件阶段：\n{}",
         outcome.describe()
     );
 

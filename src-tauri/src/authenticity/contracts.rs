@@ -95,10 +95,15 @@ impl ReferenceInventory for ArtifactReferenceInventory {
                 continue;
             }
             let branch_directory = entry.path();
-            collect_candidate_files(&branch_directory, "最终成品副本未被引用", |_| true, files)?;
+            collect_candidate_files(
+                &branch_directory,
+                keys::errors::cleanup::candidates::FINAL_ARTIFACT_UNREFERENCED,
+                |_| true,
+                files,
+            )?;
             collect_candidate_files(
                 &certification_copy_directory(&branch_directory),
-                "认证副本未被引用",
+                keys::errors::cleanup::candidates::CERTIFICATION_COPY_UNREFERENCED,
                 |_| true,
                 files,
             )?;
@@ -157,14 +162,20 @@ mod tests {
         assert_eq!(
             reported,
             vec![
-                (orphan.clone(), "最终成品副本未被引用"),
-                (orphan_certification.clone(), "认证副本未被引用"),
+                (
+                    orphan.clone(),
+                    keys::errors::cleanup::candidates::FINAL_ARTIFACT_UNREFERENCED
+                ),
+                (
+                    orphan_certification.clone(),
+                    keys::errors::cleanup::candidates::CERTIFICATION_COPY_UNREFERENCED
+                ),
                 (
                     artwork_directory
                         .join("artifacts")
                         .join("branch")
                         .join("final.png"),
-                    "最终成品副本未被引用"
+                    keys::errors::cleanup::candidates::FINAL_ARTIFACT_UNREFERENCED
                 ),
             ]
         );

@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::error::{keys, AppError};
-use crate::i18n::UiKey;
+use crate::i18n::{UiKey, UiText};
 use crate::{
     app::{scheduling::TaskKind, AppState},
     backup::{BackupState, BackupTaskKind},
@@ -932,11 +932,12 @@ impl OperationCoordinator {
     pub(crate) fn emit_progress(
         &self,
         context: &CommandContext,
-        label: &str,
+        key: UiKey,
         current: u64,
         total: u64,
     ) {
-        self.inner.observer.progress(label, current, total);
+        self.inner.observer.progress(key, current, total);
+        let label = key.as_str();
         // 事件通道只表达可消费的进度：阶段变化、完成、回退或间隔足够长时才广播。
         // 观察者（无头 marker）不受节流影响，仍能看到每一次检查点。
         // 进度值按累计口径上报，因此同一阶段内 `current` 单调不减，
@@ -972,7 +973,9 @@ impl OperationCoordinator {
             true,
             self.completion_revision(),
         );
-        event.phase = Some(label.to_owned());
+        let phase_text = UiText::keyed(key);
+        event.phase = Some(phase_text.to_string());
+        event.phase_text = Some(phase_text);
         event.current = Some(current);
         event.total = Some(total);
         self.inner.events.emit(&event);
@@ -981,10 +984,11 @@ impl OperationCoordinator {
     pub(crate) fn report_runtime_progress(
         &self,
         context: &CommandContext,
-        label: &str,
+        key: UiKey,
         current: u64,
         total: u64,
     ) {
+        let label = key.as_str();
         let class = context.class();
         if !matches!(
             class,
@@ -1012,14 +1016,15 @@ impl OperationCoordinator {
             };
             if should_log {
                 log::debug!(
-                    "operation progress: class={}, label={label}, current={current}, total={total}",
-                    class.as_str()
+                    "operation progress: class={}, label={}, current={current}, total={total}",
+                    class.as_str(),
+                    UiText::keyed(key),
                 );
             }
             self.inner.backup_state.report_progress(
                 context.operation_id.as_str(),
                 context.domain.as_str(),
-                label,
+                key,
                 current,
                 total,
             );
@@ -1320,10 +1325,10 @@ impl CommandContext {
             .run_repository_switch(self, mode, target_repository, foreground, operation)
     }
 
-    pub(crate) fn report_progress(&self, label: &str, current: u64, total: u64) {
-        self.coordinator.emit_progress(self, label, current, total);
+    pub(crate) fn report_progress(&self, key: UiKey, current: u64, total: u64) {
+        self.coordinator.emit_progress(self, key, current, total);
         self.coordinator
-            .report_runtime_progress(self, label, current, total);
+            .report_runtime_progress(self, key, current, total);
     }
 
     fn emit_repository_maintenance(&self, active: bool) {
@@ -1403,7 +1408,7 @@ mod tests {
     fn operations_emit_started_and_finished_with_stable_fields() {
         let (coordinator, sink) = test_coordinator();
         let result = coordinator.execute(OperationDomain::Library, |context| {
-            context.report_progress("读取作品树", 1, 3);
+            context.report_progress(keys::progress::backup::SCANNING_FILES, 1, 3);
             Ok::<_, AppError>(7)
         });
         assert_eq!(result.unwrap(), 7);
@@ -1412,7 +1417,18 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert!(matches!(events[0].kind, AppEventKind::OperationStarted));
         assert!(matches!(events[1].kind, AppEventKind::OperationProgress));
-        assert_eq!(events[1].phase.as_deref(), Some("读取作品树"));
+        assert_eq!(
+            events[1].phase.as_deref(),
+            Some(
+                UiText::keyed(keys::progress::backup::SCANNING_FILES)
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            events[1].phase_text,
+            Some(UiText::keyed(keys::progress::backup::SCANNING_FILES))
+        );
         assert_eq!(events[1].current, Some(1));
         assert_eq!(events[1].total, Some(3));
         assert!(matches!(
@@ -1562,7 +1578,7 @@ mod tests {
                     started_tx
                         .send(context.operation_id().as_str().to_owned())
                         .unwrap();
-                    context.report_progress("扫描磁盘占用", 1, 10);
+                    context.report_progress(keys::progress::storage::SCANNING_DISK_USAGE, 1, 10);
                     while !context.is_cancelled() {
                         thread::yield_now();
                     }
@@ -1577,7 +1593,9 @@ mod tests {
         let task = loop {
             let task = backup_state.status().unwrap().tasks.remove(0);
             assert_eq!(task.operation_id, operation_id);
-            if task.progress_label.as_deref() == Some("扫描磁盘占用") {
+            if task.progress_label
+                == Some(UiText::keyed(keys::progress::storage::SCANNING_DISK_USAGE))
+            {
                 break task;
             }
             assert!(
@@ -1586,7 +1604,10 @@ mod tests {
             );
             thread::yield_now();
         };
-        assert_eq!(task.progress_label.as_deref(), Some("扫描磁盘占用"));
+        assert_eq!(
+            task.progress_label,
+            Some(UiText::keyed(keys::progress::storage::SCANNING_DISK_USAGE))
+        );
         assert!(backup_state.request_cancel(Some(&operation_id)).unwrap());
         assert!(cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap());
         handle.join().unwrap().unwrap();
@@ -1627,7 +1648,7 @@ mod tests {
                         started_tx
                             .send(context.operation_id().as_str().to_owned())
                             .unwrap();
-                        context.report_progress("切换仓库", 1, 10);
+                        context.report_progress(keys::progress::backup::PREPARING, 1, 10);
                         let deadline = Instant::now() + Duration::from_secs(3);
                         while !context.is_cancelled() && Instant::now() < deadline {
                             thread::yield_now();
@@ -1644,7 +1665,7 @@ mod tests {
         let task = loop {
             let task = backup_state.status().unwrap().tasks.remove(0);
             assert_eq!(task.operation_id, operation_id);
-            if task.progress_label.as_deref() == Some("切换仓库") {
+            if task.progress_label == Some(UiText::keyed(keys::progress::backup::PREPARING)) {
                 break task;
             }
             assert!(
@@ -1653,7 +1674,10 @@ mod tests {
             );
             thread::yield_now();
         };
-        assert_eq!(task.progress_label.as_deref(), Some("切换仓库"));
+        assert_eq!(
+            task.progress_label,
+            Some(UiText::keyed(keys::progress::backup::PREPARING))
+        );
         assert!(backup_state.request_cancel(Some(&operation_id)).unwrap());
         assert!(cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap());
         handle.join().unwrap().unwrap();

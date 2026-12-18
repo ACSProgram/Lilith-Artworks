@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::UiText;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArtworkHistory {
@@ -57,7 +59,7 @@ pub(crate) struct ArtworkBranch {
     pub(crate) last_check_elapsed_ms: Option<i64>,
     /// 上一次成功自动检查的方式；尚未自动检查过为 `None`。
     pub(crate) last_check_mode: Option<CheckMode>,
-    pub(crate) last_error: Option<String>,
+    pub(crate) last_error: Option<UiText>,
     pub(crate) consecutive_backup_failures: u32,
     pub(crate) backup_retry_at_ms: Option<i64>,
     pub(crate) backup_disable_notice_pending: bool,
@@ -65,7 +67,7 @@ pub(crate) struct ArtworkBranch {
     pub(crate) published_count: u32,
     /// 历史链上任一节点的校验失败摘要（由 `history_nodes.verify_error` 派生）；
     /// 节点被改写或手动重查后清空。
-    pub(crate) verify_error: Option<String>,
+    pub(crate) verify_error: Option<UiText>,
     /// 链上确认出问题的节点数（丢了文件或内容读不出来）；不含「无法检查」。
     pub(crate) verify_failure_count: u32,
     /// 链上连检查都做不到的节点数：它们自己的文件未必坏，只是恢复链被更深的
@@ -96,7 +98,7 @@ pub(crate) struct HistoryNode {
     /// 最近一次通过校验的时间；校验失败时为空。
     pub(crate) verified_ms: Option<i64>,
     /// 校验失败的人读文案；通过或尚未校验时为空。
-    pub(crate) verify_error: Option<String>,
+    pub(crate) verify_error: Option<UiText>,
     /// 失败归类，前端只按它上色与选文案，不再解析 `verify_error`。
     pub(crate) verify_issue: Option<NodeVerifyIssue>,
 }
@@ -134,33 +136,45 @@ impl NodeVerifyIssue {
     }
 }
 
-/// 校验内核发现「节点恢复所需的仓库文件已不存在」时，写在错误文案最前面的标记。
+/// 旧记录里「节点恢复所需的仓库文件已不存在」写在错误文案最前面的标记。
 ///
-/// 归类不单独建列：写入方（`backup::restore`）与读取方
-/// [`classify_verify_failure`] 共用这一个常量，`verify_error` 仍是完整的人读文案，
-/// schema 不必为配色再迁移一次。
+/// 归类不单独建列，schema 不必为配色再迁移一次。新记录改由 keyed
+/// `errors.history.verify.missing.*` 表达；这个常量只供 [`classify_verify_issue`]
+/// 兼容旧 `Legacy` 文本与测试断言使用，不再参与新写入。
 pub(crate) const VERIFY_MISSING_MARKER: &str = "文件缺失：";
 
-/// 「无法检查」写在错误文案最前面的标记。
+/// 旧记录里「无法检查」写在错误文案最前面的标记。
 ///
 /// 这一态必须与「确认出问题」分开：节点自己的文件是好的，只是恢复链在更深的
-/// 节点上断掉了。用同一个 `verify_error` 列承载时，靠前缀区分三态，因此这里的
+/// 节点上断掉了。旧记录用同一个 `verify_error` 列承载时，靠前缀区分三态，因此这里的
 /// 判定顺序不能变——「无法检查」的文案里会引用被挡住的原始原因，可能连 `os error 2`
-/// 这类旧线索一起带上，先看这个标记才不会把它误判成「文件丢失」。
+/// 这类旧线索一起带上，先看这个标记才不会把它误判成「文件丢失」。新记录改由 keyed
+/// `errors.history.verify.unverifiable.*` 表达，本常量只供旧文本兼容判断使用。
 pub(crate) const VERIFY_UNVERIFIABLE_MARKER: &str = "无法检查：";
 
-/// 从历史文本判断校验结论。
+/// 新记录按 key 前缀归类；`Legacy` 旧文本仍按下面的标记兼容判断。
 ///
 /// `os error 2` 是 0.3 alpha3 之前的旧记录留下的唯一线索：那时还没有标记，
 /// 文案里只有系统错误原文（本地化文本各不相同，`os error 2` 与语言无关）。
-/// 旧记录被重新校验后即换成本标记，因此这段兼容只需保留到用户重查为止。
-pub(crate) fn classify_verify_failure(message: &str) -> NodeVerifyIssue {
-    if message.contains(VERIFY_UNVERIFIABLE_MARKER) {
-        NodeVerifyIssue::Unverifiable
-    } else if message.contains(VERIFY_MISSING_MARKER) || message.contains("os error 2") {
-        NodeVerifyIssue::Missing
+/// 旧记录被重新校验后即换成 keyed 记录，因此这段兼容只需保留到用户重查为止。
+pub(crate) fn classify_verify_issue(text: &UiText) -> NodeVerifyIssue {
+    if let Some(key) = text.key() {
+        if key.starts_with("errors.history.verify.unverifiable.") {
+            NodeVerifyIssue::Unverifiable
+        } else if key.starts_with("errors.history.verify.missing.") {
+            NodeVerifyIssue::Missing
+        } else {
+            NodeVerifyIssue::Damaged
+        }
     } else {
-        NodeVerifyIssue::Damaged
+        let message = text.to_string();
+        if message.contains(VERIFY_UNVERIFIABLE_MARKER) {
+            NodeVerifyIssue::Unverifiable
+        } else if message.contains(VERIFY_MISSING_MARKER) || message.contains("os error 2") {
+            NodeVerifyIssue::Missing
+        } else {
+            NodeVerifyIssue::Damaged
+        }
     }
 }
 
@@ -350,9 +364,10 @@ impl VerifyChainNode {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_verify_failure, CheckMode, NodeVerifyIssue, VERIFY_MISSING_MARKER,
+        classify_verify_issue, CheckMode, NodeVerifyIssue, VERIFY_MISSING_MARKER,
         VERIFY_UNVERIFIABLE_MARKER,
     };
+    use crate::i18n::{keys, UiText};
 
     #[test]
     fn check_mode_tokens_match_the_database_and_json() {
@@ -374,7 +389,10 @@ mod tests {
             "历史节点 ab12 完整性校验失败：{VERIFY_MISSING_MARKER}恢复链 delta 无法打开\
              （系统找不到指定的文件。 (os error 2)）"
         );
-        assert_eq!(classify_verify_failure(&message), NodeVerifyIssue::Missing);
+        assert_eq!(
+            classify_verify_issue(&UiText::legacy(message)),
+            NodeVerifyIssue::Missing
+        );
     }
 
     /// 旧记录只有系统错误原文，没有标记：仍要归到「文件丢失」而不是「损坏」，
@@ -383,7 +401,10 @@ mod tests {
     fn legacy_os_error_two_records_count_as_missing() {
         let message = "历史节点 ab12 完整性校验失败：无法打开恢复链 delta：\
                        系统找不到指定的文件。 (os error 2)";
-        assert_eq!(classify_verify_failure(message), NodeVerifyIssue::Missing);
+        assert_eq!(
+            classify_verify_issue(&UiText::legacy(message)),
+            NodeVerifyIssue::Missing
+        );
     }
 
     #[test]
@@ -393,7 +414,7 @@ mod tests {
             "历史节点 ab12 完整性校验失败：恢复链起点 snapshot 摘要与历史数据库不匹配",
         ] {
             assert_eq!(
-                classify_verify_failure(message),
+                classify_verify_issue(&UiText::legacy(message)),
                 NodeVerifyIssue::Damaged
             );
         }
@@ -408,9 +429,25 @@ mod tests {
              系统找不到指定的文件。 (os error 2)），因此无法确认这个版本是否完好"
         );
         assert_eq!(
-            classify_verify_failure(&message),
+            classify_verify_issue(&UiText::legacy(&message)),
             NodeVerifyIssue::Unverifiable
         );
+        for (key, issue) in [
+            (
+                keys::errors::history::verify::missing::CULPRIT,
+                NodeVerifyIssue::Missing,
+            ),
+            (
+                keys::errors::history::verify::damaged::CULPRIT,
+                NodeVerifyIssue::Damaged,
+            ),
+            (
+                keys::errors::history::verify::unverifiable::BLOCKED,
+                NodeVerifyIssue::Unverifiable,
+            ),
+        ] {
+            assert_eq!(classify_verify_issue(&UiText::keyed(key)), issue);
+        }
     }
 
     #[test]

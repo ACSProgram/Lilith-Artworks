@@ -1,3 +1,5 @@
+#[cfg(feature = "headless")]
+use crate::error::keys;
 use crate::error::AppError;
 use crate::{
     app::command_runtime::CommandContext,
@@ -17,7 +19,9 @@ pub(crate) fn scrub_board_dds(
         crate::pin_board::scrub::scrub_board_dds(
             session.root(),
             || context.is_cancelled(),
-            |current, total| context.report_progress("画板 DDS 完整性检查", current, total),
+            |current, total| {
+                context.report_progress(keys::progress::pin_board::SCRUB_DDS, current, total)
+            },
         )
     })
 }

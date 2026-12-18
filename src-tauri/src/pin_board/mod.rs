@@ -28,6 +28,7 @@ use tauri::{ipc::Response, State};
 use tauri_plugin_fs::FsExt;
 
 use crate::app::command_runtime::CommandError;
+use crate::error::keys;
 use crate::{
     app::{command_runtime::OperationDomain, usecases, OperationCoordinator},
     cleanup, path_scope,
@@ -274,7 +275,7 @@ pub(crate) async fn import_pin_board_images(
     let cancelled = cancel.flag();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            context.report_progress("正在导入图片", 0, 0);
+            context.report_progress(keys::progress::pin_board::IMPORTING_IMAGES, 0, 0);
             let (view, item_ids) = usecases::pin_board::import_images(
                 context,
                 &artwork_id,
@@ -285,7 +286,11 @@ pub(crate) async fn import_pin_board_images(
                 gap_ratio,
                 &expected_revision,
                 |current, total| {
-                    context.report_progress("正在导入图片", current as u64, total as u64)
+                    context.report_progress(
+                        keys::progress::pin_board::IMPORTING_IMAGES,
+                        current as u64,
+                        total as u64,
+                    )
                 },
                 || transfer::is_cancelled(&cancelled),
             )?;
@@ -307,7 +312,7 @@ pub(crate) async fn import_pin_board_clipboard_image(
     let coordinator = coordinator.inner().clone();
     coordinator
         .spawn(OperationDomain::PinBoard, move |context| {
-            context.report_progress("正在处理剪贴板图片", 0, 3);
+            context.report_progress(keys::progress::pin_board::PROCESSING_CLIPBOARD_IMAGE, 0, 3);
             let (view, item_ids) = usecases::pin_board::import_clipboard_image(
                 context,
                 &artwork_id,
@@ -317,7 +322,7 @@ pub(crate) async fn import_pin_board_clipboard_image(
                 center_y,
                 &expected_revision,
             )?;
-            context.report_progress("正在保存剪贴板图片", 3, 3);
+            context.report_progress(keys::progress::pin_board::SAVING_CLIPBOARD_IMAGE, 3, 3);
             Ok(PinBoardMutationResult { view, item_ids })
         })
         .await
@@ -457,7 +462,11 @@ pub(crate) async fn export_pin_board_images(
                 &item_ids,
                 &output_directory,
                 |current, total| {
-                    context.report_progress("正在导出图片", current as u64, total as u64)
+                    context.report_progress(
+                        keys::progress::pin_board::EXPORTING_IMAGES,
+                        current as u64,
+                        total as u64,
+                    )
                 },
                 || transfer::is_cancelled(&cancelled),
             )

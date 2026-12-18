@@ -17,6 +17,7 @@ import {
   type SetStateAction,
 } from "react";
 import { errorMessage } from "../../shared/errors";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { useRuntimeSubscription } from "../../shared/useRuntimeSubscription";
 import {
   pinBoardApi,
@@ -156,7 +157,7 @@ export function usePinBoardTransfers({
       return;
     }
     setTransferProgress((current) => ({
-      label: event.phase ?? "正在处理图片",
+      label: translateUiText(event.phaseText) || event.phase || "正在处理图片",
       current: event.current ?? 0,
       total: event.total ?? 0,
       // 可取消性由发起方决定，原生进度事件只更新数字。

@@ -1,4 +1,5 @@
 import type { ArtworkBranch, ArtworkHistory, CheckMode, HistoryNode, NodeVerifyIssue } from "./types";
+import { sameUiText } from "../../shared/i18n/uiText";
 
 /** 历史页的两个视图。页面切换状态与预览 hook 共用同一个联合类型。 */
 export type HistoryViewMode = "overview" | "branch";
@@ -182,7 +183,7 @@ export function mergeNodeVerifyStates(
       return node;
     }
     if (before.verifiedMs === node.verifiedMs
-      && before.verifyError === node.verifyError
+      && sameUiText(before.verifyError, node.verifyError)
       && before.verifyIssue === node.verifyIssue) {
       return before;
     }

@@ -131,7 +131,11 @@ pub(crate) fn enter_publication(
         |session| {
             let handle = super::artwork_handle(session, &request.artwork_id)?;
             let (_, history_id) = authenticity::branch_head(&handle, &request.branch_id)?;
-            context.report_progress("正在固化发布检查点", 0, 2);
+            context.report_progress(
+                keys::progress::authenticity::FREEZE_PUBLICATION_CHECKPOINT,
+                0,
+                2,
+            );
             backup::ensure_checkpoint(
                 session.root(),
                 &request.artwork_id,
@@ -145,14 +149,14 @@ pub(crate) fn enter_publication(
                     error,
                 )
             })?;
-            context.report_progress("正在保存最终成品", 1, 2);
+            context.report_progress(keys::progress::authenticity::SAVE_FINAL_ARTIFACT, 1, 2);
             authenticity::store_final_artifact(
                 &handle,
                 &request.branch_id,
                 &history_id,
                 &request.artifact_path,
             )?;
-            context.report_progress("分支已进入发布状态", 2, 2);
+            context.report_progress(keys::progress::authenticity::BRANCH_PUBLISHED, 2, 2);
             authenticity::get_publication(&handle, &request.branch_id, models_ready, model_info)
         },
     )

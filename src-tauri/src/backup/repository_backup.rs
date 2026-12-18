@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{keys, AppError, ErrorCode};
+use crate::i18n::{UiKey, UiText};
 use crate::{
     cancel::CancelToken,
     contracts::{BackupVerificationMode, RepositoryIntegrityProvider},
@@ -317,7 +318,7 @@ struct ExternalWork {
     title: String,
     storage_root: String,
     /// 不能纳入备份的原因；`None` 表示作品根与作品库都在。
-    unavailable_reason: Option<String>,
+    unavailable_reason: Option<UiText>,
     usage: Option<storage::ManagedUsage>,
 }
 
@@ -350,7 +351,7 @@ fn resolve_external_selection(
             )
             .with_param("id", id));
         };
-        if let Some(reason) = work.unavailable_reason.as_deref() {
+        if let Some(reason) = work.unavailable_reason.as_ref() {
             return Err(AppError::internal(
                 keys::errors::backup::repository_backup::resolve_external_selection::MSG_3,
             )
@@ -408,7 +409,7 @@ pub(crate) fn create_repository_backup(
     provider: &dyn RepositoryIntegrityProvider,
     verification: BackupVerificationMode,
     options: &RepositoryBackupOptions,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<RepositoryBackupReport, AppError> {
     log::info!(
         "repository backup started: root={}, destination_parent={}",
@@ -425,10 +426,10 @@ pub(crate) fn create_repository_backup(
         }
     };
     ensure_not_cancelled(cancel)?;
-    progress("正在固定数据库一致性视图", 0, 1000);
+    progress(keys::progress::backup::FIXING_DATABASE_VIEW, 0, 1000);
     checkpoint_repository(root)?;
 
-    progress("正在扫描仓库文件", 0, 1000);
+    progress(keys::progress::backup::SCANNING_FILES, 0, 1000);
     let source_files = collect_repository_files(root)?;
     let repository_bytes = total_file_bytes(&source_files, "仓库文件")?;
     // 外置作品的受管条目也计入复制进度，避免“仓库复制完成、外置还在拷”时进度条
@@ -458,7 +459,7 @@ pub(crate) fn create_repository_backup(
                 keys::errors::backup::repository_backup::create_repository_backup::MSG_2,
             )
         })?;
-    progress("仓库文件扫描完成", 0, 1000);
+    progress(keys::progress::backup::FILES_SCANNED, 0, 1000);
 
     let backup_id = uuid::Uuid::new_v4().simple().to_string();
     let created_ms = storage::now_ms()?;
@@ -500,7 +501,7 @@ pub(crate) fn create_repository_backup(
 
         let mut copied_bytes = 0_u64;
         let mut copied_digests = HashMap::with_capacity(source_files.len());
-        progress("正在复制仓库文件", 0, 1000);
+        progress(keys::progress::backup::COPYING_FILES, 0, 1000);
         for source in &source_files {
             ensure_not_cancelled(cancel)?;
             let relative = source.strip_prefix(root).map_err(|_| {
@@ -520,7 +521,7 @@ pub(crate) fn create_repository_backup(
             let digests = copy_file_stable(source, &target, cancel, |bytes| {
                 copied_bytes = copied_bytes.saturating_add(bytes);
                 let scaled = scale_progress(copied_bytes, source_bytes, 0, 350);
-                progress("正在复制仓库文件", scaled, 1000);
+                progress(keys::progress::backup::COPYING_FILES, scaled, 1000);
             })?;
             copied_digests.insert(storage::relative_path(root, source)?, digests);
         }
@@ -588,7 +589,11 @@ pub(crate) fn create_repository_backup(
                     external_copied_bytes = external_copied_bytes.saturating_add(bytes);
                     let total_copied = copied_bytes.saturating_add(external_copied_bytes);
                     let scaled = scale_progress(total_copied, source_bytes, 0, 350);
-                    progress("正在复制外置作品", scaled, 1000);
+                    progress(
+                        keys::progress::backup::COPYING_EXTERNAL_ARTWORKS,
+                        scaled,
+                        1000,
+                    );
                 })?;
                 let path = relative.to_string_lossy().replace('\\', "/");
                 manifest_files.push(ManifestFile {
@@ -635,20 +640,17 @@ pub(crate) fn create_repository_backup(
         drop(external_sources);
 
         ensure_not_cancelled(cancel)?;
-        progress("正在校验备份历史链", 350, 1000);
-        let integrity = provider.verify_repository(
-            &repository_copy,
-            cancel,
-            &mut |label, current, total| {
-                let (start, end) = if label == "正在校验备份发布文件" {
+        progress(keys::progress::verify::HISTORY_CHAIN, 350, 1000);
+        let integrity =
+            provider.verify_repository(&repository_copy, cancel, &mut |key, current, total| {
+                let (start, end) = if key == keys::progress::verify::PUBLISHED_FILES {
                     (550, 650)
                 } else {
                     (350, 550)
                 };
                 let scaled = scale_progress(current, total, start, end);
-                progress(label, scaled, 1000);
-            },
-        )?;
+                progress(key, scaled, 1000);
+            })?;
         checkpoint_repository(&repository_copy)?;
         remove_database_sidecars(&repository_copy)?;
 
@@ -660,7 +662,7 @@ pub(crate) fn create_repository_backup(
             let current = index as u64;
             let total = copied_files.len() as u64;
             progress(
-                "正在生成备份校验清单",
+                keys::progress::backup::WRITING_MANIFEST,
                 scale_progress(current, total, 650, 760),
                 1000,
             );
@@ -694,7 +696,7 @@ pub(crate) fn create_repository_backup(
                 sample_sha256: digests.sample_sha256,
             });
         }
-        progress("正在校验生成的备份清单", 760, 1000);
+        progress(keys::progress::backup::VERIFYING_MANIFEST, 760, 1000);
 
         let total_files = manifest_files.len() as u64 + external_file_count;
         let total_bytes = repository_copy_bytes
@@ -725,19 +727,19 @@ pub(crate) fn create_repository_backup(
         write_manifest(&staging_path, &manifest)?;
         verify_backup_bundle(&staging_path, cancel, verification, |current, total| {
             progress(
-                "正在复核备份文件",
+                keys::progress::backup::REVERIFYING_BUNDLE,
                 scale_progress(current, total, 760, 990),
                 1000,
             );
         })?;
         ensure_not_cancelled(cancel)?;
 
-        progress("正在发布备份", 990, 1000);
+        progress(keys::progress::backup::PUBLISHING, 990, 1000);
         if let Err(error) = publish_staging_directory(&staging_path, &final_path) {
             preserve_staging = true;
             return Err(error);
         }
-        progress("备份发布完成", 1000, 1000);
+        progress(keys::progress::backup::PUBLISHED, 1000, 1000);
 
         Ok(RepositoryBackupReport {
             backup_path: display_path(&final_path),
@@ -769,10 +771,10 @@ pub(crate) fn create_repository_backup(
                 .with_param("error", error)
                 .with_param("value", display_path(&staging_path)));
             }
-            progress("正在清理临时备份", 990, 1000);
+            progress(keys::progress::backup::CLEANING_TEMP, 990, 1000);
             match staging.cleanup() {
                 Ok(()) => {
-                    progress("临时备份已清理", 1000, 1000);
+                    progress(keys::progress::backup::TEMP_CLEANED, 1000, 1000);
                     Err(AppError::internal(
                         keys::errors::backup::repository_backup::create_repository_backup::MSG_15,
                     )
@@ -2062,12 +2064,7 @@ mod tests {
             &RepositoryScrubProvider,
             BackupVerificationMode::Sample,
             &RepositoryBackupOptions::default(),
-            |label, current, total| {
-                progress
-                    .lock()
-                    .unwrap()
-                    .push((label.to_owned(), current, total))
-            },
+            |key, current, total| progress.lock().unwrap().push((key, current, total)),
         )
         .unwrap();
 
@@ -2077,10 +2074,10 @@ mod tests {
         assert!(progress.windows(2).all(|pair| pair[0].1 <= pair[1].1));
         assert!(progress
             .iter()
-            .any(|(label, _, _)| label.contains("正在校验备份历史链")));
+            .any(|(key, _, _)| *key == keys::progress::verify::HISTORY_CHAIN));
         assert!(progress
             .iter()
-            .any(|(label, _, _)| label.contains("正在生成备份校验清单")));
+            .any(|(key, _, _)| *key == keys::progress::backup::WRITING_MANIFEST));
         assert_eq!(progress.last().map(|(_, current, _)| *current), Some(1000));
     }
 
@@ -2147,7 +2144,12 @@ mod tests {
         let error = backup_to(&root, &destination, &cancel).unwrap_err();
 
         assert!(error.to_string().contains("已取消"), "{error}");
-        assert!(error.to_string().contains("临时备份已清理"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&UiText::keyed(keys::progress::backup::TEMP_CLEANED).to_string()),
+            "{error}"
+        );
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     }
 
@@ -2375,9 +2377,9 @@ mod tests {
             &self,
             _root: &Path,
             _cancel: &CancelToken,
-            progress: &mut dyn FnMut(&str, u64, u64),
+            progress: &mut dyn FnMut(UiKey, u64, u64),
         ) -> Result<crate::contracts::BackupIntegrityReport, AppError> {
-            progress("mock verify", 1, 1);
+            progress(keys::progress::backup::PREPARING, 1, 1);
             Ok(crate::contracts::BackupIntegrityReport {
                 history_nodes: 7,
                 final_artifacts: 3,

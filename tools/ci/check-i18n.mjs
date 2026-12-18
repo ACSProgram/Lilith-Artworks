@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// 文案表与 Rust 错误通道守门（阶段一规则）。
+// 文案表与 Rust 通道守门（阶段一与阶段二规则）。
 // 用法：
 //   node tools/ci/check-i18n.mjs
 //   node tools/ci/check-i18n.mjs --self-test
 //   node tools/ci/check-i18n.mjs --migration-audit <base-ref>
 //
 // 规则随阶段启用：当前实现阶段一的 JSON 完整性、占位符一致、keys.rs 新鲜度、
-// Rust 错误通道扫描、搬运逐字审计与未使用 key 报表。前端 AST 扫描与严格中英
-// 对齐留到后续阶段。
+// Rust 错误通道扫描，以及阶段二的进度回调/无头 marker/报告与持久化构造点扫描、
+// 搬运逐字审计与未使用 key 报表。前端 AST 扫描与严格中英对齐留到后续阶段。
 
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -37,19 +37,26 @@ const catalogFiles = [
 // 一律按同一套错误通道规则扫描。开发者入口确需临时保留的旧文案仍应包装成 typed
 // 错误，而不是整文件跳过扫描。
 
-// external_admin::classify_open_error 的状态分类是报告/持久化文本，计划明确留到阶段二
-// 改成匹配 AppError / UiKey；阶段一只登记这一处，避免整文件放宽。
-const RUST_FUNCTION_EXEMPTIONS = [
-  {
-    file: "library/repository/external_admin.rs",
-    function: "classify_open_error",
-    reason: "外部作品报告状态分类在阶段二结构化（计划明确延后）",
-  },
-];
+// 目前没有需要整文件或函数放宽的例外；保留机制供确需说明理由的个案使用。
+const RUST_FUNCTION_EXEMPTIONS = [];
 
 const RUST_STRING_CLASSIFIERS = /\.(?:contains|starts_with|ends_with|trim_start_matches)\s*\(\s*"[^"]*[\u4e00-\u9fff]/;
+const RUST_CHINESE_EQUALITY = /(?:==|!=)\s*"[^"\n]*[\u4e00-\u9fff]|"[^"\n]*[\u4e00-\u9fff][^"\n]*"\s*(?:==|!=)/;
 const RUST_LEGACY_IDENTIFIERS = /\b(?:classify_legacy|from_legacy)\b/;
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+const RUST_PROGRESS_CALL =
+  /\b(?:report_progress|report_runtime_progress|report_progress_untracked|emit_progress|progress)\s*\(/g;
+const RUST_STAGE_CALL = /\b(?:stage|auth_checkpoint|projection_checkpoint)\s*\(/g;
+// 阶段二规则按完整源码（去掉行注释后）匹配：字段与相等判断允许跨行构造，不能只看单行。
+const RUST_STAGE_TWO_FIELDS =
+  /\b(?:reason|detail|last_error|verify_error|cleanup_error|unavailable_reason|migration_failed_reason|progress_label|notes)\b\s*[:=][^;{}]*?"[^"\n]*[\u4e00-\u9fff]/g;
+const RUST_STAGE_TWO_SELF_CHECK = /\bself_check\b[^;{}]*?"(?:passed|failed:)/g;
+const RUST_STRING_PUSH = /\.push\s*\(\s*(?:format!\s*\(\s*)?"[^"\n]*[\u4e00-\u9fff]/g;
+const RUST_CHINESE_EQUALITY_GLOBAL = new RegExp(
+  `${RUST_CHINESE_EQUALITY.source}`,
+  "g",
+);
+const CHINESE_STRING_LITERAL = new RegExp(`"[^"\\n]*${CJK.source}[^"\\n]*"`);
 
 class I18nCheckError extends Error {}
 
@@ -538,6 +545,84 @@ function findStringResultTypes(source) {
   return hits;
 }
 
+function findCallArguments(source, pattern) {
+  const results = [];
+  pattern.lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const prefix = source.slice(Math.max(0, match.index - 32), match.index);
+    if (/\bfn\s+$/.test(prefix)) continue;
+    const open = match.index + match[0].length - 1;
+    let index = open;
+    let depth = 0;
+    let closing = source.length;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === "/" && source[index + 1] === "/") {
+        while (index < source.length && source[index] !== "\n") index += 1;
+        continue;
+      }
+      if (char === '"') {
+        index += 1;
+        while (index < source.length) {
+          if (source[index] === "\\") index += 2;
+          else if (source[index] === '"') {
+            index += 1;
+            break;
+          } else index += 1;
+        }
+        continue;
+      }
+      if (char === "(") depth += 1;
+      else if (char === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          closing = index;
+          break;
+        }
+      }
+      index += 1;
+    }
+    const line = source.slice(0, match.index).split("\n").length;
+    results.push({ line, args: source.slice(open + 1, closing) });
+  }
+  return results;
+}
+
+function scanRustStageTwo(source, relative) {
+  const violations = [];
+  for (const call of findCallArguments(source, RUST_PROGRESS_CALL)) {
+    if (/format!\s*\(/.test(call.args) || CHINESE_STRING_LITERAL.test(call.args)) {
+      violations.push(
+        `${relative}:${call.line}: 进度回调仍携带文案字符串或 format!（应传 UiKey 常量）`,
+      );
+    }
+  }
+  for (const call of findCallArguments(source, RUST_STAGE_CALL)) {
+    if (CHINESE_STRING_LITERAL.test(call.args)) {
+      violations.push(`${relative}:${call.line}: 无头阶段标记仍含中文（应传稳定 ASCII id）`);
+    }
+  }
+  const lines = source.split("\n");
+  const code = source.replace(/\/\/[^\n]*/g, "");
+  const reportMatches = (pattern, message) => {
+    pattern.lastIndex = 0;
+    let hit;
+    while ((hit = pattern.exec(code)) !== null) {
+      const line = code.slice(0, hit.index).split("\n").length;
+      violations.push(`${relative}:${line}: ${message( lines[line - 1]?.trim() ?? "" )}`);
+    }
+  };
+  reportMatches(
+    RUST_CHINESE_EQUALITY_GLOBAL,
+    (snippet) => `仍用中文字面量做相等判断（${snippet}）`,
+  );
+  reportMatches(RUST_STAGE_TWO_SELF_CHECK, (snippet) => `自检结果仍按字符串判定（${snippet}）`);
+  reportMatches(RUST_STAGE_TWO_FIELDS, (snippet) => `报告/持久化构造点仍含中文字面量（${snippet}）`);
+  reportMatches(RUST_STRING_PUSH, (snippet) => `列表汇总构造点仍含中文字面量（${snippet}）`);
+  return violations;
+}
+
 function scanRustChannel(source, relative) {
   const violations = [];
   for (const hit of findStringResultTypes(source)) {
@@ -619,6 +704,7 @@ function scanRustRepository(baseDirectory = root) {
       }
     }
     violations.push(...scanRustChannel(source, relative));
+    violations.push(...scanRustStageTwo(source, relative));
   }
   return violations;
 }
@@ -684,6 +770,58 @@ async function loadTypescript() {
   }
   return cachedTypescript;
 }
+
+function maskRustCallArguments(source, functionNames) {
+  const names = functionNames.join("|");
+  const pattern = new RegExp(`\\b(?:${names})\\s*\\(`, "g");
+  const chars = source.split("");
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const open = match.index + match[0].length - 1;
+    let index = open;
+    let depth = 0;
+    let closing = -1;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === '"') {
+        index += 1;
+        while (index < source.length) {
+          if (source[index] === "\\") index += 2;
+          else if (source[index] === '"') {
+            index += 1;
+            break;
+          } else index += 1;
+        }
+        continue;
+      }
+      if (char === "(") depth += 1;
+      else if (char === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          closing = index;
+          break;
+        }
+      }
+      index += 1;
+    }
+    if (closing === -1) break;
+    for (let cursor = open + 1; cursor < closing; cursor += 1) {
+      if (chars[cursor] !== "\n") chars[cursor] = " ";
+    }
+    pattern.lastIndex = closing + 1;
+  }
+  return chars.join("");
+}
+
+// 无头 marker 的阶段名是测试协议，不是界面文案；搬表时从旧源码片段里剔除，改由
+// headless.rs 的固定 ASCII 阶段 id 维护。
+const MIGRATION_AUDIT_PROTOCOL_CALLS = ["auth_checkpoint", "projection_checkpoint"];
+const MIGRATION_AUDIT_PROTOCOL_FUNCTIONS = ["commit_marker"];
+// 进度通道改 UiKey 后不再携带动态参数；这一条旧进度标签有意收敛为不带作品 ID 的
+// 固定文案（计划明确「动态阶段名改独立 key、不带作品 ID」），不参与逐字片段比对。
+const MIGRATION_AUDIT_DYNAMIC_PROGRESS_LABELS = new Set([
+  "正在重建作品 {artwork_id} 的认证索引",
+]);
 
 function extractTypescriptFragments(source, fileName, ts) {
   const fragments = [];
@@ -1019,10 +1157,15 @@ async function runMigrationAudit(baseRef, baseDirectory = root) {
       let prepared = stripRustTestItems(oldSource);
       prepared = maskRustLogMacros(prepared);
       prepared = maskRustFunction(prepared, "classify_legacy");
+      prepared = maskRustCallArguments(prepared, MIGRATION_AUDIT_PROTOCOL_CALLS);
+      for (const functionName of MIGRATION_AUDIT_PROTOCOL_FUNCTIONS) {
+        prepared = maskRustFunction(prepared, functionName);
+      }
       prepared = maskClassifierLiterals(prepared);
       prepared = maskRustErrorAttributes(prepared);
       const invalidInputRanges = findInvalidInputLiteralRanges(prepared);
       for (const literal of extractRustLiterals(prepared)) {
+        if (MIGRATION_AUDIT_DYNAMIC_PROGRESS_LABELS.has(literal.content)) continue;
         const inInvalidInput = invalidInputRanges.some(
           (range) => literal.start >= range.start && literal.end <= range.end,
         );
@@ -1161,7 +1304,40 @@ function selfTest() {
     'fn classify() { if text.contains("中文") {} }',
     'fn legacy() { classify_legacy(); from_legacy(); }',
     'fn err() { let _ = AppError::invalid_input("中文字面量"); }',
+    'fn progress_text() { progress("正在复制", 1, 2); }',
+    'fn progress_format() { progress(&format!("正在复制 {}", 1), 1, 2); }',
+    'fn marker() { interlock.stage("事务已写入"); }',
+    'fn state() { if self_check == Some("passed") {} }',
+    'fn notes() { report.notes.push(format!("中文说明")); }',
+    'fn equal() { if label == "中文" {} }',
+    'fn multiline_progress() {',
+    '    progress(',
+    '        &format!("跨行进度 {}", 1),',
+    '        1,',
+    '        2,',
+    '    );',
+    '}',
+    'fn multiline_equal() {',
+    '    if label ==',
+    '        "中文" {}',
+    '}',
+    'fn multiline_reason() {',
+    '    let failure = Failure {',
+    '        reason: UiText::legacy(',
+    '            "中文兜底",',
+    '        ),',
+    '    };',
+    '}',
+    'fn multiline_notes() {',
+    '    report.notes.push(',
+    '        format!("跨行说明"),',
+    '    );',
+    '}',
   ].join("\n");
+  const stageTwoViolations = scanRustStageTwo(maskRustLogMacros(badSource), "bad.rs");
+  if (stageTwoViolations.length < 9) {
+    fail("self-test: 阶段二违规样本未全部检出");
+  }
   if (scanRustChannel(badSource, "bad.rs").length < 4) {
     fail("self-test: Rust 违规样本未全部检出");
   }

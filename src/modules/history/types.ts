@@ -1,3 +1,5 @@
+import type { UiText } from "../../shared/i18n/uiText";
+
 export interface ArtworkHistory {
   artworkId: string;
   artworkTitle: string;
@@ -20,14 +22,14 @@ export interface ArtworkBranch {
   lastCheckElapsedMs: number | null;
   /** 上一次成功自动检查的方式；手动提交不刷新这一项。 */
   lastCheckMode: CheckMode | null;
-  lastError: string | null;
+  lastError: UiText | null;
   consecutiveBackupFailures: number;
   backupRetryAtMs: number | null;
   backupDisableNoticePending: boolean;
   finalArtifactLocked: boolean;
   publishedCount: number;
   /** 历史链上任一节点校验失败的摘要；与备份失败 `lastError` 相互独立。 */
-  verifyError: string | null;
+  verifyError: UiText | null;
   /** 链上确认出问题的节点数（文件丢失或损坏）；不含「无法检查」。 */
   verifyFailureCount: number;
   /** 链上连检查都做不到的节点数：文件未必坏，只是恢复链被更深的坏节点挡住。 */
@@ -69,7 +71,7 @@ export interface HistoryNode {
   /** 最近一次通过校验的时间；失败或尚未校验为 null。 */
   verifiedMs: number | null;
   /** 校验失败的完整文案，只在详情里展示；通过或尚未校验为 null。 */
-  verifyError: string | null;
+  verifyError: UiText | null;
   /** 校验失败归类；通过或尚未校验为 null。 */
   verifyIssue: NodeVerifyIssue | null;
 }

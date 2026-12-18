@@ -8,6 +8,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{UiKey, UiText};
 use crate::{
     cancel::CancelToken,
     cleanup, history,
@@ -40,7 +41,7 @@ pub(crate) fn restore(
     history_id: &str,
     output_path: &str,
     cancel: &CancelToken,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<String, AppError> {
     ensure_not_cancelled(cancel)?;
     let handle = ArtworkHandle::new(root, artwork_id)?;
@@ -56,9 +57,9 @@ pub(crate) fn restore(
     } = resolve_chain(
         &handle,
         history_id,
-        "正在计算历史节点",
+        keys::progress::restore::CALCULATING_NODES,
         cancel,
-        &|label, current, total| progress(label, current, total),
+        &progress,
     )?;
     // 分段耗时：链解析包含打开 snapshot、逐跳解压 delta 并重排块表，与后面的
     // 导出、同步分开记，才能看出恢复是卡在解压还是卡在写盘。
@@ -69,10 +70,11 @@ pub(crate) fn restore(
         AppError::io(keys::errors::backup::restore::restore::MSG_2).with_param("error", error)
     })?;
     let logical_size = layout.logical_size();
-    progress("正在导出恢复文件", 0, logical_size);
+    progress(keys::progress::restore::EXPORTING, 0, logical_size);
     {
         // 回调收到的是累计导出字节，可以直接作为进度条的 current。
-        let export_progress = |processed| progress("正在导出恢复文件", processed, logical_size);
+        let export_progress =
+            |processed| progress(keys::progress::restore::EXPORTING, processed, logical_size);
         let task = ChunkTask::new(cancel, Some(&export_progress));
         let mut reader = store.reader();
         layout
@@ -105,7 +107,7 @@ pub(crate) fn restore(
         started.elapsed().as_millis(),
         display_path(&output)
     );
-    progress("恢复完成", steps, steps);
+    progress(keys::progress::restore::EXPORT_COMPLETE, steps, steps);
     Ok(display_path(&output))
 }
 
@@ -123,7 +125,7 @@ pub(crate) fn compact_node(
     history_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<(), AppError> {
     let handle = ArtworkHandle::new(root, artwork_id)?;
     let target = history::compaction_target(&handle, history_id)?;
@@ -137,8 +139,8 @@ pub(crate) fn compact_node(
             &handle,
             &target.child_id,
             &target.parent_id,
-            "正在回溯保留节点",
-            "正在回溯精简节点",
+            keys::progress::restore::TRACING_RETAINED,
+            keys::progress::restore::TRACING_COMPACTED,
             cancel,
             options,
             &progress,
@@ -147,7 +149,7 @@ pub(crate) fn compact_node(
     let (delta_relative, delta_size) = delta
         .as_ref()
         .map_or(("", 0_u64), |(relative, size)| (relative.as_str(), *size));
-    progress("正在改接历史链", 1, 1);
+    progress(keys::progress::restore::REWIRING_CHAIN, 1, 1);
     let cleanup_ids = match history::apply_compaction(&handle, &target, delta_relative, delta_size)
     {
         Ok(ids) => ids,
@@ -185,13 +187,19 @@ pub(crate) fn extract_node_thumbnail(
     artwork_id: &str,
     history_id: &str,
     cancel: &CancelToken,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<Option<preview::Thumbnail>, AppError> {
     ensure_not_cancelled(cancel)?;
     let handle = ArtworkHandle::new(root, artwork_id)?;
     let ResolvedChain {
         layout, mut store, ..
-    } = resolve_chain(&handle, history_id, "正在计算历史节点", cancel, &progress)?;
+    } = resolve_chain(
+        &handle,
+        history_id,
+        keys::progress::restore::CALCULATING_NODES,
+        cancel,
+        &progress,
+    )?;
     ensure_not_cancelled(cancel)?;
     // Use the repository-level temp directory: a crash leaves only a `.tmp*`
     // scratch file, which the startup sweep removes once it is stale.
@@ -205,9 +213,15 @@ pub(crate) fn extract_node_thumbnail(
             .with_param("error", error)
     })?;
     let logical_size = layout.logical_size();
-    progress("正在准备节点内容", 0, logical_size);
+    progress(keys::progress::restore::PREPARING_CONTENT, 0, logical_size);
     {
-        let export_progress = |processed| progress("正在准备节点内容", processed, logical_size);
+        let export_progress = |processed| {
+            progress(
+                keys::progress::restore::PREPARING_CONTENT,
+                processed,
+                logical_size,
+            )
+        };
         let task = ChunkTask::new(cancel, Some(&export_progress));
         let mut reader = store.reader();
         layout
@@ -222,9 +236,9 @@ pub(crate) fn extract_node_thumbnail(
             .with_param("error", error)
     })?;
     ensure_not_cancelled(cancel)?;
-    progress("正在提取缩略图", 0, 1);
+    progress(keys::progress::restore::EXTRACTING_THUMBNAIL, 0, 1);
     let thumbnail = preview::extract(materialized.path(), cancel);
-    progress("缩略图提取完成", 1, 1);
+    progress(keys::progress::restore::THUMBNAIL_EXTRACTED, 1, 1);
     Ok(thumbnail)
 }
 
@@ -240,15 +254,15 @@ pub(crate) fn build_reverse_delta(
     parent_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<(String, u64), AppError> {
     let handle = ArtworkHandle::new(root, artwork_id)?;
     write_reverse_delta(
         &handle,
         child_id,
         parent_id,
-        "正在回溯父节点",
-        "正在回溯子节点",
+        keys::progress::restore::TRACING_PARENTS,
+        keys::progress::restore::TRACING_CHILDREN,
         cancel,
         options,
         &progress,
@@ -261,31 +275,18 @@ fn write_reverse_delta(
     handle: &ArtworkHandle,
     child_id: &str,
     parent_id: &str,
-    parent_label: &str,
-    child_label: &str,
+    parent_label: UiKey,
+    child_label: UiKey,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
-    progress: &impl Fn(&str, u64, u64),
+    progress: &impl Fn(UiKey, u64, u64),
 ) -> Result<(String, u64), AppError> {
     let ResolvedChain {
         layout: parent_layout,
         mut store,
         ..
-    } = resolve_chain(
-        handle,
-        parent_id,
-        parent_label,
-        cancel,
-        &|label, current, total| progress(label, current, total),
-    )?;
-    let child_layout = resolve_chain(
-        handle,
-        child_id,
-        child_label,
-        cancel,
-        &|label, current, total| progress(label, current, total),
-    )?
-    .layout;
+    } = resolve_chain(handle, parent_id, parent_label, cancel, &progress)?;
+    let child_layout = resolve_chain(handle, child_id, child_label, cancel, &progress)?.layout;
     ensure_not_cancelled(cancel)?;
 
     // 父节点的作品目录就是增量目录的归属：两边同属一条历史链，必然同作品。
@@ -305,7 +306,13 @@ fn write_reverse_delta(
     // 因此总量取本次真正要复制的载荷字节，至少为 1 以免出现零分母。
     let delta_total = child_layout.delta_payload_bytes(&parent_layout).max(1);
     {
-        let delta_progress = |processed| progress("正在重建反向增量", processed, delta_total);
+        let delta_progress = |processed| {
+            progress(
+                keys::progress::restore::REBUILDING_REVERSE_DELTA,
+                processed,
+                delta_total,
+            )
+        };
         let task = ChunkTask::new(cancel, Some(&delta_progress));
         let mut reader = store.reader();
         child_layout
@@ -454,19 +461,34 @@ impl VerifyFailure {
     /// - 目标被更深的节点挡住 → 「无法检查」，并点名那个节点。这里只带「无法检查」
     ///   一个标记：被挡住的说明里已经写明原因，再补一个归类标记既重复又难读；
     /// - 链本身不成立 → 只能说这次检查没做成。
-    pub(crate) fn message_for(&self, target: &str) -> String {
-        let marker = match self.issue {
-            history::NodeVerifyIssue::Missing => history::VERIFY_MISSING_MARKER,
-            _ => "",
-        };
+    pub(crate) fn message_for(&self, target: &str) -> UiText {
+        let missing = matches!(self.issue, history::NodeVerifyIssue::Missing);
         match self.culprit.as_deref() {
-            Some(id) if id == target => format!("{marker}历史节点 {id} {}", self.detail),
-            Some(_) => format!(
-                "{}{}，因此无法确认这个版本是否完好",
-                history::VERIFY_UNVERIFIABLE_MARKER,
-                describe_failure(self.culprit.as_deref(), &self.detail),
-            ),
-            None => format!("{marker}检查历史节点 {target} 失败：{}", self.detail),
+            Some(id) if id == target => {
+                let key = if missing {
+                    keys::errors::history::verify::missing::CULPRIT
+                } else {
+                    keys::errors::history::verify::damaged::CULPRIT
+                };
+                UiText::keyed(key)
+                    .with_param("id", id)
+                    .with_param("detail", &self.detail)
+            }
+            Some(_) => UiText::keyed(keys::errors::history::verify::unverifiable::BLOCKED)
+                .with_param(
+                    "described",
+                    describe_failure(self.culprit.as_deref(), &self.detail),
+                ),
+            None => {
+                let key = if missing {
+                    keys::errors::history::verify::missing::UNKNOWN
+                } else {
+                    keys::errors::history::verify::damaged::UNKNOWN
+                };
+                UiText::keyed(key)
+                    .with_param("target", target)
+                    .with_param("detail", &self.detail)
+            }
         }
     }
 }
@@ -489,7 +511,13 @@ pub(crate) fn verify_history_node(
     // writing any temporary snapshot.
     let ResolvedChain {
         layout, mut store, ..
-    } = resolve_chain(handle, history_id, "正在校验历史", cancel, &|_, _, _| {})?;
+    } = resolve_chain(
+        handle,
+        history_id,
+        keys::progress::verify::HISTORY,
+        cancel,
+        &|_, _, _| {},
+    )?;
     ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
     let task = ChunkTask::cancel(cancel);
     let mut reader = store.reader();
@@ -776,7 +804,7 @@ fn record_scrub_outcome(
         ScrubOutcome::Failed(_) => {
             log::warn!("repository scrub failed for history node {history_id}: {message}");
             *failures += 1;
-            first_error.get_or_insert(message);
+            first_error.get_or_insert_with(|| message.to_string());
         }
         ScrubOutcome::Blocked(_) => {
             log::warn!("repository scrub could not verify history node {history_id}: {message}");
@@ -791,7 +819,7 @@ fn apply_outcome(
     writer: &mut history::VerificationWriter,
     history_id: &str,
     outcome: &ScrubOutcome,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<UiText>, AppError> {
     match outcome {
         ScrubOutcome::Verified => {
             writer.record_verified(history_id, storage::now_ms()?)?;
@@ -1074,7 +1102,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
     history_id: &str,
     cancel: &CancelToken,
     options: ChunkWriteOptions,
-    progress: impl Fn(&str, u64, u64),
+    progress: impl Fn(UiKey, u64, u64),
 ) -> Result<(), AppError> {
     ensure_not_cancelled(cancel)?;
     let handle = ArtworkHandle::new(root, artwork_id)?;
@@ -1083,7 +1111,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
         let path = handle.resolve(relative)?;
         validate_snapshot(&path, &target, "检查点", cancel)?;
         history::mark_checkpoint(&handle, history_id)?;
-        progress("检查点已就绪", 1, 1);
+        progress(keys::progress::restore::CHECKPOINT_READY, 1, 1);
         return Ok(());
     }
     let ResolvedChain {
@@ -1091,9 +1119,9 @@ pub(crate) fn ensure_checkpoint_with_progress(
     } = resolve_chain(
         &handle,
         history_id,
-        "正在回溯并生成检查点",
+        keys::progress::restore::REBUILDING_CHECKPOINT,
         cancel,
-        &|label, current, total| progress(label, current, total),
+        &progress,
     )?;
     history::ensure_directories(&handle)?;
     let artwork_directory = history::artwork_directory(&handle);
@@ -1110,7 +1138,11 @@ pub(crate) fn ensure_checkpoint_with_progress(
     {
         // 回调收到的是累计写入字节，可以直接作为进度条的 current。
         let checkpoint_progress = |processed| {
-            progress("正在写入检查点", processed, logical_size);
+            progress(
+                keys::progress::restore::WRITING_CHECKPOINT,
+                processed,
+                logical_size,
+            );
         };
         let task = ChunkTask::new(cancel, Some(&checkpoint_progress));
         let mut reader = store.reader();
@@ -1152,7 +1184,7 @@ pub(crate) fn ensure_checkpoint_with_progress(
         "checkpoint published: history_id={history_id}, bytes={file_size}, format={:?}, path={relative}",
         options.format
     );
-    progress("检查点已就绪", 1, 1);
+    progress(keys::progress::restore::CHECKPOINT_READY, 1, 1);
     Ok(())
 }
 
@@ -1163,9 +1195,9 @@ pub(crate) fn ensure_checkpoint_with_progress(
 fn resolve_chain(
     handle: &ArtworkHandle,
     history_id: &str,
-    step_label: &str,
+    step_label: UiKey,
     cancel: &CancelToken,
-    progress: &impl Fn(&str, u64, u64),
+    progress: &impl Fn(UiKey, u64, u64),
 ) -> Result<ResolvedChain, ChainFailure> {
     ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
     let chain =

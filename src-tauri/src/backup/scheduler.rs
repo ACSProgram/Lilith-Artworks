@@ -12,6 +12,7 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use crate::{
     app::{
         command_runtime::{
@@ -500,10 +501,8 @@ impl From<AutomaticBackupError> for AppError {
                 }
                 AppError::with_text(
                     crate::error::ErrorCode::OperationFailed,
-                    crate::i18n::UiText::keyed(
-                        keys::errors::backup::scheduler::AUTOMATIC_BACKUP_FAILED,
-                    )
-                    .with_param("error", error.to_string()),
+                    UiText::keyed(keys::errors::backup::scheduler::AUTOMATIC_BACKUP_FAILED)
+                        .with_param("error", error.to_string()),
                 )
             }
             AutomaticBackupError::Infrastructure(error) => error,
@@ -524,7 +523,7 @@ impl std::fmt::Display for AutomaticBackupError {
                 return error.fmt(formatter);
             }
         };
-        formatter.write_str(&crate::i18n::UiText::keyed(key.unwrap()).to_string())
+        formatter.write_str(&UiText::keyed(key.unwrap()).to_string())
     }
 }
 
@@ -1810,8 +1809,8 @@ mod tests {
             .remove(0);
         assert!(branch
             .last_error
-            .as_deref()
-            .is_some_and(|error| error.contains("网络位置")));
+            .as_ref()
+            .is_some_and(|error| error.to_string().contains("网络位置")));
         assert_eq!(branch.consecutive_backup_failures, 0);
         assert!(branch.backup_enabled);
     }
@@ -2407,12 +2406,17 @@ mod tests {
         assert!(branch.verify_error.is_none());
 
         // 链上任一节点失败 = 分支失败；失败节点同时失去 verified_ms。
-        history::mark_node_verify_error(&handle(&root, &artwork_id), &first_id, "损坏").unwrap();
+        history::mark_node_verify_error(
+            &handle(&root, &artwork_id),
+            &first_id,
+            &UiText::legacy("损坏"),
+        )
+        .unwrap();
         let branch = history::list(&handle(&root, &artwork_id))
             .unwrap()
             .branches
             .remove(0);
-        assert_eq!(branch.verify_error.as_deref(), Some("损坏"));
+        assert_eq!(branch.verify_error.as_ref(), Some(&UiText::legacy("损坏")));
         assert!(branch.verified_ms.is_none());
     }
 
@@ -2550,7 +2554,7 @@ mod tests {
         assert!(node(&missing_id).verify_error.is_some());
         assert!(node(&missing_id).verified_ms.is_none());
         // 被挡住的文案必须点名挡住它的节点，用户才知道先修哪个。
-        let blocked = node(&missing_id).verify_error.as_deref().unwrap();
+        let blocked = node(&missing_id).verify_error.as_ref().unwrap().to_string();
         assert!(
             blocked.starts_with(history::VERIFY_UNVERIFIABLE_MARKER),
             "{blocked}"
@@ -2665,8 +2669,18 @@ mod tests {
             [first_id.clone(), second_id.clone()]
         );
 
-        history::mark_node_verify_error(&handle(&root, &artwork_id), &first_id, "旧错误").unwrap();
-        history::mark_node_verify_error(&handle(&root, &artwork_id), &second_id, "旧错误").unwrap();
+        history::mark_node_verify_error(
+            &handle(&root, &artwork_id),
+            &first_id,
+            &UiText::legacy("旧错误"),
+        )
+        .unwrap();
+        history::mark_node_verify_error(
+            &handle(&root, &artwork_id),
+            &second_id,
+            &UiText::legacy("旧错误"),
+        )
+        .unwrap();
         assert_eq!(pending_verify_count(&root), 0);
 
         history::clear_branch_verify_errors(&handle(&root, &artwork_id), &branch_id).unwrap();

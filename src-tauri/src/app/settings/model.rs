@@ -6,6 +6,7 @@
 use std::{fs, io::Write, path::Path};
 
 use crate::error::{keys, AppError};
+use crate::i18n::UiText;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -227,12 +228,13 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
     repaired
 }
 
-pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<String>) {
+pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<UiText>) {
     if !path.exists() {
         let settings = AppSettings::default();
-        let warning = write_json_atomic(path, &settings)
-            .err()
-            .map(|error| format!("无法创建默认设置：{error}"));
+        let warning = write_json_atomic(path, &settings).err().map(|error| {
+            UiText::keyed(keys::errors::app::settings::model::load_settings::CREATE_DEFAULT)
+                .with_param("detail", error)
+        });
         return (settings, warning);
     }
 
@@ -251,25 +253,36 @@ pub(crate) fn load_settings(path: &Path) -> (AppSettings, Option<String>) {
             }
             Ok(settings) if settings.version > CURRENT_SETTINGS_VERSION => (
                 settings,
-                Some("settings.json 来自更高版本，本次运行不会覆盖它".into()),
+                Some(UiText::keyed(
+                    keys::errors::app::settings::model::load_settings::FUTURE_VERSION,
+                )),
             ),
             Ok(mut settings) => {
                 migrate_settings(&mut settings);
                 settings.version = CURRENT_SETTINGS_VERSION;
                 sanitize_settings(&mut settings);
-                let warning = write_json_atomic(path, &settings)
-                    .err()
-                    .map(|error| format!("设置迁移后无法写回：{error}"));
+                let warning = write_json_atomic(path, &settings).err().map(|error| {
+                    UiText::keyed(
+                        keys::errors::app::settings::model::load_settings::WRITE_BACK_FAILED,
+                    )
+                    .with_param("detail", error)
+                });
                 (settings, warning)
             }
             Err(error) => (
                 AppSettings::default(),
-                Some(format!("settings.json 格式无效，已临时使用默认值：{error}")),
+                Some(
+                    UiText::keyed(keys::errors::app::settings::model::load_settings::INVALID_JSON)
+                        .with_param("detail", error),
+                ),
             ),
         },
         Err(error) => (
             AppSettings::default(),
-            Some(format!("无法读取 settings.json，已临时使用默认值：{error}")),
+            Some(
+                UiText::keyed(keys::errors::app::settings::model::load_settings::READ_FAILED)
+                    .with_param("detail", error),
+            ),
         ),
     }
 }

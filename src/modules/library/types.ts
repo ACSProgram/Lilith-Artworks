@@ -1,3 +1,4 @@
+import type { UiText } from "../../shared/i18n/uiText";
 import type { ManagedUsageSummary } from "../../shared/storageUsage";
 
 export type LibraryNodeKind = "group" | "artwork";
@@ -21,7 +22,7 @@ export interface ArtworkSummary {
   branchCount: number;
   backupDisableNoticeCount: number;
   primaryBranch: PrimaryBranch | null;
-  migrationFailedReason: string | null;
+  migrationFailedReason: UiText | null;
   location: ArtworkLocation;
   storageRoot: string | null;
   availability: ArtworkAvailability;

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ConfirmDialog } from "../../shared/ConfirmDialog";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { formatProgressPercent } from "../../shared/format";
 import { appApi } from "../api";
 import type { UpgradeFailure, UpgradeReport } from "../types";
@@ -101,7 +102,7 @@ export function StartupScreen({ controller }: { controller: StartupController })
         {selfCheck && !selfCheck.passed && (
           <div className="startup-banner warning" role="alert">
             <ShieldCheck aria-hidden="true" size={16} />
-            <span>升级后自检未通过：{selfCheck.error ?? "未知错误"}。旧根库仍保留在升级暂存目录。</span>
+            <span>升级后自检未通过：{translateUiText(selfCheck.error) || "未知错误"}。旧根库仍保留在升级暂存目录。</span>
           </div>
         )}
 
@@ -143,7 +144,7 @@ export function StartupScreen({ controller }: { controller: StartupController })
             description: "成功作品会进入新版本；失败作品只保留图片与成品文件，原来的分支、历史与发布记录在新仓库里不再存在。",
             detail: [
               ...startup.upgrade.failed.slice(0, 12).map((failure) =>
-                `${failure.artworkId}：${failure.reason}`),
+                `${failure.artworkId}：${translateUiText(failure.reason)}`),
               startup.upgrade.failed.length > 12 ? `另有 ${startup.upgrade.failed.length - 12} 个作品` : "",
               "唯一的恢复方式是在旧根库仍保留的窗口内，用旧版软件打开它与该作品的载荷。",
               "提交后新版本对其它作品的写入不会出现在旧根库里。",
@@ -259,7 +260,7 @@ function Body({
       </Paragraph>;
     case "unreadable":
       return <Paragraph icon={<AlertTriangle size={18} />} title="无法读取仓库">
-        {startup?.error ?? "数据库损坏、缺少文件或被其它程序占用。"}
+        {translateUiText(startup?.error) || "数据库损坏、缺少文件或被其它程序占用。"}
       </Paragraph>;
     case "tooNew":
       return <Paragraph icon={<AlertTriangle size={18} />} title="仓库由更新版本创建">
@@ -267,7 +268,7 @@ function Body({
       </Paragraph>;
     case "repositoryBusy":
       return <Paragraph icon={<LoaderCircle size={18} />} title="另一个程序正在写入这个仓库">
-        {startup?.error ?? "请关闭另一个 Lilith Artworks 进程或等待它完成当前操作后重新探测。"}
+        {translateUiText(startup?.error) || "请关闭另一个 Lilith Artworks 进程或等待它完成当前操作后重新探测。"}
       </Paragraph>;
     case "maintenanceBusy":
       return <Paragraph icon={<LoaderCircle size={18} />} title="另一个程序正在升级这个仓库">
@@ -295,7 +296,7 @@ function Body({
     case "ready":
       if (controller.selfCheck && !controller.selfCheck.passed) {
         return <Paragraph icon={<AlertTriangle size={18} />} title="升级后自检未通过">
-          {controller.selfCheck.error ?? "未知错误"}。旧根库仍在，可以重试自检或查看诊断日志后退出。
+          {translateUiText(controller.selfCheck.error) || "未知错误"}。旧根库仍在，可以重试自检或查看诊断日志后退出。
         </Paragraph>;
       }
       return <div className="startup-loading"><LoaderCircle className="spin" size={20} /><span>正在进入主界面</span></div>;
@@ -324,7 +325,7 @@ function DecisionBody({
       {failures.slice(0, 20).map((failure) => (
         <li key={failure.artworkId}>
           <strong>{failure.artworkId}</strong>
-          <small>{failure.reason}</small>
+          <small>{translateUiText(failure.reason)}</small>
         </li>
       ))}
       {failures.length > 20 && <li><small>另有 {failures.length - 20} 个作品</small></li>}

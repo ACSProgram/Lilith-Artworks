@@ -7,6 +7,7 @@ import type { MouseEvent } from "react";
 import type { BackupRuntimeStatus } from "../../shared/backupRuntime";
 import type { Notify } from "../../shared/notice";
 import { formatBytes, formatProgressPercent } from "../../shared/format";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { ContextMenu } from "../../shared/ui/ContextMenu";
 import type { ContextMenuItem } from "../../shared/ui/ContextMenu";
 import {
@@ -433,7 +434,7 @@ export function HistoryModule({
       {backgroundTasks.length > 0 && <details className="background-task-summary">
         <summary>{backgroundTasks.length} 个后台任务</summary>
         <ul>{backgroundTasks.map((task) => <li key={task.operationId}>
-          <span>{task.progressLabel ?? "正在处理"}</span>
+          <span>{translateUiText(task.progressLabel) || "正在处理"}</span>
           <small>{task.artworkId ? `作品 ${task.artworkId}` : "跨作品"}</small>
         </li>)}</ul>
       </details>}
@@ -540,7 +541,7 @@ export function HistoryModule({
 function OperationProgress({ runtime, onCancel }: { runtime: BackupRuntimeStatus; onCancel: () => void }) {
   const hasTotal = runtime.progressTotal > 0;
   return <div className="operation-progress" role="status">
-    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{runtime.progressLabel ?? "正在处理"}</span><strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong></div>
+    <div className="operation-progress-copy"><LoaderCircle className="spin" size={15} /><span>{translateUiText(runtime.progressLabel) || "正在处理"}</span><strong>{hasTotal ? formatProgressPercent(runtime.progressCurrent, runtime.progressTotal) : "准备中"}</strong></div>
     <progress value={runtime.progressCurrent} max={Math.max(runtime.progressTotal, 1)} />
     <button className="icon-button" type="button" title="取消当前操作" onClick={onCancel}><X size={15} /></button>
   </div>;

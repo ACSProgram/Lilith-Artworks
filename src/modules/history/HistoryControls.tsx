@@ -9,6 +9,7 @@ import { ConfirmDialog as SharedConfirmDialog } from "../../shared/ConfirmDialog
 import type { ConfirmView } from "../../shared/ConfirmDialog";
 import { PromptDialog } from "../../shared/ui/PromptDialog";
 import { checkModeLabel, describeCheckRun, formatCheckElapsed, formatClockTime } from "./historyModel";
+import { translateUiText } from "../../shared/i18n/uiText";
 import { useBranchSettingsDraft } from "./useBranchSettingsDraft";
 import type { BranchSettingsSaveState } from "./useBranchSettingsDraft";
 import type { ArtworkBranch, HistoryNode, UpdateBranchBackupRequest } from "./types";
@@ -22,9 +23,11 @@ export function BranchScheduleStatus({
 }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [verifyCopyState, setVerifyCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const lastErrorText = translateUiText(branch.lastError);
+  const verifyErrorText = translateUiText(branch.verifyError);
 
-  useEffect(() => setCopyState("idle"), [branch.id, branch.lastError]);
-  useEffect(() => setVerifyCopyState("idle"), [branch.id, branch.verifyError]);
+  useEffect(() => setCopyState("idle"), [branch.id, lastErrorText]);
+  useEffect(() => setVerifyCopyState("idle"), [branch.id, verifyErrorText]);
 
   const copyText = async (value: string | null, setState: (state: "copied" | "failed") => void) => {
     if (!value) return;
@@ -107,12 +110,12 @@ export function BranchScheduleStatus({
                 type="button"
                 aria-label="复制备份失败详情"
                 title={copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败，请手动选择错误文本" : "复制完整错误"}
-                onClick={() => void copyText(branch.lastError, setCopyState)}
+                onClick={() => void copyText(lastErrorText, setCopyState)}
               >
                 {copyState === "copied" ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
               </button>
             </header>
-            <pre>{branch.lastError}</pre>
+            <pre>{lastErrorText}</pre>
             {copyState === "failed" && <small role="status">复制失败，请手动选择错误文本。</small>}
           </div>
         </details>}
@@ -141,14 +144,14 @@ export function BranchScheduleStatus({
                 type="button"
                 aria-label="复制历史节点问题详情"
                 title={verifyCopyState === "copied" ? "已复制" : verifyCopyState === "failed" ? "复制失败，请手动选择文本" : "复制详细信息"}
-                onClick={() => void copyText(branch.verifyError, setVerifyCopyState)}
+                onClick={() => void copyText(verifyErrorText, setVerifyCopyState)}
               >
                 {verifyCopyState === "copied" ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
               </button>
             </header>
             <details className="branch-verify-details" open>
               <summary>详情信息</summary>
-              <pre>{branch.verifyError}</pre>
+              <pre>{verifyErrorText}</pre>
             </details>
             {verifyCopyState === "failed" && <small role="status">复制失败，请手动选择错误文本。</small>}
             <div className="branch-verify-actions">

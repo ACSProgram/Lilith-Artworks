@@ -39,7 +39,7 @@ fn gated_command(fixture: &ArtworkFixture, command: &str, policy: &Policy) -> Ou
 /// A0 提交检查点清单：给后面所有按序号定位的用例当契约。
 ///
 /// 一次内容有变化的提交必须恰好发出 `COMMIT_CHECKPOINTS` 枚交互检查点，最后一枚的阶段名
-/// 是 `事务已写入，尚未提交`。`run_backup` 里新增或删除一处取消边界会整体移动序号，
+/// 是稳定阶段 id `commit.uncommitted`。`run_backup` 里新增或删除一处取消边界会整体移动序号，
 /// B1/B4/B5、A1 与 J1 的定位随之错位；这枚测试先失败，把「改常量」
 /// 这件事顶到眼前，而不是让几个强杀用例杀在错误位置再靠磁盘事实猜原因。
 #[test]
@@ -72,7 +72,7 @@ fn a0_commit_checkpoint_sequence_matches_the_documented_boundaries() {
         .map(|checkpoint| checkpoint.stage.as_str())
         .unwrap_or_default();
     assert!(
-        last_stage.contains("尚未提交"),
+        last_stage == "commit.uncommitted",
         "最后一枚检查点应是事务内标记点：\n{}",
         outcome.describe()
     );
@@ -322,9 +322,21 @@ fn a5_repository_backup_cancellation_cleans_the_staging_bundle() {
     // 「临时备份已清理」只在后者出现，因此分开断言，不把「无 bundle」当成清理成功。
     let cases = vec![
         ("scan-before-staging", Policy::at_index(1), false),
-        ("copy", Policy::at_stage("正在复制仓库文件"), true),
-        ("verify", Policy::at_stage("正在校验备份"), true),
-        ("publish", Policy::at_stage("正在生成备份校验清单"), true),
+        (
+            "copy",
+            Policy::at_stage("progress.backup.copying-files"),
+            true,
+        ),
+        (
+            "verify",
+            Policy::at_stage("progress.verify.history-chain"),
+            true,
+        ),
+        (
+            "publish",
+            Policy::at_stage("progress.backup.writing-manifest"),
+            true,
+        ),
     ];
     for (label, policy, staged) in cases {
         let outcome = fixture
@@ -395,7 +407,10 @@ fn a6_repository_scrub_cancellation_leaves_the_repository_unchanged() {
     let policies = vec![
         ("entry", Policy::at_index(1)),
         ("between-nodes", Policy::at_index(5)),
-        ("late-node", Policy::at_stage("全库扫描 2/3")),
+        (
+            "late-node",
+            Policy::at_stage("progress.backup.full-scan 2/3"),
+        ),
     ];
     for (label, policy) in policies {
         let outcome = gated_command(&fixture, "scrub", &policy);
@@ -415,8 +430,8 @@ fn a6_repository_scrub_cancellation_leaves_the_repository_unchanged() {
 }
 
 /// A7 投影重放检查点清单：打开 `--projection-checkpoints` 时，一次内容有变化的提交
-/// 在 6 枚提交检查点之后多出 2 枚投影检查点，阶段名依次是「投影已应用，待处理行
-/// 未删除」与「待处理行已删除，脏标记未清除」。
+/// 在 6 枚提交检查点之后多出 2 枚投影检查点，阶段 id 依次是 `projection.after-apply` 与
+/// `projection.before-clear`。
 ///
 /// 与 A0 同理：`projection.rs` 的调用点一动，序号就整体移动，B6/B7 与 A8 的定位会
 /// 随之错位，这枚测试先失败并指向 `stress_support` 的 `PROJECTION_*` 常量。
@@ -447,17 +462,13 @@ fn a7_projection_checkpoint_sequence_matches_the_documented_boundaries() {
     );
     let stages = outcome.checkpoint_stages();
     assert!(
-        stages[PROJECTION_AFTER_APPLY_CHECKPOINT - 1]
-            .1
-            .contains("投影已应用，待处理行未删除"),
-        "第 7 枚应是「根库已应用、待处理行未删除」：\n{}",
+        stages[PROJECTION_AFTER_APPLY_CHECKPOINT - 1].1 == "projection.after-apply",
+        "第 7 枚应是根库已应用、待处理行未删除的检查点：\n{}",
         outcome.describe()
     );
     assert!(
-        stages[PROJECTION_BEFORE_CLEAR_CHECKPOINT - 1]
-            .1
-            .contains("待处理行已删除，脏标记未清除"),
-        "第 8 枚应是「待处理行已删、脏标记未清」：\n{}",
+        stages[PROJECTION_BEFORE_CLEAR_CHECKPOINT - 1].1 == "projection.before-clear",
+        "第 8 枚应是待处理行已删、脏标记未清的检查点：\n{}",
         outcome.describe()
     );
     assert_eq!(fixture.healthy(), 2, "契约探针本身必须是一次成功的提交");

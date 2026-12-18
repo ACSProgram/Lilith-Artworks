@@ -35,6 +35,14 @@ pub(crate) mod errors {
                 pub(crate) const VALIDATE_SETTINGS: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.validate-settings");
                 pub(crate) const WRITE_JSON_ATOMIC: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.write-json-atomic");
 
+                pub(crate) mod load_settings {
+                    pub(crate) const CREATE_DEFAULT: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.load-settings.create-default");
+                    pub(crate) const FUTURE_VERSION: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.load-settings.future-version");
+                    pub(crate) const INVALID_JSON: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.load-settings.invalid-json");
+                    pub(crate) const READ_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.load-settings.read-failed");
+                    pub(crate) const WRITE_BACK_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.load-settings.write-back-failed");
+                }
+
                 pub(crate) mod validate_settings {
                     pub(crate) const MSG_10: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.validate-settings.msg-10");
                     pub(crate) const MSG_11: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.app.settings.model.validate-settings.msg-11");
@@ -123,6 +131,10 @@ pub(crate) mod errors {
         pub(crate) const CANCELLED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.cancelled");
 
         pub(crate) mod artifact {
+            pub(crate) const CLEANUP_FAILURES: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.artifact.cleanup-failures");
+            pub(crate) const CLEANUP_TASK_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.artifact.cleanup-task-failed");
+            pub(crate) const PUBLISH_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.artifact.publish-failed");
+            pub(crate) const PUBLISH_FAILED_WITH_CLEANUP: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.artifact.publish-failed-with-cleanup");
             pub(crate) const STORE_FINAL_ARTIFACT: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.artifact.store-final-artifact");
 
             pub(crate) mod store_final_artifact {
@@ -242,6 +254,9 @@ pub(crate) mod errors {
         }
 
         pub(crate) mod publish {
+            pub(crate) const CLEANUP_FAILURES: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.cleanup-failures");
+            pub(crate) const CLEANUP_TASK_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.cleanup-task-failed");
+            pub(crate) const DISCARD_CLEANUP_FAILED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.discard-cleanup-failed");
             pub(crate) const PUBLISH: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.publish");
             pub(crate) const VALIDATE_PUBLICATION_CONFIG: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.validate-publication-config");
             pub(crate) const VALIDATE_PUBLISH_REQUEST: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.authenticity.publish.validate-publish-request");
@@ -570,6 +585,7 @@ pub(crate) mod errors {
         pub(crate) const REMOVE_EXTERNAL_ARTWORK_DIRECTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-external-artwork-directory");
         pub(crate) const REMOVE_EXTERNAL_FILE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-external-file");
         pub(crate) const REMOVE_MANAGED_ARTWORK_DIRECTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-managed-artwork-directory");
+        pub(crate) const REMOVE_MANAGED_ENTRY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-managed-entry");
         pub(crate) const REMOVE_REPOSITORY_DIRECTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-repository-directory");
         pub(crate) const REMOVE_REPOSITORY_FILE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.remove-repository-file");
         pub(crate) const RUN_INTERNAL: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.run-internal");
@@ -579,6 +595,15 @@ pub(crate) mod errors {
         pub(crate) const SHA256_FILE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.sha256-file");
         pub(crate) const SYSTEM_TIME_MS: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.system-time-ms");
         pub(crate) const VERIFY_EXTERNAL_ARTWORK_IDENTITY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.verify-external-artwork-identity");
+
+        pub(crate) mod candidates {
+            pub(crate) const CERTIFICATION_COPY_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.certification-copy-unreferenced");
+            pub(crate) const FINAL_ARTIFACT_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.final-artifact-unreferenced");
+            pub(crate) const HISTORY_DELTA_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.history-delta-unreferenced");
+            pub(crate) const HISTORY_SNAPSHOT_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.history-snapshot-unreferenced");
+            pub(crate) const INTERRUPTED_TEMP_FILE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.interrupted-temp-file");
+            pub(crate) const PIN_BOARD_IMAGE_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.candidates.pin-board-image-unreferenced");
+        }
 
         pub(crate) mod collect_scan_files {
             pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.collect-scan-files.msg-2");
@@ -592,6 +617,11 @@ pub(crate) mod errors {
 
         pub(crate) mod enqueue_artwork_directory {
             pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.enqueue-artwork-directory.msg-2");
+        }
+
+        pub(crate) mod redundant {
+            pub(crate) const CHECKPOINT_SNAPSHOT_EDGE_DELTA: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.redundant.checkpoint-snapshot-edge-delta");
+            pub(crate) const NODE_SNAPSHOT_LEGACY_DELTA: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.cleanup.redundant.node-snapshot-legacy-delta");
         }
 
         pub(crate) mod remove_external_artwork_directory {
@@ -746,6 +776,19 @@ pub(crate) mod errors {
             pub(crate) const COMMIT_PENDING: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verification-repository.commit-pending");
             pub(crate) const FINISH: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verification-repository.finish");
         }
+        pub(crate) mod verify {
+            pub(crate) mod damaged {
+                pub(crate) const CULPRIT: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verify.damaged.culprit");
+                pub(crate) const UNKNOWN: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verify.damaged.unknown");
+            }
+            pub(crate) mod missing {
+                pub(crate) const CULPRIT: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verify.missing.culprit");
+                pub(crate) const UNKNOWN: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verify.missing.unknown");
+            }
+            pub(crate) mod unverifiable {
+                pub(crate) const BLOCKED: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.history.verify.unverifiable.blocked");
+            }
+        }
     }
     pub(crate) mod lib {
         pub(crate) const LOAD_RUNTIME_ICONS: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.lib.load-runtime-icons");
@@ -852,6 +895,12 @@ pub(crate) mod errors {
                     pub(crate) const MSG_9: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.move-external-artwork-to-internal.msg-9");
                 }
 
+                pub(crate) mod relocate {
+                    pub(crate) const AMBIGUOUS_FOLDERS: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.relocate.ambiguous-folders");
+                    pub(crate) const NO_MATCHING_FOLDER: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.relocate.no-matching-folder");
+                    pub(crate) const VERSION_MISMATCH: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.relocate.version-mismatch");
+                }
+
                 pub(crate) mod replay_and_discard_pending {
                     pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.replay-and-discard-pending.msg-2");
                     pub(crate) const MSG_4: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.replay-and-discard-pending.msg-4");
@@ -860,6 +909,10 @@ pub(crate) mod errors {
                 pub(crate) mod scan_candidate_directories {
                     pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.scan-candidate-directories.msg-2");
                     pub(crate) const MSG_3: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.scan-candidate-directories.msg-3");
+                }
+
+                pub(crate) mod scan_candidates {
+                    pub(crate) const MISSING_IDENTITY: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.library.repository.external-admin.scan-candidates.missing-identity");
                 }
 
                 pub(crate) mod verify_artwork_copy {
@@ -1596,6 +1649,12 @@ pub(crate) mod errors {
             pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.now-ms.msg-2");
         }
 
+        pub(crate) mod probe_external_artwork_root {
+            pub(crate) const MISSING_DATABASE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.probe-external-artwork-root.missing-database");
+            pub(crate) const MISSING_FOLDER: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.probe-external-artwork-root.missing-folder");
+            pub(crate) const UNREADABLE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.probe-external-artwork-root.unreadable");
+        }
+
         pub(crate) mod repository_schema_version {
             pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.repository-schema-version.msg-2");
         }
@@ -1603,6 +1662,11 @@ pub(crate) mod errors {
         pub(crate) mod resolve_managed_artwork_path {
             pub(crate) const MSG_2: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.resolve-managed-artwork-path.msg-2");
             pub(crate) const MSG_3: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.resolve-managed-artwork-path.msg-3");
+        }
+
+        pub(crate) mod unattended_source_path_rejection {
+            pub(crate) const DEVICE: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.unattended-source-path-rejection.device");
+            pub(crate) const NETWORK: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage.unattended-source-path-rejection.network");
         }
 
         pub(crate) mod validate_branch_source_path {
@@ -1644,5 +1708,100 @@ pub(crate) mod errors {
                 pub(crate) const MSG_3: crate::i18n::UiKey = crate::i18n::UiKey::new("errors.storage-overview.disk.collect-repository-files.msg-3");
             }
         }
+    }
+}
+
+pub(crate) mod progress {
+    pub(crate) mod authenticity {
+        pub(crate) const BRANCH_PUBLISHED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.authenticity.branch-published");
+        pub(crate) const FREEZE_PUBLICATION_CHECKPOINT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.authenticity.freeze-publication-checkpoint");
+        pub(crate) const SAVE_FINAL_ARTIFACT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.authenticity.save-final-artifact");
+    }
+    pub(crate) mod backup {
+        pub(crate) const CHECK_CERTIFICATION_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.check-certification-files");
+        pub(crate) const CHECK_HISTORY_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.check-history-files");
+        pub(crate) const CHECK_PIN_BOARD_IMAGES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.check-pin-board-images");
+        pub(crate) const CHECK_PUBLICATION_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.check-publication-files");
+        pub(crate) const CHECKPOINT_CANCELLED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.checkpoint-cancelled");
+        pub(crate) const CLEANING_TEMP: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.cleaning-temp");
+        pub(crate) const COPYING_EXTERNAL_ARTWORKS: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.copying-external-artworks");
+        pub(crate) const COPYING_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.copying-files");
+        pub(crate) const DELETE_NODES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.delete-nodes");
+        pub(crate) const FILES_SCANNED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.files-scanned");
+        pub(crate) const FIXING_DATABASE_VIEW: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.fixing-database-view");
+        pub(crate) const FREEZE_RETAINED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.freeze-retained");
+        pub(crate) const FULL_SCAN: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.full-scan");
+        pub(crate) const PREPARING: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.preparing");
+        pub(crate) const PUBLISHED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.published");
+        pub(crate) const PUBLISHING: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.publishing");
+        pub(crate) const REBUILD_CHECKPOINT_DELTA: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.rebuild-checkpoint-delta");
+        pub(crate) const RELEASE_CHECKPOINT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.release-checkpoint");
+        pub(crate) const REVERIFYING_BUNDLE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.reverifying-bundle");
+        pub(crate) const SCANNING_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.scanning-files");
+        pub(crate) const TEMP_CLEANED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.temp-cleaned");
+        pub(crate) const VERIFYING_MANIFEST: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.verifying-manifest");
+        pub(crate) const WRITING_MANIFEST: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.backup.writing-manifest");
+    }
+    pub(crate) mod cleanup {
+        pub(crate) const SCAN_UNREFERENCED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.cleanup.scan-unreferenced");
+    }
+    pub(crate) mod external_artworks {
+        pub(crate) const COPYING_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.external-artworks.copying-files");
+        pub(crate) const MOVED_TO_LIBRARY: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.external-artworks.moved-to-library");
+    }
+    pub(crate) mod history {
+        pub(crate) const ARTWORK_RESET: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.artwork-reset");
+        pub(crate) const BRANCH_DELETED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.branch-deleted");
+        pub(crate) const BRANCH_VERIFIED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.branch-verified");
+        pub(crate) const CLEANING_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.cleaning-files");
+        pub(crate) const DELETE_BRANCH: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.delete-branch");
+        pub(crate) const RESET_ARTWORK: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.reset-artwork");
+        pub(crate) const VERIFY_BRANCH: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.history.verify-branch");
+    }
+    pub(crate) mod pin_board {
+        pub(crate) const EXPORTING_IMAGES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.pin-board.exporting-images");
+        pub(crate) const IMPORTING_IMAGES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.pin-board.importing-images");
+        pub(crate) const PROCESSING_CLIPBOARD_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.pin-board.processing-clipboard-image");
+        pub(crate) const SAVING_CLIPBOARD_IMAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.pin-board.saving-clipboard-image");
+        pub(crate) const SCRUB_DDS: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.pin-board.scrub-dds");
+    }
+    pub(crate) mod projection {
+        pub(crate) const CERTIFICATION_INDEX_REBUILT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.projection.certification-index-rebuilt");
+        pub(crate) const REBUILDING_CERTIFICATION_INDEX: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.projection.rebuilding-certification-index");
+    }
+    pub(crate) mod restore {
+        pub(crate) const CALCULATING_NODES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.calculating-nodes");
+        pub(crate) const CHECKPOINT_READY: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.checkpoint-ready");
+        pub(crate) const EXPORT_COMPLETE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.export-complete");
+        pub(crate) const EXPORTING: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.exporting");
+        pub(crate) const EXTRACTING_THUMBNAIL: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.extracting-thumbnail");
+        pub(crate) const PREPARING_CONTENT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.preparing-content");
+        pub(crate) const REBUILDING_CHECKPOINT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.rebuilding-checkpoint");
+        pub(crate) const REBUILDING_REVERSE_DELTA: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.rebuilding-reverse-delta");
+        pub(crate) const REWIRING_CHAIN: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.rewiring-chain");
+        pub(crate) const THUMBNAIL_EXTRACTED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.thumbnail-extracted");
+        pub(crate) const TRACING_CHILDREN: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.tracing-children");
+        pub(crate) const TRACING_COMPACTED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.tracing-compacted");
+        pub(crate) const TRACING_PARENTS: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.tracing-parents");
+        pub(crate) const TRACING_RETAINED: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.tracing-retained");
+        pub(crate) const WRITING_CHECKPOINT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.restore.writing-checkpoint");
+    }
+    pub(crate) mod storage {
+        pub(crate) const SCANNING_DISK_USAGE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.storage.scanning-disk-usage");
+    }
+    pub(crate) mod upgrade {
+        pub(crate) const MOVING_DATABASES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.moving-databases");
+        pub(crate) const PREPARING_COMMIT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.preparing-commit");
+        pub(crate) const REPLACING_ROOT: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.replacing-root");
+        pub(crate) const SELF_CHECK: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.self-check");
+        pub(crate) const SPLITTING_ARTWORKS: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.splitting-artworks");
+        pub(crate) const VERIFYING_PAYLOADS: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.verifying-payloads");
+        pub(crate) const VERIFYING_SOURCE: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.upgrade.verifying-source");
+    }
+    pub(crate) mod verify {
+        pub(crate) const HISTORY: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.verify.history");
+        pub(crate) const HISTORY_CHAIN: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.verify.history-chain");
+        pub(crate) const HISTORY_NODES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.verify.history-nodes");
+        pub(crate) const PUBLISHED_FILES: crate::i18n::UiKey = crate::i18n::UiKey::new("progress.verify.published-files");
     }
 }

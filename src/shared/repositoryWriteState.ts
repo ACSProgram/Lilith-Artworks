@@ -1,4 +1,5 @@
 import { IDLE_BACKUP_RUNTIME, useOptionalRuntimeProgress } from "./runtimeProgressContext";
+import { translateUiText } from "./i18n/uiText";
 
 export function useRepositoryWriteState() {
   const runtime = useOptionalRuntimeProgress()?.runtime ?? IDLE_BACKUP_RUNTIME;
@@ -15,7 +16,7 @@ export function useRepositoryWriteState() {
   };
 
   const blockedReason = exclusiveTask
-    ? `${exclusiveTask.progressLabel ?? "仓库维护"}，仓库级维护期间所有作品写入暂不可用`
+    ? `${translateUiText(exclusiveTask.progressLabel) || "仓库维护"}，仓库级维护期间所有作品写入暂不可用`
     : null;
 
   return { runtime, tasks, exclusiveTask, canWrite, blockedReason };

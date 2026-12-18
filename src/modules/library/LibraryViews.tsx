@@ -1,6 +1,7 @@
 import { FileImage, FolderInput, FolderPlus, GitBranch } from "lucide-react";
 import type { ReactNode } from "react";
 import type { LibraryNode } from "./types";
+import { translateUiText } from "../../shared/i18n/uiText";
 
 export function WorkspaceEmpty({ icon, title, description, action }: {
   icon: ReactNode;
@@ -69,7 +70,7 @@ export function NodeOverview({ node, selectedCount }: { node: LibraryNode; selec
           </section>
           {node.artwork?.migrationFailedReason ? (
             <p className="migration-failed-notice">
-              历史记录未迁移，图片与成品文件仍在：{node.artwork.migrationFailedReason}
+              历史记录未迁移，图片与成品文件仍在：{translateUiText(node.artwork.migrationFailedReason)}
             </p>
           ) : null}
         </>

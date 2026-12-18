@@ -13,6 +13,7 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::error::{keys, AppError};
+use crate::i18n::{UiKey, UiText};
 use crate::{
     app::{
         command_runtime::{OperationId, SharedEventSink},
@@ -220,7 +221,7 @@ struct ActiveTask {
     cancel: CancelToken,
     started_ms: i64,
     operation: Option<String>,
-    progress_label: Option<String>,
+    progress_label: Option<UiText>,
     progress_current: u64,
     progress_total: u64,
 }
@@ -980,7 +981,7 @@ impl BackupState {
         &self,
         operation_id: &str,
         operation: &str,
-        label: &str,
+        key: UiKey,
         current: u64,
         total: u64,
     ) {
@@ -990,7 +991,7 @@ impl BackupState {
                 .filter(|task| task.operation_id == operation_id)
             {
                 task.operation = Some(operation.into());
-                task.progress_label = Some(label.into());
+                task.progress_label = Some(UiText::keyed(key));
                 task.progress_current = current.min(total);
                 task.progress_total = total;
             }
@@ -1003,14 +1004,14 @@ impl BackupState {
     pub(crate) fn report_progress_untracked(
         &self,
         operation: &str,
-        label: &str,
+        key: UiKey,
         current: u64,
         total: u64,
     ) {
         if let Ok(mut active) = self.inner.active_tasks.lock() {
             if let Some(task) = active.first_mut() {
                 task.operation = Some(operation.into());
-                task.progress_label = Some(label.into());
+                task.progress_label = Some(UiText::keyed(key));
                 task.progress_current = current.min(total);
                 task.progress_total = total;
             }

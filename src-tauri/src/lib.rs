@@ -21,6 +21,7 @@ mod platform;
 mod preview;
 mod projection;
 mod repository_lock;
+mod stage_markers;
 mod storage;
 mod storage_overview;
 

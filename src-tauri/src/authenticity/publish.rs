@@ -94,7 +94,7 @@ fn publish_inner(
     let temp_dir = tempfile::tempdir_in(parent)?;
     let signed_path = temp_dir.path().join("signed.jpg");
     let identity = rendition_identity(&target, &request.config, request.watermark_id.as_deref())?;
-    auth_checkpoint(operation, "认证渲染")?;
+    auth_checkpoint(operation, crate::stage_markers::STAGE_AUTH_RENDER)?;
     let cached = prepare_rendition(
         root,
         state,
@@ -117,7 +117,7 @@ fn publish_inner(
             warning.threshold,
         );
     }
-    auth_checkpoint(operation, "认证签名")?;
+    auth_checkpoint(operation, crate::stage_markers::STAGE_AUTH_SIGN)?;
     // 未启用 TrustMark 时清单不写 `watermarkId`，但签名入口统一要求一个标识，
     // 这里取一个新的即可；该值不落库，也不参与 `ClaimExpectation` 比对。
     let identifier = match identity.identifier {
@@ -196,11 +196,16 @@ fn publish_inner(
     };
     let cleanup_ids = vec![external_id.clone(), stored_id.clone()];
     if let Err(error) = copy_noclobber(&signed_path, &output) {
+        let error = AppError::from(error).into_text();
         let message = match cleanup::discard(root, &cleanup_ids) {
-            Ok(()) => error.to_string(),
-            Err(cleanup_error) => format!("{}；无法撤销清理登记：{}", error, cleanup_error),
+            Ok(()) => error,
+            Err(cleanup_error) => {
+                UiText::keyed(keys::errors::authenticity::publish::DISCARD_CLEANUP_FAILED)
+                    .with_param("error", error)
+                    .with_param("cleanupError", cleanup_error)
+            }
         };
-        return Err(AuthenticityError::Task(UiText::legacy(message)));
+        return Err(AuthenticityError::Task(message));
     }
     let stored_directory = stored_destination.parent().ok_or_else(|| {
         AuthenticityError::Task(UiText::keyed(
@@ -211,8 +216,9 @@ fn publish_inner(
         .map_err(AuthenticityError::Io)
         .and_then(|()| copy_noclobber(&output, &stored_destination))
     {
-        let message = recover_failed_publication(root, &cleanup_ids, error.to_string());
-        return Err(AuthenticityError::Task(UiText::legacy(message)));
+        let message =
+            recover_failed_publication(root, &cleanup_ids, AppError::from(error).into_text());
+        return Err(AuthenticityError::Task(message));
     }
     let inserted = repository::insert_record(
         handle,
@@ -239,8 +245,10 @@ fn publish_inner(
     let record = match inserted {
         Ok(record) => record,
         Err(error) => {
-            return Err(AuthenticityError::Task(UiText::legacy(
-                recover_failed_publication(root, &cleanup_ids, error.to_string()),
+            return Err(AuthenticityError::Task(recover_failed_publication(
+                root,
+                &cleanup_ids,
+                AppError::from(error).into_text(),
             )));
         }
     };
@@ -363,15 +371,17 @@ pub(crate) fn validate_publication_config(config: &CertificationConfig) -> Authe
     Ok(())
 }
 
-fn recover_failed_publication(root: &Path, cleanup_ids: &[String], error: String) -> String {
+fn recover_failed_publication(root: &Path, cleanup_ids: &[String], error: UiText) -> UiText {
     match cleanup::run(root, cleanup_ids) {
         Ok(report) if report.failures.is_empty() => error,
-        Ok(report) => format!(
-            "{}；有 {} 个发布文件清理失败，将在下次启动时重试",
-            error,
-            report.failures.len()
-        ),
-        Err(cleanup_error) => format!("{}；发布文件清理任务失败：{}", error, cleanup_error),
+        Ok(report) => UiText::keyed(keys::errors::authenticity::publish::CLEANUP_FAILURES)
+            .with_param("error", error)
+            .with_param("count", report.failures.len()),
+        Err(cleanup_error) => {
+            UiText::keyed(keys::errors::authenticity::publish::CLEANUP_TASK_FAILED)
+                .with_param("error", error)
+                .with_param("cleanupError", cleanup_error)
+        }
     }
 }
 

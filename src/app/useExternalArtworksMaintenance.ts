@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { appApi } from "./api";
 import { formatBytes } from "../shared/format";
 import { errorMessage } from "../shared/errors";
+import { translateUiText } from "../shared/i18n/uiText";
 import { useAsyncOperation } from "../shared/useAsyncOperation";
 import { useRequestEpoch } from "../shared/useRequestEpoch";
 import type { ExternalArtworkDetail, ExternalMoveReport, ExternalRelocationReport } from "./types";
@@ -131,7 +132,7 @@ export function useExternalArtworksMaintenance(
       const report = await appApi.moveExternalArtworkToInternal(artworkId);
       setLastExternalMove(report);
       const cleanup = report.cleanupError
-        ? `；源文件夹里的作品数据未能全部清理：${report.cleanupError}`
+        ? `；源文件夹里的作品数据未能全部清理：${translateUiText(report.cleanupError)}`
         : report.cleanupPending
           ? "；源文件夹里剩余的作品数据仍在待清理队列"
           : "";

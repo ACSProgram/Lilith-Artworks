@@ -4,6 +4,7 @@ import { verifyIssueLabel, verifyIssueNotice } from "./historyModel";
 import { InspectorPreview } from "./NodePreview";
 import type { NodeFormatState, NodeThumbnailState } from "./useNodePreview";
 import type { ArtworkBranch, ArtworkHistory, HistoryNode } from "./types";
+import { translateUiText } from "../../shared/i18n/uiText";
 
 interface HistoryBranchViewProps {
   history: ArtworkHistory;
@@ -84,7 +85,7 @@ export function HistoryInspector({
             {selectedNode.verifiedMs != null && !selectedNode.verifyIssue && <small className="history-verify-time">{new Date(selectedNode.verifiedMs).toLocaleString()}</small>}
           </dd>
           {selectedNode.verifyIssue && <dd className="history-verify-note">{verifyIssueNotice(selectedNode.verifyIssue)}</dd>}
-          {selectedNode.verifyError && <dd className="history-verify-detail">{selectedNode.verifyError}</dd>}
+          {selectedNode.verifyError && <dd className="history-verify-detail">{translateUiText(selectedNode.verifyError)}</dd>}
         </div>
         <div><dt>SHA-256</dt><dd><code>{selectedNode.sha256}</code></dd></div>
       </dl>

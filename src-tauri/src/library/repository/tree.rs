@@ -12,6 +12,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::error::{keys, AppError};
+use crate::i18n::decode_stored;
 use crate::storage::{
     artwork_root_present, database_error, new_id, normalize_source_path, now_ms, validate_title,
 };
@@ -626,7 +627,7 @@ fn list_split_tree(root: &Path) -> Result<LibraryTree, AppError> {
                     ArtworkLocation::Internal
                 },
                 storage_root,
-                migration_failed_reason,
+                migration_failed_reason: migration_failed_reason.as_deref().map(decode_stored),
                 availability,
             });
         }
