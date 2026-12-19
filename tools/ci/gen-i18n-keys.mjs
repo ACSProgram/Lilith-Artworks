@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 从 locales/zh-CN 的 Rust 占有命名空间生成 src-tauri/src/i18n/keys.rs。
 // 用法：node tools/ci/gen-i18n-keys.mjs [--check]
-// --check 只比较仓库里的 keys.rs 是否与生成结果逐字一致，不一致时以非零退出。
+// --check 只比较仓库里的 keys.rs 是否与生成结果一致（忽略 CRLF/LF 换行差异），不一致时以非零退出。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -144,7 +144,11 @@ function main() {
   const check = process.argv.includes("--check");
   const source = generateKeysSource(collectRustKeys());
   if (check) {
-    const existing = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, "utf8") : "";
+    // 生成结果固定用 LF；检出时可能被 git 转成 CRLF（如 Windows runner 默认
+    // core.autocrlf=true），比较前统一换行，避免把换行差异误报成文件过期。
+    const existing = fs.existsSync(outputPath)
+      ? fs.readFileSync(outputPath, "utf8").replace(/\r\n/g, "\n")
+      : "";
     if (existing !== source) {
       console.error("src-tauri/src/i18n/keys.rs 已过期；请运行 node tools/ci/gen-i18n-keys.mjs 重新生成。");
       process.exit(1);

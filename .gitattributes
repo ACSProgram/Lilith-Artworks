@@ -8,3 +8,7 @@ licenses/THIRD_PARTY_LICENSES.html linguist-generated=true linguist-vendored=tru
 
 # 随包分发的 ONNX 模型是二进制资源，不是源码。
 src-tauri/resources/models/*.onnx binary
+
+# src-tauri/src/i18n/keys.rs 是 gen-i18n-keys.mjs 生成的文本，固定以 LF 检出，
+# 避免 Windows 上 core.autocrlf 改写换行后工作区与生成结果逐字比较不一致。
+src-tauri/src/i18n/keys.rs text eol=lf
