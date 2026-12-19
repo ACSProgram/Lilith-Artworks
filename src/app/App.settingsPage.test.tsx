@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageInfo from "../../package.json";
@@ -60,7 +61,7 @@ const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 vi.mock("./WindowTitleBar", () => ({
   WindowTitleBar: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
-    <button type="button" onClick={onOpenSettings}>打开设置</button>
+    <button type="button" onClick={onOpenSettings}>open-settings</button>
   ),
 }));
 vi.mock("../modules/history/HistoryModule", () => ({
@@ -70,7 +71,7 @@ vi.mock("../modules/history/HistoryModule", () => ({
   }) => (
     <div>
       <span data-testid="selected-branch">{selectedBranchId ?? "none"}</span>
-      <button type="button" onClick={() => onSelectBranch("shared-branch-id")}>选择共享分支</button>
+      <button type="button" onClick={() => onSelectBranch("shared-branch-id")}>select-shared-branch</button>
     </div>
   ),
 }));
@@ -150,17 +151,17 @@ describe("App settings and repository page", () => {
     const artworkA = await screen.findByRole("treeitem", { name: /Repository A artwork/ });
     fireEvent.click(artworkA);
     // 激活要先等历史预读完成，工作区在数据就绪后才挂载。
-    fireEvent.click(await screen.findByRole("button", { name: "选择共享分支" }));
+    fireEvent.click(await screen.findByRole("button", { name: "select-shared-branch" }));
     expect(screen.getByTestId("selected-branch").textContent).toBe("shared-branch-id");
 
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或工作文件"), {
+    fireEvent.change(screen.getByPlaceholderText(t("library.search.placeholder")), {
       target: { value: "only-in-a" },
     });
     await waitFor(() => expect(libraryApi.search).toHaveBeenCalledWith("only-in-a"));
 
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.repository") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.repository.change-repository") }));
 
     await waitFor(() => expect(appApi.adoptStartupRepository).toHaveBeenCalledWith(repositoryB));
 
@@ -182,7 +183,7 @@ describe("App settings and repository page", () => {
     fireEvent.click(artworkB);
     const selectedBranch = await screen.findByTestId("selected-branch");
     expect(selectedBranch.textContent).toBe("none");
-    expect((screen.getByPlaceholderText("搜索标题或工作文件") as HTMLInputElement).value).toBe("");
+    expect((screen.getByPlaceholderText(t("library.search.placeholder")) as HTMLInputElement).value).toBe("");
   });
 
   it("shows the repository scrub report including pin-board DDS counts", async () => {
@@ -208,13 +209,13 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始检查" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.repository") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.repository.start-check") }));
 
     expect(
       await screen.findByText(
-        "完整性检查通过：3 个历史节点、1 个最终成品、2 条认证记录、5 个画板图片。",
+        t("app.integrity-maint.passed", { nodes: 3, finalArtifacts: 1, certifications: 2, bitmaps: 5 }),
       ),
     ).toBeTruthy();
   });
@@ -242,13 +243,13 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始检查" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.repository") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.repository.start-check") }));
 
     expect(
       await screen.findByText(
-        "完整性检查完成，但发现画板 DDS 问题：缺失 1、损坏 0、未被引用 2（共 5 个画板图片）。",
+        t("app.integrity-maint.pin-board-issues", { missing: 1, corrupt: 0, orphan: 2, total: 5 }),
       ),
     ).toBeTruthy();
   });
@@ -268,11 +269,11 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
 
     expect(await screen.findByText(`Lilith Artworks ${packageInfo.version}`)).toBeTruthy();
     expect(screen.getByText(/Copyright 2026 ACSProgram/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "查看许可" }));
+    fireEvent.click(screen.getByRole("button", { name: t("settings.general.view-license") }));
     await waitFor(() => expect(appApi.openLegalDirectory).toHaveBeenCalledOnce());
   });
 
@@ -297,8 +298,8 @@ describe("App settings and repository page", () => {
     ));
 
     render(<App />);
-    await screen.findByText("1 个分支的自动备份已关闭");
-    fireEvent.click(screen.getByRole("button", { name: "查看分支设置" }));
+    await screen.findByText(t("library.alert.backup-disabled-count", { count: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: t("library.alert.open-branch-settings") }));
 
     await waitFor(() => {
       expect(appApi.getBackupDisableNoticeTarget).toHaveBeenCalledOnce();
@@ -306,7 +307,7 @@ describe("App settings and repository page", () => {
     });
     expect(appApi.acknowledgeBackupDisableNotices).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.got-it") }));
     await waitFor(() => expect(appApi.acknowledgeBackupDisableNotices)
       .toHaveBeenCalledWith(["shared-artwork-id"]));
   });
@@ -332,9 +333,9 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.repository") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.repository.change-repository") }));
 
     await waitFor(() => expect(pinBoardLifecycle.preparePinBoardRuntimeChange).toHaveBeenCalledOnce());
     // 素材板结算完成之前不得释放旧仓库。
@@ -374,11 +375,11 @@ describe("App settings and repository page", () => {
     libraryApi.listTree.mockResolvedValue(tree("Repository B artwork", "C:\\work\\B.psd"));
 
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "选择仓库文件夹" }));
-    expect(await screen.findByRole("button", { name: "新建仓库" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: t("app.startup.choose-repository-folder-button") }));
+    expect(await screen.findByRole("button", { name: t("app.startup.create-repository") })).toBeTruthy();
     expect(appApi.createStartupRepository).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "新建仓库" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.create-repository") }));
     await waitFor(() => expect(appApi.createStartupRepository).toHaveBeenCalledWith(repositoryB));
     await screen.findByRole("treeitem", { name: /Repository B artwork/ });
   });
@@ -401,8 +402,8 @@ describe("App settings and repository page", () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "选择仓库文件夹" }));
-    expect((await screen.findAllByText("这不是 Lilith Artworks 仓库")).length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: t("app.startup.choose-repository-folder-button") }));
+    expect((await screen.findAllByText(t("app.startup.heading.not-a-repository"))).length).toBeGreaterThan(0);
     expect(appApi.createStartupRepository).not.toHaveBeenCalled();
     expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
   });
@@ -425,20 +426,20 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("common.action.save") }));
 
-    expect(await screen.findByText("设置已被其他入口修改，请重新加载后再保存")).toBeTruthy();
+    expect(await screen.findByText(t("errors.app.settings.service.settings-conflict"))).toBeTruthy();
     // 冲突后重新读取设置与仓库状态，弹窗保持打开让用户确认后再保存。
     await waitFor(() => expect(appApi.getSettings.mock.calls.length).toBeGreaterThanOrEqual(3));
-    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: t("common.label.settings") })).toBeTruthy();
   });
 
   it("blocks the repository switch when the pin board cannot be settled", async () => {
     const repositoryA = "C:\\repositories\\A";
     const repositoryB = "C:\\repositories\\B";
     pinBoardLifecycle.preparePinBoardRuntimeChange.mockRejectedValue(
-      new Error("素材板未能在运行时变更前完成结算"),
+      new Error("pin board settle failed"),
     );
     appApi.getSettings.mockResolvedValue(settings(repositoryA));
     appApi.getStartupState.mockResolvedValue(startupReady(repositoryA));
@@ -454,11 +455,11 @@ describe("App settings and repository page", () => {
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository A artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "仓库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "更换仓库…" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.repository") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.repository.change-repository") }));
 
-    expect(await screen.findByText("素材板未能在运行时变更前完成结算")).toBeTruthy();
+    expect(await screen.findByText("pin board settle failed")).toBeTruthy();
     expect(appApi.probeStartupPath).not.toHaveBeenCalled();
     expect(appApi.adoptStartupRepository).not.toHaveBeenCalled();
     // 切换被中止，旧仓库工作区保持可用。

@@ -216,7 +216,7 @@ fn create_split_artwork(
     let directory = crate::storage::artwork_directory(root, &artwork_id)?;
     fs::create_dir_all(&directory).map_err(|error| {
         AppError::io(keys::errors::library::repository::tree::CREATE_SPLIT_ARTWORK)
-            .with_param("value", directory.display())
+            .with_param("path", directory.display())
             .with_param("error", error)
     })?;
     let database = crate::storage::artwork_database_path(root, &artwork_id)?;
@@ -651,7 +651,7 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, AppError> {
                 return Err(AppError::not_found(
                     keys::errors::library::repository::tree::BUILD_TREE,
                 )
-                .with_param("value", &node.id));
+                .with_param("nodeId", &node.id));
             }
         }
     }
@@ -689,7 +689,7 @@ fn build_tree(rows: Vec<LibraryNode>) -> Result<Vec<LibraryNode>, AppError> {
     let roots = attach(None, &mut children, &mut HashSet::new())?;
     if !children.is_empty() {
         return Err(AppError::internal(
-            keys::errors::library::repository::tree::attach::MSG_2,
+            keys::errors::library::repository::tree::attach::TREE_CONTAINS_CYCLE,
         ));
     }
     Ok(roots)
@@ -723,7 +723,7 @@ pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, AppError>
     }
     if ids.len() > MAX_MOVE_NODES {
         return Err(AppError::internal(
-            keys::errors::library::repository::tree::validate_node_ids::MSG_2,
+            keys::errors::library::repository::tree::validate_node_ids::TOO_MANY_MOVE_NODES,
         )
         .with_param("MAX_MOVE_NODES", MAX_MOVE_NODES));
     }
@@ -737,7 +737,7 @@ pub(super) fn validate_node_ids(ids: &[String]) -> Result<Vec<String>, AppError>
         .collect::<Vec<_>>();
     if normalized.is_empty() {
         return Err(AppError::invalid_input(
-            keys::errors::library::repository::tree::validate_node_ids::MSG_3,
+            keys::errors::library::repository::tree::validate_node_ids::NODE_ID_EMPTY,
         ));
     }
     Ok(normalized)
@@ -868,7 +868,7 @@ pub(super) fn ensure_group_parent(
             keys::errors::library::repository::tree::ENSURE_GROUP_PARENT,
         )),
         _ => Err(AppError::not_found(
-            keys::errors::library::repository::tree::ensure_group_parent::MSG_2,
+            keys::errors::library::repository::tree::ensure_group_parent::PARENT_GROUP_MISSING,
         )),
     }
 }
@@ -899,7 +899,12 @@ mod tests {
         let fixture = Fixture::new();
         let error = create_group_id(&fixture.root, Some(&fixture.artwork.artwork_id), "Invalid")
             .unwrap_err();
-        assert!(error.to_string().contains("最底层节点"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::tree::ENSURE_GROUP_PARENT
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -989,7 +994,10 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("自身或自身的后代"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::library::repository::tree::MOVE_NODES),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1030,7 +1038,10 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("分支工作文件"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::NORMALIZE_SOURCE_PATH),
+            "{error}"
+        );
     }
 
     #[test]

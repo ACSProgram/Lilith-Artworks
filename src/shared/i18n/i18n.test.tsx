@@ -13,6 +13,7 @@ import {
   setPreference,
   SOURCE_LOCALE,
   T,
+  translate,
   translateUiText,
   UI_LOCALES,
   useLocale,
@@ -22,6 +23,7 @@ import {
   formatNumber,
   formatTime,
   subscribeI18n,
+  type MessageKey,
   type MessageTable,
   type UiLocale,
 } from "../i18n";
@@ -117,7 +119,7 @@ describe("frontend i18n runtime", () => {
     expect(formatDateTime(ms, "zh-CN")).toBe(dateTime);
   });
 
-  it("translates every catalog and falls back to the key when the key is missing", () => {
+  it("translates every catalog and keeps the key in the pure renderer when a key is missing", () => {
     expect(renderMessage(productionCatalog(SOURCE_LOCALE), "errors.common.unknown")).toBe(
       "发生了未知错误",
     );
@@ -126,6 +128,19 @@ describe("frontend i18n runtime", () => {
     );
     expect(renderMessage(productionCatalog(SOURCE_LOCALE), "missing.key")).toBe("missing.key");
     expect(renderMessage(productionCatalog("en-US"), "missing.key")).toBe("missing.key");
+  });
+
+  it("falls back to the safe unknown placeholder from production entry points", () => {
+    const missing = "missing.key" as MessageKey;
+    expect(translate(SOURCE_LOCALE, missing)).toBe("发生了未知错误");
+    expect(translate("en-US", missing)).toBe("An unknown error occurred");
+    expect(translateUiText({ key: "missing.key" }, "en-US")).toBe("An unknown error occurred");
+    expect(translateUiText({ key: "missing.key" }, "zh-CN", "兜底")).toBe("兜底");
+    // 嵌套参数里的未知 key 仍按共享渲染向量的约定保留 key 本身。
+    expect(translateUiText({
+      key: "errors.authenticity.error.other",
+      params: { detail: 'i18n:v1:{"key":"errors.missing.nested"}' },
+    }, "en-US")).toBe("Background task failed: errors.missing.nested");
   });
 
   it("translateUiText follows the current store locale and keeps legacy strings", () => {
@@ -139,7 +154,7 @@ describe("frontend i18n runtime", () => {
       }),
     ).toBe("无法删除 x：y");
     expect(translateUiText({ key: "progress.backup.copying-files" })).toBe("正在复制仓库文件");
-    expect(translateUiText({ key: "missing.key" })).toBe("missing.key");
+    expect(translateUiText({ key: "missing.key" })).toBe("发生了未知错误");
     expect(translateUiText({ key: "missing.key" }, "zh-CN", "兜底")).toBe("兜底");
     act(() => setPreference("en-US"));
     expect(translateUiText({ key: "progress.backup.copying-files" })).toBe(

@@ -30,7 +30,8 @@ const DECODER_Q_SHA256: &str = "EE3268F057C9DABEF680E169302F5973D0589FEEA86189ED
 struct ModelStatus {
     encoder_sha256: Option<String>,
     decoder_sha256: Option<String>,
-    error: Option<String>,
+    /// 不可用原因：保留 key，由渲染层按当前语言展开。
+    error: Option<UiKey>,
 }
 
 #[derive(Clone)]
@@ -74,8 +75,10 @@ impl AuthenticityState {
         })?;
         if let Some(operation) = active.as_ref() {
             return Err(AuthenticityError::Task(
-                UiText::keyed(keys::errors::authenticity::state::begin_operation::MSG_2)
-                    .with_text_param("value", &UiText::keyed(operation.label)),
+                UiText::keyed(
+                    keys::errors::authenticity::state::begin_operation::OPERATION_IN_PROGRESS,
+                )
+                .with_text_param("operation", &UiText::keyed(operation.label)),
             ));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -113,10 +116,10 @@ impl AuthenticityState {
         &self,
         operation: impl FnOnce(&Trustmark) -> AuthenticityResult<T>,
     ) -> AuthenticityResult<T> {
-        if let Some(error) = self.model_status().error.as_deref() {
-            // 用 `Other` 而不是 `Task`：这是一条可直接行动的结论，不该被渲染成
-            // 「后台任务失败」。
-            return Err(anyhow::Error::msg(error.to_owned()).into());
+        if let Some(key) = self.model_status().error {
+            // 文案按当前界面语言渲染；错误归类为后台任务失败（OperationFailed），
+            // 但保留模型状态这条可直接行动的结论。
+            return Err(AuthenticityError::Task(UiText::keyed(key)));
         }
         let mut guard = self.engine.lock().map_err(|_| {
             AuthenticityError::Task(UiText::keyed(
@@ -175,19 +178,13 @@ fn inspect_models(models_dir: &Path) -> ModelStatus {
     let encoder_sha256 = file_sha256(&models_dir.join("encoder_Q.onnx"));
     let decoder_sha256 = file_sha256(&models_dir.join("decoder_Q.onnx"));
     let error = match (encoder_sha256.as_deref(), decoder_sha256.as_deref()) {
-        (None, _) => Some("缺少 TrustMark 编码器模型 encoder_Q.onnx，请重新安装应用".to_owned()),
-        (_, None) => Some("缺少 TrustMark 解码器模型 decoder_Q.onnx，请重新安装应用".to_owned()),
+        (None, _) => Some(keys::errors::authenticity::state::ENCODER_MODEL_MISSING),
+        (_, None) => Some(keys::errors::authenticity::state::DECODER_MODEL_MISSING),
         (Some(encoder), Some(decoder)) => {
             if !encoder.eq_ignore_ascii_case(ENCODER_Q_SHA256) {
-                Some(
-                    "TrustMark 编码器模型已被替换或损坏（SHA-256 与随包记录不匹配），已拒绝加载"
-                        .to_owned(),
-                )
+                Some(keys::errors::authenticity::state::ENCODER_MODEL_DIGEST_MISMATCH)
             } else if !decoder.eq_ignore_ascii_case(DECODER_Q_SHA256) {
-                Some(
-                    "TrustMark 解码器模型已被替换或损坏（SHA-256 与随包记录不匹配），已拒绝加载"
-                        .to_owned(),
-                )
+                Some(keys::errors::authenticity::state::DECODER_MODEL_DIGEST_MISMATCH)
             } else {
                 None
             }
@@ -241,7 +238,12 @@ mod tests {
 
         assert!(!state.model_files_ready());
         let error = state.with_engine(|_| Ok(())).unwrap_err();
-        assert!(error.to_string().contains("缺少 TrustMark"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::authenticity::state::ENCODER_MODEL_MISSING
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -254,7 +256,12 @@ mod tests {
         // 文件存在但摘要不匹配：就绪状态与加载都必须拒绝，并说明是哪个模型。
         assert!(!state.model_files_ready());
         let error = state.with_engine(|_| Ok(())).unwrap_err();
-        assert!(error.to_string().contains("编码器模型"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::authenticity::state::ENCODER_MODEL_DIGEST_MISMATCH
+            ),
+            "{error}"
+        );
         let (_, encoder, decoder) = state.model_info();
         assert!(encoder.is_some());
         assert!(decoder.is_some());

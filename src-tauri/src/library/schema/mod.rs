@@ -452,7 +452,7 @@ fn repository_version(connection: &Connection) -> Result<i64, AppError> {
         })?;
     if format.as_deref() != Some(REPOSITORY_FORMAT) {
         return Err(AppError::repository_invalid(
-            keys::errors::library::schema::repository_version::MSG_2,
+            keys::errors::library::schema::repository_version::NOT_A_REPOSITORY_DATABASE,
         ));
     }
     let version: Option<i64> = connection
@@ -463,11 +463,16 @@ fn repository_version(connection: &Connection) -> Result<i64, AppError> {
         )
         .optional()
         .map_err(|error| {
-            AppError::io(keys::errors::library::schema::repository_version::MSG_3)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::library::schema::repository_version::READ_REPOSITORY_VERSION_FAILED,
+            )
+            .with_param("error", error)
         })?;
-    version
-        .ok_or_else(|| AppError::internal(keys::errors::library::schema::repository_version::MSG_4))
+    version.ok_or_else(|| {
+        AppError::internal(
+            keys::errors::library::schema::repository_version::REPOSITORY_VERSION_UNKNOWN,
+        )
+    })
 }
 
 /// 打开「比自己新」的仓库时统一用它拒绝：迁移与校验两条路径共用同一句文案，

@@ -169,10 +169,10 @@ pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>,
         AppError::io(keys::errors::storage::MANAGED_PAYLOAD_FILES).with_param("error", error)
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(
-            AppError::internal(keys::errors::storage::managed_payload_files::MSG_2)
-                .with_param("value", display_path(&database)),
-        );
+        return Err(AppError::internal(
+            keys::errors::storage::managed_payload_files::DATABASE_NOT_A_FILE,
+        )
+        .with_param("path", display_path(&database)));
     }
     let mut files = Vec::new();
     // 只走目录型条目，跳过写入过程的暂存目录 `temp/`。
@@ -185,10 +185,10 @@ pub(crate) fn managed_payload_files(artwork_root: &Path) -> Result<Vec<PathBuf>,
             continue;
         };
         if metadata.file_type().is_symlink() {
-            return Err(
-                AppError::internal(keys::errors::storage::managed_payload_files::MSG_3)
-                    .with_param("value", display_path(&path)),
-            );
+            return Err(AppError::internal(
+                keys::errors::storage::managed_payload_files::UNSUPPORTED_SYMBOLIC_LINK,
+            )
+            .with_param("path", display_path(&path)));
         }
         if metadata.is_dir() {
             collect_managed_files(&path, &mut files)?;
@@ -206,7 +206,7 @@ fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(
         })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
-            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+            AppError::io(keys::errors::cleanup::collect_scan_files::READ_ARTWORK_ENTRY_FAILED)
                 .with_param("error", error)
         })?;
     entries.sort_by_key(|entry| entry.file_name());
@@ -216,10 +216,10 @@ fn collect_managed_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(
             AppError::io(keys::errors::storage::COLLECT_MANAGED_FILES).with_param("error", error)
         })?;
         if metadata.file_type().is_symlink() {
-            return Err(
-                AppError::internal(keys::errors::storage::managed_payload_files::MSG_3)
-                    .with_param("value", display_path(&path)),
-            );
+            return Err(AppError::internal(
+                keys::errors::storage::managed_payload_files::UNSUPPORTED_SYMBOLIC_LINK,
+            )
+            .with_param("path", display_path(&path)));
         }
         if metadata.is_dir() {
             let name = path.file_name().and_then(|name| name.to_str());
@@ -257,12 +257,12 @@ fn is_database_sidecar_name(name: &str) -> bool {
 pub(crate) fn directory_is_empty_ignoring_system_files(directory: &Path) -> Result<bool, AppError> {
     let entries = fs::read_dir(directory).map_err(|error| {
         AppError::io(keys::errors::storage::DIRECTORY_IS_EMPTY_IGNORING_SYSTEM_FILES)
-            .with_param("value", display_path(directory))
+            .with_param("path", display_path(directory))
             .with_param("error", error)
     })?;
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::storage::directory_is_empty_ignoring_system_files::MSG_2)
+            AppError::io(keys::errors::storage::directory_is_empty_ignoring_system_files::READ_FOLDER_CONTENTS_FAILED)
                 .with_param("error", error)
         })?;
         let name = entry.file_name();
@@ -454,7 +454,7 @@ pub(crate) fn logical_path_in_artwork(
 ) -> Result<String, AppError> {
     let relative = physical.strip_prefix(artwork_root).map_err(|_| {
         AppError::internal(keys::errors::storage::LOGICAL_PATH_IN_ARTWORK)
-            .with_param("value", display_path(physical))
+            .with_param("path", display_path(physical))
             .with_param("artworkId", artwork_id)
     })?;
     let relative = relative.to_string_lossy().replace('\\', "/");
@@ -505,7 +505,7 @@ pub(crate) fn resolve_managed_artwork_path(
     let first = rest.split('/').next().unwrap_or_default();
     if !is_managed_artwork_entry(first) {
         return Err(AppError::invalid_input(
-            keys::errors::storage::resolve_managed_artwork_path::MSG_2,
+            keys::errors::storage::resolve_managed_artwork_path::CLEANUP_PATH_OUTSIDE_MANAGED,
         ));
     }
     let path = resolve_artwork_logical_path(artwork_root, artwork_id, logical)?;
@@ -513,7 +513,7 @@ pub(crate) fn resolve_managed_artwork_path(
         if let Ok(canonical) = path.canonicalize() {
             if canonical != root && !canonical.starts_with(&root) {
                 return Err(AppError::internal(
-                    keys::errors::storage::resolve_managed_artwork_path::MSG_3,
+                    keys::errors::storage::resolve_managed_artwork_path::CLEANUP_PATH_ESCAPES_ARTWORK,
                 ));
             }
         }
@@ -544,7 +544,7 @@ pub(crate) fn probe_artwork_root(artwork_root: &Path) -> Result<(), std::io::Err
     // `is_file` 也是跟随的，可达口径不能因为这次区分错误类别而收紧。
     let metadata = fs::metadata(&database)?;
     if !metadata.is_file() {
-        return Err(probe_unreachable("作品库不是普通文件"));
+        return Err(probe_unreachable("artwork-database-not-regular-file"));
     }
     Ok(())
 }
@@ -554,7 +554,7 @@ pub(crate) fn probe_artwork_directory(artwork_root: &Path) -> Result<(), std::io
     // 跟随链接：外置作品根经符号链接或 junction 指到别的目录是允许的。
     let metadata = fs::metadata(artwork_root)?;
     if !metadata.is_dir() {
-        return Err(probe_unreachable("作品文件夹不再是文件夹"));
+        return Err(probe_unreachable("artwork-folder-not-directory"));
     }
     Ok(())
 }
@@ -679,7 +679,7 @@ pub(crate) fn repository_schema_version(root: &Path) -> Result<i64, AppError> {
         .unwrap_or(false)
     {
         return Err(AppError::internal(
-            keys::errors::storage::repository_schema_version::MSG_2,
+            keys::errors::storage::repository_schema_version::REPOSITORY_DATABASE_EMPTY,
         ));
     }
     open_database(&path)?
@@ -739,7 +739,7 @@ pub(crate) fn remove_database_files(
                 return Err(
                     AppError::internal(keys::errors::storage::REMOVE_DATABASE_FILES)
                         .with_text_param("label", &label)
-                        .with_param("value", display_path(&path))
+                        .with_param("path", display_path(&path))
                         .with_param("error", error),
                 )
             }
@@ -1099,8 +1099,9 @@ pub(crate) fn now_ms() -> Result<i64, AppError> {
         .map_err(|error| {
             AppError::invalid_input(keys::errors::storage::NOW_MS).with_param("error", error)
         })?;
-    i64::try_from(duration.as_millis())
-        .map_err(|_| AppError::invalid_input(keys::errors::storage::now_ms::MSG_2))
+    i64::try_from(duration.as_millis()).map_err(|_| {
+        AppError::invalid_input(keys::errors::storage::now_ms::SYSTEM_TIME_OUT_OF_RANGE)
+    })
 }
 
 pub(crate) fn new_id() -> String {
@@ -1139,7 +1140,7 @@ pub(crate) fn validate_title(value: &str, label: impl Into<UiText>) -> Result<()
     }
     if title.chars().count() > 160 {
         return Err(
-            AppError::invalid_input(keys::errors::storage::validate_title::MSG_2)
+            AppError::invalid_input(keys::errors::storage::validate_title::LABEL_TOO_LONG)
                 .with_text_param("label", &label.into()),
         );
     }
@@ -1230,10 +1231,10 @@ pub(crate) fn validate_branch_source_path(
         );
     }
     if is_inside_repository(root, value) {
-        return Err(
-            AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
-                .with_text_param("label", &label),
-        );
+        return Err(AppError::internal(
+            keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY,
+        )
+        .with_text_param("label", &label));
     }
     Ok(())
 }
@@ -1317,42 +1318,42 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
         let path = Path::new(&value);
         if !path.is_absolute() {
             return Err(AppError::invalid_input(
-                keys::errors::storage::validate_storage_roots::MSG_2,
+                keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_NOT_ABSOLUTE,
             )
             .with_param("artworkId", artwork_id));
         }
         if path_namespace(&value) == PathNamespace::Device {
-            return Err(
-                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_3)
-                    .with_param("artworkId", artwork_id),
-            );
+            return Err(AppError::internal(
+                keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_SYSTEM_DEVICE,
+            )
+            .with_param("artworkId", artwork_id));
         }
         if path.parent().is_none() || path.file_name().is_none() {
-            return Err(
-                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_4)
-                    .with_param("artworkId", artwork_id),
-            );
+            return Err(AppError::internal(
+                keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_DISK_ROOT,
+            )
+            .with_param("artworkId", artwork_id));
         }
         // 路径存在时按真实位置判定：junction 或符号链接可以指向仓库内部，词法前缀
         // 却看不出这一点，写进记录后再打开就变成了“库内作品挂在库外”。
         let key = resolved_storage_root_key(path);
         if key_is_within(&root_key, &key) {
-            return Err(
-                AppError::internal(keys::errors::storage::validate_storage_roots::MSG_5)
-                    .with_param("artworkId", artwork_id),
-            );
+            return Err(AppError::internal(
+                keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_INSIDE_REPOSITORY,
+            )
+            .with_param("artworkId", artwork_id));
         }
         for (other_id, other_key) in &seen {
             if *other_key == key {
                 return Err(AppError::internal(
-                    keys::errors::storage::validate_storage_roots::MSG_6,
+                    keys::errors::storage::validate_storage_roots::EXTERNAL_LOCATIONS_DUPLICATE,
                 )
                 .with_param("artworkId", artwork_id)
                 .with_param("otherId", other_id));
             }
             if key_is_within(other_key, &key) || key_is_within(&key, other_key) {
                 return Err(AppError::internal(
-                    keys::errors::storage::validate_storage_roots::MSG_7,
+                    keys::errors::storage::validate_storage_roots::EXTERNAL_LOCATIONS_NESTED,
                 )
                 .with_param("artworkId", artwork_id)
                 .with_param("otherId", other_id));
@@ -1370,7 +1371,7 @@ pub(crate) fn validate_storage_roots(connection: &Connection, root: &Path) -> Re
 pub(crate) fn validate_storage_root_candidate(
     root: &Path,
     value: &str,
-    operation: &str,
+    operation: UiKey,
 ) -> Result<(), AppError> {
     let path = Path::new(value);
     if !path.is_absolute() {
@@ -1380,26 +1381,24 @@ pub(crate) fn validate_storage_root_candidate(
     }
     match path_namespace(value) {
         PathNamespace::Local => {}
-        PathNamespace::Network => {
-            return Err(AppError::internal(
-                keys::errors::storage::validate_storage_root_candidate::MSG_2,
-            )
-            .with_param("operation", operation))
-        }
+        PathNamespace::Network => return Err(AppError::internal(
+            keys::errors::storage::validate_storage_root_candidate::NETWORK_LOCATION_UNSUPPORTED,
+        )
+        .with_text_param("operation", &UiText::keyed(operation))),
         PathNamespace::Device => {
             return Err(AppError::internal(
-                keys::errors::storage::validate_storage_root_candidate::MSG_3,
+                keys::errors::storage::validate_storage_root_candidate::SYSTEM_DEVICE_PATH,
             ))
         }
     }
     if path.parent().is_none() || path.file_name().is_none() {
         return Err(AppError::internal(
-            keys::errors::storage::validate_storage_root_candidate::MSG_4,
+            keys::errors::storage::validate_storage_root_candidate::DISK_ROOT_NOT_ALLOWED,
         ));
     }
     if is_inside_repository(root, value) {
         return Err(AppError::internal(
-            keys::errors::storage::validate_storage_root_candidate::MSG_5,
+            keys::errors::storage::validate_storage_root_candidate::ARTWORK_FOLDER_INSIDE_REPOSITORY,
         ));
     }
     Ok(())
@@ -1418,7 +1417,7 @@ pub(crate) fn verify_file_sha256(
             .with_param("error", error)
     })?;
     let actual = crate::digest::sha256_reader_without_cancel(&mut file).map_err(|error| {
-        AppError::internal(keys::errors::storage::verify_file_sha256::MSG_2)
+        AppError::internal(keys::errors::storage::verify_file_sha256::VERIFY_FILE_FAILED)
             .with_text_param("label", &label)
             .with_param("error", error)
     })?;
@@ -1426,7 +1425,7 @@ pub(crate) fn verify_file_sha256(
         Ok(())
     } else {
         Err(
-            AppError::conflict(keys::errors::storage::verify_file_sha256::MSG_3)
+            AppError::conflict(keys::errors::storage::verify_file_sha256::FILE_SHA256_MISMATCH)
                 .with_text_param("label", &label),
         )
     }
@@ -1443,19 +1442,20 @@ pub(crate) fn normalize_source_path(
     }
     if !source_path.is_file() {
         return Err(AppError::not_found(
-            keys::errors::storage::normalize_source_path::MSG_2,
+            keys::errors::storage::normalize_source_path::BRANCH_WORK_FILE_MISSING,
         ));
     }
     let canonical = source_path.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::storage::normalize_source_path::MSG_3).with_param("error", error)
+        AppError::io(keys::errors::storage::normalize_source_path::ACCESS_BRANCH_WORK_FILE_FAILED)
+            .with_param("error", error)
     })?;
     let repository = root.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::backup::restore::validate_output_path::MSG_5)
+        AppError::io(keys::errors::backup::restore::validate_output_path::ACCESS_REPOSITORY_FAILED)
             .with_param("error", error)
     })?;
     if canonical.starts_with(&repository) {
         return Err(AppError::internal(
-            keys::errors::storage::normalize_source_path::MSG_4,
+            keys::errors::storage::normalize_source_path::BRANCH_WORK_FILE_INSIDE_REPOSITORY,
         ));
     }
     let display = display_path(&canonical);
@@ -1476,31 +1476,35 @@ pub(crate) fn ensure_outside_repository(
         );
     }
     let repository = root.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::backup::restore::validate_output_path::MSG_5)
+        AppError::io(keys::errors::backup::restore::validate_output_path::ACCESS_REPOSITORY_FAILED)
             .with_param("error", error)
     })?;
     let existing = path
         .ancestors()
         .find(|candidate| candidate.exists())
         .ok_or_else(|| {
-            AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
-                .with_text_param("label", &label)
+            AppError::internal(
+                keys::errors::storage::ensure_outside_repository::RESOLVE_PATH_FAILED,
+            )
+            .with_text_param("label", &label)
         })?;
     let canonical_existing = existing.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
-            .with_text_param("label", &label)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::repository::paths::canonical_item_dds::ACCESS_PATH_FAILED,
+        )
+        .with_text_param("label", &label)
+        .with_param("error", error)
     })?;
     let suffix = path.strip_prefix(existing).map_err(|_| {
-        AppError::internal(keys::errors::storage::ensure_outside_repository::MSG_2)
+        AppError::internal(keys::errors::storage::ensure_outside_repository::RESOLVE_PATH_FAILED)
             .with_text_param("label", &label)
     })?;
     let resolved = canonical_existing.join(suffix);
     if resolved.starts_with(repository) {
-        return Err(
-            AppError::internal(keys::errors::storage::validate_branch_source_path::MSG_2)
-                .with_text_param("label", &label),
-        );
+        return Err(AppError::internal(
+            keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY,
+        )
+        .with_text_param("label", &label));
     }
     Ok(())
 }
@@ -1574,7 +1578,7 @@ mod tests {
                 .err()
                 .unwrap_or_else(|| panic!("ID {id:?} 应被拒绝"));
             assert!(
-                error.to_string().contains("作品 ID"),
+                error.contains_key(crate::i18n::keys::errors::storage::VALIDATE_UUID),
                 "ID {id:?} 应被拒绝：{error}"
             );
         }
@@ -1626,7 +1630,10 @@ mod tests {
         create_artwork_database(&root, mismatched, TEST_ARTWORK_ID);
         let handle = ArtworkHandle::new(&root, mismatched).unwrap();
         let error = handle.open().unwrap_err();
-        assert!(error.to_string().contains("身份不匹配"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::VERIFY_ARTWORK_META),
+            "{error}"
+        );
 
         // 非 UUID 的作品 ID 在构造句柄时就被拒绝。
         assert!(ArtworkHandle::new(&root, "not-a-uuid").is_err());
@@ -1686,7 +1693,7 @@ mod tests {
         let error = ensure_outside_repository(&root, &output, "发布输出路径").unwrap_err();
 
         assert!(
-            error.to_string().contains("不能位于作品仓库内部"),
+            error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{error}"
         );
     }
@@ -1710,7 +1717,12 @@ mod tests {
 
         let error = verify_file_sha256(&path, &"A".repeat(64), "受控文件").unwrap_err();
 
-        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::storage::verify_file_sha256::FILE_SHA256_MISMATCH
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1723,9 +1735,19 @@ mod tests {
     fn unattended_paths_skip_network_and_device_namespaces() {
         assert!(unattended_source_path_rejection(r"C:\work\artwork.psd").is_none());
         let network = unattended_source_path_rejection(r"\\nas\share\artwork.psd").unwrap();
-        assert!(network.to_string().contains("网络位置"), "{network}");
+        assert!(
+            network.contains_key(
+                crate::i18n::keys::errors::storage::unattended_source_path_rejection::NETWORK
+            ),
+            "{network}"
+        );
         let device = unattended_source_path_rejection(r"\\.\PhysicalDrive0").unwrap();
-        assert!(device.to_string().contains("系统设备路径"), "{device}");
+        assert!(
+            device.contains_key(
+                crate::i18n::keys::errors::storage::unattended_source_path_rejection::DEVICE
+            ),
+            "{device}"
+        );
     }
 
     #[test]
@@ -1745,15 +1767,21 @@ mod tests {
 
         let relative =
             validate_branch_source_path(&root, "artwork.psd", "分支工作文件").unwrap_err();
-        assert!(relative.to_string().contains("绝对路径"), "{relative}");
+        assert!(
+            relative.contains_key(crate::i18n::keys::errors::storage::VALIDATE_BRANCH_SOURCE_PATH),
+            "{relative}"
+        );
         let device =
             validate_branch_source_path(&root, r"\\.\PhysicalDrive0", "分支工作文件").unwrap_err();
-        assert!(device.to_string().contains("系统设备路径"), "{device}");
+        assert!(
+            device.contains_key(crate::i18n::keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH),
+            "{device}"
+        );
         let inside = root.join("artworks").join("artwork.psd");
         let inside_error =
             validate_branch_source_path(&root, &display_path(&inside), "分支工作文件").unwrap_err();
         assert!(
-            inside_error.to_string().contains("作品仓库内部"),
+            inside_error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{inside_error}"
         );
     }
@@ -1835,7 +1863,7 @@ mod tests {
             &format!("artworks/{TEST_ARTWORK_ID}/notes/user.psd"),
         )
         .unwrap_err();
-        assert!(outside.to_string().contains("应用管理的条目"), "{outside}");
+        assert!(outside.contains_key(crate::i18n::keys::errors::storage::resolve_managed_artwork_path::CLEANUP_PATH_OUTSIDE_MANAGED), "{outside}");
         assert!(resolve_managed_artwork_path(
             &artwork_root,
             TEST_ARTWORK_ID,
@@ -1891,7 +1919,7 @@ mod tests {
         );
         let connection = Connection::open(database_path(&root)).unwrap();
         let nested_error = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(nested_error.to_string().contains("嵌套"), "{nested_error}");
+        assert!(nested_error.contains_key(crate::i18n::keys::errors::storage::validate_storage_roots::EXTERNAL_LOCATIONS_NESTED), "{nested_error}");
         connection
             .execute(
                 "UPDATE artworks SET storage_root = ?1 WHERE id = 'other-id'",
@@ -1900,7 +1928,7 @@ mod tests {
             .unwrap();
         let collision = validate_storage_roots(&connection, &root).unwrap_err();
         assert!(
-            collision.to_string().contains("同一个外置位置"),
+            collision.contains_key(crate::i18n::keys::errors::storage::validate_storage_roots::EXTERNAL_LOCATIONS_DUPLICATE),
             "{collision}"
         );
         connection
@@ -1920,7 +1948,7 @@ mod tests {
             )
             .unwrap();
         let inside = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(inside.to_string().contains("仓库文件夹内"), "{inside}");
+        assert!(inside.contains_key(crate::i18n::keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_INSIDE_REPOSITORY), "{inside}");
     }
 
     /// junction 与符号链接同口径：`symlink_metadata` 不跟随它，`is_symlink()` 对它
@@ -1962,7 +1990,7 @@ mod tests {
         assert_eq!(usage.files, 1);
 
         let error = managed_payload_files(&artwork_root).unwrap_err();
-        assert!(error.to_string().contains("符号链接"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::storage::managed_payload_files::UNSUPPORTED_SYMBOLIC_LINK), "{error}");
         assert!(
             error.to_string().contains(&display_path(&junction)),
             "拒绝时必须点名是哪个条目：{error}"
@@ -1986,7 +2014,7 @@ mod tests {
         let connection = Connection::open(database_path(&root)).unwrap();
 
         let error = validate_storage_roots(&connection, &root).unwrap_err();
-        assert!(error.to_string().contains("仓库文件夹内"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::storage::validate_storage_roots::EXTERNAL_PATH_INSIDE_REPOSITORY), "{error}");
     }
 
     /// 作品库 sidecar 的名单必须包含 `-journal`：强杀或断电会留下它，清理按

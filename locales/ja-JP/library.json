@@ -38,6 +38,7 @@
   "library.overview.direct-children": "直接の子ノード",
   "library.overview.folder-offline-hint": "作品フォルダは利用できません（ディスク未接続または移動済みの可能性があります）、作品データは元の場所に残っていますので、再接続してから開いてください",
   "library.overview.kind-group": "グループ",
+  "library.overview.kind-artwork": "アートワーク",
   "library.overview.last-updated": "最終更新日時",
   "library.overview.location": "場所",
   "library.overview.location-external": "外部",

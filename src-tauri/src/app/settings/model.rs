@@ -326,7 +326,7 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
         "quick" | "full"
     ) {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_2,
+            keys::errors::app::settings::model::validate_settings::BACKUP_CHECK_MODE_INVALID,
         ));
     }
     if !matches!(
@@ -334,12 +334,12 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
         "low" | "medium" | "high"
     ) {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_3,
+            keys::errors::app::settings::model::validate_settings::CONCURRENCY_LEVEL_INVALID,
         ));
     }
     if !matches!(settings.content.density.as_str(), "comfortable" | "compact") {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_4,
+            keys::errors::app::settings::model::validate_settings::CONTENT_DENSITY_INVALID,
         ));
     }
     if !matches!(
@@ -347,14 +347,14 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
         "low" | "medium" | "high"
     ) {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_5,
+            keys::errors::app::settings::model::validate_settings::PIN_BOARD_TEXTURE_CACHE_INVALID,
         ));
     }
     if !(0.0..=crate::pin_board::arrange::MAX_GAP_RATIO)
         .contains(&settings.pin_board.arrangement_gap_ratio)
     {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_6,
+            keys::errors::app::settings::model::validate_settings::PIN_BOARD_GRID_SPACING_OUT_OF_RANGE,
         ));
     }
     if !shortcut_is_well_formed(&settings.pin_board.lock_shortcut) {
@@ -373,24 +373,24 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
         || settings.window.height > MAX_WINDOW_HEIGHT
     {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_8,
+            keys::errors::app::settings::model::validate_settings::WINDOW_SIZE_OUT_OF_RANGE,
         ));
     }
     if !settings.repository_path.trim().is_empty() {
         let path = Path::new(settings.repository_path.trim());
         if !path.is_absolute() {
             return Err(AppError::invalid_input(
-                keys::errors::app::settings::model::validate_settings::MSG_9,
+                keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_ABSOLUTE,
             ));
         }
         if path.parent().is_none() || path.file_name().is_none() {
             return Err(AppError::invalid_input(
-                keys::errors::app::settings::model::validate_settings::MSG_10,
+                keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_DISK_ROOT,
             ));
         }
         if path.exists() && !path.is_dir() {
             return Err(AppError::invalid_input(
-                keys::errors::app::settings::model::validate_settings::MSG_11,
+                keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_FOLDER,
             ));
         }
     }
@@ -399,31 +399,35 @@ pub(crate) fn validate_settings(settings: &AppSettings) -> Result<(), AppError> 
 
 pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
     let parent = path.parent().ok_or_else(|| {
-        AppError::invalid_input(keys::errors::app::settings::commands::OPEN_SETTINGS_DIRECTORY)
+        AppError::invalid_input(keys::errors::app::settings::model::write_json_atomic::PATH_MISSING)
     })?;
     fs::create_dir_all(parent).map_err(|error| {
         AppError::io(keys::errors::app::settings::model::WRITE_JSON_ATOMIC)
             .with_param("error", error)
     })?;
     let mut temporary = NamedTempFile::new_in(parent).map_err(|error| {
-        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_2)
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::CREATE_TEMP_FILE_FAILED)
             .with_param("error", error)
     })?;
     serde_json::to_writer_pretty(&mut temporary, value).map_err(|error| {
-        AppError::internal(keys::errors::app::settings::model::write_json_atomic::MSG_3)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::app::settings::model::write_json_atomic::SAVE_SETTINGS_FAILED,
+        )
+        .with_param("error", error)
     })?;
     temporary.write_all(b"\n").map_err(|error| {
-        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_4)
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::WRITE_SETTINGS_FAILED)
             .with_param("error", error)
     })?;
     temporary.as_file().sync_all().map_err(|error| {
-        AppError::io(keys::errors::app::settings::model::write_json_atomic::MSG_5)
+        AppError::io(keys::errors::app::settings::model::write_json_atomic::FLUSH_SETTINGS_FAILED)
             .with_param("error", error)
     })?;
     temporary.persist(path).map_err(|error| {
-        AppError::internal(keys::errors::app::settings::model::write_json_atomic::MSG_6)
-            .with_param("value", error.error)
+        AppError::internal(
+            keys::errors::app::settings::model::write_json_atomic::REPLACE_SETTINGS_FILE_FAILED,
+        )
+        .with_param("error", error.error)
     })?;
     Ok(())
 }
@@ -441,10 +445,9 @@ mod tests {
         validate_settings(&settings).unwrap();
 
         settings.concurrency_level = "turbo".into();
-        assert_eq!(
-            validate_settings(&settings).unwrap_err().to_string(),
-            "并发档位设置无效"
-        );
+        assert!(validate_settings(&settings).unwrap_err().contains_key(
+            keys::errors::app::settings::model::validate_settings::CONCURRENCY_LEVEL_INVALID
+        ));
 
         settings.concurrency_level = "turbo".into();
         assert!(sanitize_settings(&mut settings));

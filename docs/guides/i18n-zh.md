@@ -4,6 +4,13 @@
 日文表（`locales/ja-JP/`）的名词一律以本文件为准。日文特有的句式、字形与字体口径见
 `docs/guides/i18n-ja.md`；登记语言、守门与渲染规则见 `docs/guides/i18n.md`。
 
+> **措辞冻结（写入用户数据）**：`common.label.auto-backup-title`（自动备份）、
+> `common.label.manual-commit-title`（主动提交）与 `common.label.default-branch-title`
+> （主分支）会在新建备份、重置作品历史与就地导入作品时按当时界面语言原样写进用户数据库，
+> 属于持久化标题。**不要润色这三条的值，也不要只改其中一种语言的译文**；确需改名必须
+> 先设计数据库迁移或旧标题别名方案，并同步 `src/modules/history/historyDefaultTitles.ts`
+> 的判定表。
+
 ## 定位
 
 界面文案写给**画画的人**看，不是写给实现者看。一条文案只有一个任务：让用户知道现在
@@ -158,7 +165,7 @@
 ## 二、内部概念改写表
 
 实现层的词不进界面。左列出现在界面文案里即视为问题，其中高频的已进
-`tools/ci/check-i18n.mjs` 的 `ZH_BANNED_TERMS` / `ZH_BANNED_PATTERNS` 自动拦截，未进规则的
+`tools/ci/i18n/style.mjs` 的 `ZH_BANNED_TERMS` / `ZH_BANNED_PATTERNS` 自动拦截，未进规则的
 靠人工复查，按右列改写：
 
 | 现在写法 | 界面写法 |
@@ -210,7 +217,7 @@ render/encode 那一步）。
 
 **法律文本是通道，不是文案**：版权行与 SPDX 许可标识（`Copyright 2026 …`、`GPL-3.0-only`）
 按原样呈现才是合规做法，**不入 i18n 表、不做翻译**，也不要为它们补 key。这类原文在
-`tools/ci/check-i18n.mjs` 的 `INLINE_LATIN_EXEMPTIONS` 里按「文件 + 原文」逐条登记并写明理由，
+`tools/ci/i18n/frontend-scan.mjs` 的 `INLINE_LATIN_EXEMPTIONS` 里按「文件 + 原文」逐条登记并写明理由，
 不接受整文件放行。
 
 ## 三、句式
@@ -428,9 +435,11 @@ render/encode 那一步）。
   / `_other` 成对出现，且基础 key 的值与 `_other` 相同。
 - `locales/render-vectors.json` 是渲染规则 fixture，不参与润色。
 - 日志、`expect` 消息、代码注释、诊断正文不进文案表，也不受本文件约束。
-- **界面文字一律进文案表**：组件里的 JSX 文本节点与 `aria-label` / `title` / `placeholder`
-  / `alt` 都必须走 `t()`，不在组件内拼英文或中文。内联的英文字面量在只扫 `locales/` 的复查里
-  是看不见的——表改得再干净，界面照样漏。确属标识符或法律文本的原文按第九节的两条放行路径登记。
+- **界面文字一律进文案表**：组件里的 JSX 文本节点与表达式子节点、`aria-label` / `title` /
+  `placeholder` / `alt`，以及 `.ts` / `.tsx` 里的 `label` / `title` / `description` / `message`
+  / `placeholder` / `alt` / `summary` / `hint` 字段都必须走 `t()`，不在组件内拼英文或中文。
+  内联的英文字面量在只扫 `locales/` 的复查里是看不见的——表改得再干净，界面照样漏。确属
+  标识符或法律文本的原文按第九节的两条放行路径登记。
 - 改完必须跑：`node tools/ci/check-i18n.mjs --self-test`、`node tools/ci/check-i18n.mjs`、
   `node tools/ci/gen-i18n-keys.mjs --check`、`npx tsc --noEmit`、`npm test`。
   界面文案改动的验收还包括测试断言同步，见 `docs/guides/i18n.md` 的「守门与验证」。
@@ -439,7 +448,8 @@ render/encode 那一步）。
 
 - 本文件是中文与三语名词的唯一入口。`docs/guides/i18n-ja.md` 只留日文特有口径（句式、
   字形、字体、不译清单）；两边冲突时以本表为准，改完顺手删掉 `i18n-ja.md` 里的重复行。
-- `tools/ci/check-i18n.mjs` 的源语言风格守门（`ZH_BANNED_TERMS` / `ZH_BANNED_PATTERNS` /
+- `tools/ci/check-i18n.mjs`（实现拆在 `tools/ci/i18n/` 下的 `style.mjs` 等模块）的源语言风格
+  守门（`ZH_BANNED_TERMS` / `ZH_BANNED_PATTERNS` /
   `ZH_ALLOWED_LATIN` / `ZH_STYLE_EXEMPTIONS` / `ZH_PREFIX_EXEMPTIONS` / `ZH_PUNCT_RULES`）是本文件
   第二节与第六节
   的机器可读副本，命中即失败并给出建议写法。加术语、加保留词或加按 key 的放行时，
@@ -449,8 +459,9 @@ render/encode 那一步）。
   `关掉`、`咱们`、`我们`），`ZH_BANNED_PATTERNS` 含句末语气词（吧 呢 哦 嘛 呀 啦）与第二人称
   （你 您）两条上下文判定；指示代词「该 / 此」是**要求的写法**，不再出现在拦截规则里。
 - 同一次改动里还接了**组件内联英文守门**（`INLINE_LATIN_ATTRIBUTES` / `INLINE_LATIN_ALLOW` /
-  `INLINE_LATIN_EXEMPTIONS`）：扫非测试 `.ts`/`.tsx` 的 JSX 文本节点与 `aria-label`、`title`、
-  `placeholder`、`alt`，出现未登记的英文单词即失败。放行只有两条路，都比改名可靠，因为它堵的是
+  `INLINE_LATIN_EXEMPTIONS`，实现见 `tools/ci/i18n/frontend-scan.mjs`）：扫非测试 `.ts`/`.tsx`
+  的 JSX 文本节点与表达式子节点、逻辑表达式、模板字符串、字符串属性名、界面属性表达式与
+  界面字段，出现未登记的英文单词即失败。放行只有两条路，都比改名可靠，因为它堵的是
   「文案没进表」这个源头：① 确实是标识符 → 进 `INLINE_LATIN_ALLOW`（格式名、算法名、单位、
   品牌名，与本表第一节同一份口径）；② 确实是法律文本通道 → 进 `INLINE_LATIN_EXEMPTIONS`，
   按「文件 + 原文」逐条写理由，**不接受整文件放行**。新增不译词或例外同样要配 `--self-test`

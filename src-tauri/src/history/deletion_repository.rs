@@ -62,7 +62,7 @@ pub(crate) fn delete_subtree_prechecked(
         })?;
     if artwork_id != preflight.artwork_id || branch_id != preflight.branch_id {
         return Err(AppError::internal(
-            keys::errors::history::deletion_repository::delete_subtree_prechecked::MSG_2,
+            keys::errors::history::deletion_repository::delete_subtree_prechecked::HISTORY_STRUCTURE_CHANGED,
         ));
     }
     let deletion = delete_subtree_rows(&transaction, history_id, branch_id, &artwork_id)?;
@@ -298,7 +298,7 @@ fn ensure_subtree_deletable(
     }
     if subtree_contains_publication(connection, history_id)? {
         return Err(AppError::invalid_input(
-            keys::errors::history::deletion_repository::ensure_subtree_deletable::MSG_2,
+            keys::errors::history::deletion_repository::ensure_subtree_deletable::HISTORY_CONTAINS_PUBLISHED_NODES,
         ));
     }
     let conflict: Option<String> = connection
@@ -380,7 +380,7 @@ pub(crate) fn delete_branch(
     }
     if locked {
         return Err(AppError::internal(
-            keys::errors::history::deletion_repository::delete_branch::MSG_2,
+            keys::errors::history::deletion_repository::delete_branch::BRANCH_HAS_FINAL_ARTIFACT,
         ));
     }
 
@@ -467,7 +467,7 @@ pub(crate) fn delete_branch(
             )
             .optional()
             .map_err(storage::database_error)?
-            .ok_or_else(|| AppError::not_found(keys::errors::history::deletion_repository::delete_branch::MSG_3))?;
+            .ok_or_else(|| AppError::not_found(keys::errors::history::deletion_repository::delete_branch::BRANCH_SHARED_HISTORY_NO_SUCCESSOR))?;
         transaction
             .execute(
                 "UPDATE history_nodes SET created_on_branch_id = ?2 WHERE created_on_branch_id = ?1",
@@ -540,7 +540,7 @@ pub(crate) fn reset_artwork_history(
         .map_err(storage::database_error)?;
     if let Some(title) = published {
         return Err(AppError::internal(
-            keys::errors::history::deletion_repository::reset_artwork_history::MSG_2,
+            keys::errors::history::deletion_repository::reset_artwork_history::RESET_BLOCKED_BY_FINAL_ARTIFACT,
         )
         .with_param("title", title));
     }
@@ -558,7 +558,7 @@ pub(crate) fn reset_artwork_history(
         .map_err(storage::database_error)?;
     if let Some(title) = recorded {
         return Err(AppError::internal(
-            keys::errors::history::deletion_repository::reset_artwork_history::MSG_3,
+            keys::errors::history::deletion_repository::reset_artwork_history::RESET_BLOCKED_BY_CERTIFICATION_RECORDS,
         )
         .with_param("title", title));
     }
@@ -783,7 +783,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .unwrap();
-        assert_eq!(branch.0, "主分支");
+        assert_eq!(branch.0, default_branch_title(Locale::SOURCE));
         assert_eq!(branch.1, "");
         assert_eq!(branch.2, None);
         assert_eq!(branch.3, None);
@@ -824,7 +824,7 @@ mod tests {
 
         let error = reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).unwrap_err();
 
-        assert!(error.to_string().contains("最终成品"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::history::deletion_repository::reset_artwork_history::RESET_BLOCKED_BY_FINAL_ARTIFACT), "{error}");
         let nodes: i64 = storage::open_repository(&fixture.root)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM history_nodes", [], |row| row.get(0))
@@ -848,7 +848,10 @@ mod tests {
             .unwrap();
 
         let error = reset_artwork_history(&fixture.handle(), false, Locale::SOURCE).unwrap_err();
-        assert!(error.to_string().contains("数据库操作失败"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::DATABASE_ERROR),
+            "{error}"
+        );
 
         let connection = storage::open_repository(&fixture.root).unwrap();
         let counts: (i64, i64) = connection
@@ -939,7 +942,7 @@ mod tests {
             preflight_subtree_deletion(&fixture.handle(), "published", &fixture.main_branch_id)
                 .unwrap_err();
 
-        assert!(error.to_string().contains("已发布节点"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::history::deletion_repository::ensure_subtree_deletable::HISTORY_CONTAINS_PUBLISHED_NODES), "{error}");
     }
 
     #[test]
@@ -1026,6 +1029,9 @@ mod tests {
 
         let error = delete_subtree(&fixture.handle(), "cut", &fixture.main_branch_id).unwrap_err();
 
-        assert!(error.to_string().contains("数据库操作失败"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::DATABASE_ERROR),
+            "{error}"
+        );
     }
 }

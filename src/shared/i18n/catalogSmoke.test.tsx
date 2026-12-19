@@ -24,6 +24,7 @@ import { ConfirmDialog as HistoryConfirmDialog } from "../../modules/history/His
 import { RecordList } from "../../modules/authenticity/RecordList";
 import type { CertificationRecordSummary } from "../../modules/authenticity/types";
 import { PinBoardToolbar, type PinBoardToolbarProps } from "../../modules/pin-board/PinBoardToolbar";
+import { pinBoardUnavailableNotice } from "../../modules/pin-board/PinBoardModule";
 import { DEFAULT_PIN_BOARD_INTERACTION, type PinBoardRenderer } from "../../modules/pin-board/renderer";
 import type { PinBoardView } from "../../modules/pin-board/types";
 
@@ -256,6 +257,13 @@ for (const rules of TARGET_RULES) {
         .map((button) => `${button.getAttribute("aria-label") ?? ""} ${button.getAttribute("title") ?? ""}`)
         .join(" ");
       expectSurface(labels, locale, rules);
+    });
+
+    it("renders the pin-board page notice in the active locale", () => {
+      const notice = pinBoardUnavailableNotice("WebGPU adapter unavailable");
+      expect(notice).toContain(table(locale)["pin-board.unavailable-notice"]);
+      expect(notice).toContain(table(locale)["pin-board.unavailable-notice-tail"]);
+      expectSurface(notice, locale, rules);
     });
   });
 }

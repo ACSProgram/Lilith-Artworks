@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WindowControls } from "./WindowControls";
@@ -8,9 +9,9 @@ describe("WindowControls", () => {
   it("渲染最小化、最大化与关闭三个按钮", () => {
     render(<WindowControls />);
 
-    expect(screen.getByTitle("最小化")).toBeTruthy();
-    expect(screen.getByTitle("最大化或还原")).toBeTruthy();
-    expect(screen.getByTitle("关闭")).toBeTruthy();
+    expect(screen.getByTitle(t("app.window.minimize"))).toBeTruthy();
+    expect(screen.getByTitle(t("app.window.maximize-or-restore"))).toBeTruthy();
+    expect(screen.getByTitle(t("common.action.close"))).toBeTruthy();
   });
 
   it("非 Tauri 宿主里点击不抛错，把原因交给上报出口", () => {
@@ -19,7 +20,7 @@ describe("WindowControls", () => {
     const onError = vi.fn();
     render(<WindowControls onError={onError} />);
 
-    expect(() => fireEvent.click(screen.getByTitle("关闭"))).not.toThrow();
+    expect(() => fireEvent.click(screen.getByTitle(t("common.action.close")))).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0][0]).toEqual(expect.any(String));
   });

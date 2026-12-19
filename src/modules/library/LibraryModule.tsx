@@ -38,6 +38,7 @@ import { useLibraryController } from "./useLibraryController";
 import { useWriteGuard } from "../../shared/repositoryWriteState";
 import type { HistoryCache } from "../history/historyCache";
 import { useT } from "../../shared/i18n/index";
+import { errorMessage } from "../../shared/errors";
 
 interface LibraryModuleProps {
   repositoryReady: boolean;
@@ -272,7 +273,7 @@ export function LibraryModule({ repositoryReady, onConfigure, onError, onRetryFi
         initialView: "history",
       }, t("library.notice.backup-notice-artwork-missing"));
     } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
+      onError(errorMessage(error));
     }
   };
 

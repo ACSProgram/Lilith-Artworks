@@ -48,6 +48,7 @@
   "library.overview.direct-children": "Direct children",
   "library.overview.folder-offline-hint": "The artwork folder is unavailable (the disk may be disconnected or the folder moved); the artwork data is still in place, so open it again after reconnecting.",
   "library.overview.kind-group": "Group",
+  "library.overview.kind-artwork": "Artwork",
   "library.overview.last-updated": "Last updated",
   "library.overview.location": "Location",
   "library.overview.location-external": "External",

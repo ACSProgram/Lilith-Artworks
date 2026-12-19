@@ -74,9 +74,11 @@ pub(super) fn canonical_item_dds(
     }
     let path = directory.join(file_path);
     let canonical = path.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_2)
-            .with_text_param("label", &label)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::repository::paths::canonical_item_dds::ACCESS_PATH_FAILED,
+        )
+        .with_text_param("label", &label)
+        .with_param("error", error)
     })?;
     if !canonical.starts_with(
         artwork_root
@@ -84,7 +86,7 @@ pub(super) fn canonical_item_dds(
             .unwrap_or_else(|_| artwork_root.to_path_buf()),
     ) {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::paths::canonical_item_dds::MSG_3,
+            keys::errors::pin_board::repository::paths::canonical_item_dds::PATH_ESCAPES_ARTWORK_ROOT,
         )
         .with_text_param("label", &label));
     }

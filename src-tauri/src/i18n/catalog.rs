@@ -2,12 +2,13 @@
 //!
 //! 九个 JSON 文件按语言合并成一张表，首次访问时解析一次（`OnceLock`）。渲染规则与前端
 //! 共用 `locales/render-vectors.json`：单层 `{name}` 替换、缺失参数保留占位、缺失 key
-//! 按「当前语言 → 源语言（`Locale::SOURCE`）→ key」回退、复数变体只在
+//! 按「当前语言 → 源语言（`Locale::SOURCE`）→ 安全占位（`errors.common.unknown`）」回退、
+//! 复数变体只在
 //! [`Locale::has_plural_variants`] 为真的语言里生效且按「`count` 为整数 `1` 取 `_one`，
 //! 其余取 `_other`」判定；参数值是 `i18n:v1:` 编码的 `UiText` 时，先按当前语言渲染它再
 //! 代入（用于嵌套的底层错误与文件角色标注，最多嵌套 [`MAX_NESTED_PARAM_DEPTH`] 层）。
 //!
-//! 新增语言只需要：`Locale` 加变体、[`table`] 加一张表、`locales/<tag>/` 建九个文件。
+//! 新增语言需要同步多处登记，完整清单见 `docs/guides/i18n.md` 的「加一门语言」。
 //! 查表与兜底逻辑本身与语言数量无关。
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,122 +17,70 @@ use std::sync::OnceLock;
 use super::text::{decode_stored, UiText};
 use super::{Locale, UiKey};
 
-const ZH_FILES: [&str; 9] = [
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/common.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/app.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/settings.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/library.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/history.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/authenticity.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/pin-board.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/errors.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/zh-CN/progress.json"
-    )),
-];
+macro_rules! locale_files {
+    ($tag:literal) => {
+        [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/common.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/app.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/settings.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/library.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/history.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/authenticity.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/pin-board.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/errors.json"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../locales/",
+                $tag,
+                "/progress.json"
+            )),
+        ]
+    };
+}
 
-const EN_FILES: [&str; 9] = [
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/common.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/app.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/settings.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/library.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/history.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/authenticity.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/pin-board.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/errors.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/en-US/progress.json"
-    )),
-];
-
-const JA_FILES: [&str; 9] = [
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/common.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/app.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/settings.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/library.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/history.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/authenticity.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/pin-board.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/errors.json"
-    )),
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../locales/ja-JP/progress.json"
-    )),
-];
+const ZH_FILES: [&str; 9] = locale_files!("zh-CN");
+const EN_FILES: [&str; 9] = locale_files!("en-US");
+const JA_FILES: [&str; 9] = locale_files!("ja-JP");
 
 static ZH_TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
 static EN_TABLE: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -287,9 +236,12 @@ fn resolve_nested_param(catalog: &Catalog<'_>, value: &str, depth: usize) -> Opt
     if depth == 0 {
         return None;
     }
+    if let Some(literal) = super::text::unescape_param(value) {
+        return Some(literal.to_owned());
+    }
     match decode_stored(value) {
-        // 嵌套 key 在两张表里都不存在时展示 key 本身，与顶层 `text` 的兜底一致，
-        // 不把 `i18n:v1:` 编码漏到界面上。
+        // 嵌套 key 在两张表里都不存在时按渲染向量约定展示 key 本身；顶层
+        // `catalog::text` 仍回落安全占位，不把 `i18n:v1:` 编码漏到界面。
         UiText::Keyed { key, params } => {
             Some(render_in_depth(catalog, &key, &params, depth - 1).unwrap_or_else(|| key.clone()))
         }
@@ -306,9 +258,18 @@ pub(crate) fn render(
     render_in(&catalog(locale), key, params)
 }
 
-/// 同 [`render`]，但最终兜底返回 key 本身（保证总有一段可展示文本）。
+const UNKNOWN_KEY: UiKey = super::keys::errors::common::UNKNOWN;
+
+/// 查不到 key 时的安全占位：源语言表里的 `errors.common.unknown`，绝不展示内部 key 路径。
+fn unknown_text(catalog: &Catalog<'_>) -> String {
+    render_in_depth(catalog, UNKNOWN_KEY.as_str(), &BTreeMap::new(), 0)
+        .unwrap_or_else(|| "An unknown error occurred".to_owned())
+}
+
+/// 同 [`render`]，但最终兜底返回安全占位文案（`errors.common.unknown`），
+/// 不把内部 key 路径展示给用户。
 pub(crate) fn text(locale: Locale, key: &str, params: &BTreeMap<String, String>) -> String {
-    render(locale, key, params).unwrap_or_else(|| key.to_owned())
+    render(locale, key, params).unwrap_or_else(|| unknown_text(&catalog(locale)))
 }
 
 /// 不带参数的 [`text`]：机器生成标题这类「一条 key 就是一个完整值」的场景，
@@ -439,12 +400,16 @@ mod tests {
     }
 
     #[test]
-    fn text_falls_back_to_the_key_itself() {
+    fn missing_keys_fall_back_to_the_safe_unknown_placeholder() {
         for locale in Locale::ALL {
+            let rendered = text(locale, "errors.missing.key", &BTreeMap::new());
             assert_eq!(
-                text(locale, "errors.missing.key", &BTreeMap::new()),
-                "errors.missing.key"
+                rendered,
+                text(locale, "errors.common.unknown", &BTreeMap::new())
             );
+            assert!(!rendered.contains("errors.missing.key"));
+            // `render` 仍返回 `None`，原始 key 只在调用方可判定的层面保留。
+            assert!(render(locale, "errors.missing.key", &BTreeMap::new()).is_none());
         }
     }
 

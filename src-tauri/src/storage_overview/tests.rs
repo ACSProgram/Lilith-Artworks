@@ -716,7 +716,10 @@ fn disk_scan_is_cancellable() {
 
     let error = scan_disk(&root, || true, |_, _| {}).unwrap_err();
 
-    assert!(error.to_string().contains("取消"), "{error}");
+    assert!(
+        error.contains_key(crate::i18n::keys::errors::storage_overview::disk::SCAN_CANCELLED),
+        "{error}"
+    );
 }
 
 #[test]

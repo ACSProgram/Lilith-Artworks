@@ -42,8 +42,10 @@ fn publish_export_png(
     let label = label.into();
     let target = unique_export_path(directory, item_id);
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|error| {
-        AppError::io(keys::errors::pin_board::canvas_export::prepare_export::MSG_4)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::canvas_export::prepare_export::CREATE_EXPORT_TEMP_FAILED,
+        )
+        .with_param("error", error)
     })?;
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all().map_err(|error| {
@@ -53,10 +55,10 @@ fn publish_export_png(
     })?;
     temporary.persist(&target).map_err(|error| {
         AppError::internal(
-            keys::errors::pin_board::repository::bitmap_io::publish_export_png::MSG_2,
+            keys::errors::pin_board::repository::bitmap_io::publish_export_png::SAVE_EXPORTED_FILE_FAILED,
         )
         .with_text_param("label", &label)
-        .with_param("value", error.error)
+        .with_param("error", error.error)
     })?;
     Ok(target)
 }
@@ -102,7 +104,7 @@ pub(crate) fn export_images(
     let directory = PathBuf::from(output_directory);
     if !directory.is_dir() {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::canvas_export::prepare_export::MSG_3,
+            keys::errors::pin_board::canvas_export::prepare_export::EXPORT_LOCATION_NOT_FOLDER,
         ));
     }
     // 与导入同一道仓库边界校验：导出不得写进仓库目录（那会让画板 DDS 与用户导出
@@ -148,27 +150,29 @@ pub(crate) fn export_images(
         let (width, height) = dds::dds_dimensions(&bytes)?;
         if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
             return Err(AppError::internal(
-                keys::errors::pin_board::repository::bitmap_io::export_images::MSG_2,
+                keys::errors::pin_board::repository::bitmap_io::export_images::IMAGE_PIXEL_LIMIT_EXCEEDED,
             )
             .with_param("itemId", item_id));
         }
         let dds_file =
             image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes)).map_err(|error| {
-                AppError::io(keys::errors::pin_board::repository::bitmap_io::export_images::MSG_3)
+                AppError::io(keys::errors::pin_board::repository::bitmap_io::export_images::READ_IMAGE_FAILED)
                     .with_param("itemId", item_id)
                     .with_param("error", error)
             })?;
         let rgba = image_dds::image_from_dds(&dds_file, 0).map_err(|error| {
-            AppError::internal(keys::errors::pin_board::repository::bitmap_io::export_images::MSG_4)
-                .with_param("itemId", item_id)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::pin_board::repository::bitmap_io::export_images::DECODE_IMAGE_FAILED,
+            )
+            .with_param("itemId", item_id)
+            .with_param("error", error)
         })?;
         publish_export_png(&directory, *item_id, keys::common::label::IMAGE, |file| {
             image::DynamicImage::ImageRgba8(rgba)
                 .write_to(file, image::ImageFormat::Png)
                 .map_err(|error| {
                     AppError::internal(
-                        keys::errors::pin_board::repository::bitmap_io::export_images::MSG_5,
+                        keys::errors::pin_board::repository::bitmap_io::export_images::WRITE_IMAGE_FAILED,
                     )
                     .with_param("itemId", item_id)
                     .with_param("error", error)
@@ -195,7 +199,7 @@ pub(crate) fn read_image_png(
         ));
     }
     let file_path = file_path.ok_or_else(|| {
-        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_2)
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::IMAGE_ITEM_MISSING_FILE_RECORD)
     })?;
     let source = canonical_item_dds(
         &context.artwork_root,
@@ -208,24 +212,28 @@ pub(crate) fn read_image_png(
     let (width, height) = dds::dds_dimensions(&bytes)?;
     if (width as u64) * (height as u64) > dds::MAX_IMAGE_PIXELS {
         return Err(AppError::internal(
-            keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_3,
+            keys::errors::pin_board::repository::bitmap_io::read_image_png::IMAGE_PIXEL_COUNT_EXCEEDS_CLIPBOARD_LIMIT,
         ));
     }
     let dds_file =
         image_dds::ddsfile::Dds::read(std::io::Cursor::new(&bytes)).map_err(|error| {
-            AppError::io(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_4)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::pin_board::repository::bitmap_io::read_image_png::READ_DDS_FAILED,
+            )
+            .with_param("error", error)
         })?;
     let rgba = image_dds::image_from_dds(&dds_file, 0).map_err(|error| {
-        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_5)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::pin_board::repository::bitmap_io::read_image_png::DECODE_DDS_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let mut output = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(rgba)
         .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|error| {
             AppError::internal(
-                keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_6,
+                keys::errors::pin_board::repository::bitmap_io::read_image_png::ENCODE_CLIPBOARD_PNG_FAILED,
             )
             .with_param("error", error)
         })?;
@@ -251,7 +259,7 @@ pub(crate) fn read_texture(
         ));
     }
     let file_path = file_path.ok_or_else(|| {
-        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::MSG_2)
+        AppError::internal(keys::errors::pin_board::repository::bitmap_io::read_image_png::IMAGE_ITEM_MISSING_FILE_RECORD)
     })?;
     let canonical = canonical_item_dds(
         &context.artwork_root,

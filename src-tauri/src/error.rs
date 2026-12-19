@@ -250,6 +250,11 @@ impl AppError {
         self.code.retryable()
     }
 
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: UiKey) -> bool {
+        self.text.contains_key(key)
+    }
+
     pub(crate) fn text(&self) -> &UiText {
         &self.text
     }
@@ -421,12 +426,16 @@ mod tests {
     }
 
     #[test]
-    fn constructors_pick_the_matching_code_and_render_chinese_text() {
-        let error = AppError::io(keys::errors::common::UNKNOWN).with_param("detail", "磁盘错误");
+    fn constructors_pick_the_matching_code_and_render_source_language_text() {
+        let error = AppError::io(keys::errors::common::UNKNOWN).with_param("detail", "disk error");
         assert_eq!(error.code(), ErrorCode::IoFailed);
         assert_eq!(error.kind(), ErrorKind::Io);
         assert!(error.retryable());
-        assert_eq!(error.to_string(), "发生了未知错误");
+        assert_eq!(
+            error.to_string(),
+            error.text().render(crate::i18n::Locale::ZhCn)
+        );
+        assert!(!error.to_string().is_empty());
         assert_eq!(error.text().key(), Some("errors.common.unknown"));
         assert_eq!(
             error
@@ -434,7 +443,7 @@ mod tests {
                 .params()
                 .and_then(|params| params.get("detail"))
                 .map(String::as_str),
-            Some("磁盘错误")
+            Some("disk error")
         );
 
         let conflict = AppError::conflict(keys::errors::common::UNKNOWN);
@@ -451,9 +460,9 @@ mod tests {
     fn with_params_stringifies_values() {
         let error = AppError::invalid_input(keys::errors::common::UNKNOWN)
             .with_param("count", 3)
-            .with_param("label", "标题");
+            .with_param("label", "Title");
         let params = error.text().params().expect("keyed params");
         assert_eq!(params.get("count").map(String::as_str), Some("3"));
-        assert_eq!(params.get("label").map(String::as_str), Some("标题"));
+        assert_eq!(params.get("label").map(String::as_str), Some("Title"));
     }
 }

@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, fireEvent, render as renderUi, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,17 +63,17 @@ describe("pin-board toolbar", () => {
     const onToggleDrawbar = vi.fn();
     const { rerender } = render(<PinBoardToolbar {...toolbarProps({ onToggleDrawbar })} />);
 
-    const visible = screen.getByRole("button", { name: "隐藏标注工具条" });
+    const visible = screen.getByRole("button", { name: t("pin-board.toolbar.hide-drawbar") });
     expect(visible.getAttribute("aria-pressed")).toBe("true");
     expect(visible.className).toContain("active");
     // 提示里的字母与按键分发读同一个常量，不会各说一套。
-    expect(visible.getAttribute("title")).toBe("隐藏标注工具条 (T)");
+    expect(visible.getAttribute("title")).toBe(`${t("pin-board.toolbar.hide-drawbar")} (T)`);
 
     fireEvent.click(visible);
     expect(onToggleDrawbar).toHaveBeenCalledTimes(1);
 
     rerender(<PinBoardToolbar {...toolbarProps({ onToggleDrawbar, drawbarVisible: false })} />);
-    const hidden = screen.getByRole("button", { name: "显示标注工具条" });
+    const hidden = screen.getByRole("button", { name: t("pin-board.toolbar.show-drawbar") });
     expect(hidden.getAttribute("aria-pressed")).toBe("false");
     expect(hidden.className).not.toContain("active");
 
@@ -81,7 +82,7 @@ describe("pin-board toolbar", () => {
   });
 
   it("disables the pen button without a board, without a renderer or during canvas export", () => {
-    const disabled = () => screen.getByRole("button", { name: "隐藏标注工具条" })
+    const disabled = () => screen.getByRole("button", { name: t("pin-board.toolbar.hide-drawbar") })
       .hasAttribute("disabled");
 
     const { rerender } = render(<PinBoardToolbar {...toolbarProps({ view: null })} />);

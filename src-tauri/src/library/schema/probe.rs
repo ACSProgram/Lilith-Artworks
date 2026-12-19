@@ -36,7 +36,7 @@ pub(crate) fn probe(root: &Path) -> Result<RepositoryProbe, AppError> {
         return Err(AppError::internal(
             keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE,
         )
-        .with_param("value", crate::platform::path::display_path(&database)));
+        .with_param("path", crate::platform::path::display_path(&database)));
     }
     let connection = storage::open_database(&database)?;
 
@@ -50,7 +50,7 @@ pub(crate) fn probe(root: &Path) -> Result<RepositoryProbe, AppError> {
         .map_err(storage::database_error)?;
     if format.as_deref() != Some(REPOSITORY_FORMAT) {
         return Err(AppError::repository_invalid(
-            keys::errors::library::schema::repository_version::MSG_2,
+            keys::errors::library::schema::repository_version::NOT_A_REPOSITORY_DATABASE,
         ));
     }
 
@@ -124,7 +124,12 @@ mod tests {
         let root = directory.path().join("repository");
         fs::create_dir(&root).unwrap();
         let error = probe(&root).unwrap_err();
-        assert!(error.to_string().contains("缺少数据库"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE
+            ),
+            "{error}"
+        );
         assert!(!storage::database_path(&root).exists());
 
         fs::write(storage::database_path(&root), b"not a database").unwrap();

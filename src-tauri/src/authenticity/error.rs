@@ -48,6 +48,17 @@ impl AuthenticityError {
     pub(in crate::authenticity) fn cancelled_with(text: UiText) -> Self {
         Self::Cancelled(text)
     }
+
+    #[cfg(test)]
+    pub(in crate::authenticity) fn contains_key(&self, key: crate::i18n::UiKey) -> bool {
+        match self {
+            Self::InvalidInput(text) | Self::Cancelled(text) | Self::Task(text) => {
+                text.contains_key(key)
+            }
+            Self::App(error) => error.text().contains_key(key),
+            _ => false,
+        }
+    }
 }
 
 impl From<AppError> for AuthenticityError {

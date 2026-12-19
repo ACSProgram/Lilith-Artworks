@@ -176,7 +176,10 @@ mod tests {
     fn manual_paths_reject_only_the_device_namespace() {
         ensure_not_device_path(r"\\nas\share\artwork.psd", "工作文件").unwrap();
         let error = ensure_not_device_path(r"\\.\PhysicalDrive0", "工作文件").unwrap_err();
-        assert!(error.to_string().contains("系统设备路径"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH),
+            "{error}"
+        );
     }
 
     /// 两个 key 的分工：`equivalence_key` 连分隔符一起归一，`source_path_key` 只折叠

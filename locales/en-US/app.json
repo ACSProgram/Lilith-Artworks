@@ -132,6 +132,7 @@
   "app.startup.new-repository-description": "After confirming, a v7 repository (one database per artwork) is created here. Only the databases plus the artworks and temp folders are created.",
   "app.startup.no-address-description": "Choose a folder to hold the artwork tree, branch history, pin boards and certification records. Existing repositories from an older version show upgrade instructions first.",
   "app.startup.non-repository-description": "The selected folder is not empty and holds no readable artwork database. To avoid writing artworks into an unrelated folder, nothing is created in place.",
+  "app.startup.old-version-title": "Schema v{version} → v{targetVersion}",
   "app.startup.old-version-description": "The upgrade builds the new databases in a temporary copy, and the old repository stays usable until the commit. After success the previous version can no longer open this repository; the old root database is kept until the first-open self-check passes.",
   "app.startup.path-not-directory-description": "Choose a folder, or pick a different location.",
   "app.startup.pending-before-commit": "before commit",

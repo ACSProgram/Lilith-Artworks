@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -113,13 +114,13 @@ describe("useExternalArtworksMaintenance request lifetime", () => {
   });
 
   it("reports a failed list read and clears the busy flag", async () => {
-    appApi.listExternalArtworks.mockRejectedValueOnce(new Error("作品文件夹都不在"));
+    appApi.listExternalArtworks.mockRejectedValueOnce(new Error("artwork folders are offline"));
     const { result } = mount("external");
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(result.current.externalArtworksError).toContain("作品文件夹都不在");
+    expect(result.current.externalArtworksError).toContain("artwork folders are offline");
     expect(result.current.externalArtworksBusy).toBe(false);
   });
 });
@@ -138,9 +139,9 @@ describe("useExternalArtworksMaintenance relocation actions", () => {
       directory: "E:\\Art",
       candidateCount: 2,
       relocated: [{ artworkId: "piece", title: "Piece", from: "D:\\Art\\Piece", to: "E:\\Art\\Piece" }],
-      failed: [{ artworkId: "other", title: "Other", reason: "新目录里没有与作品 ID 匹配的作品文件夹" }],
+      failed: [{ artworkId: "other", title: "Other", reason: "no matching artwork folder in the new directory" }],
       unmatchedCandidates: [],
-      unreadableCandidates: [{ path: "E:\\Art\\broken", reason: "作品数据库操作失败：file is not a database" }],
+      unreadableCandidates: [{ path: "E:\\Art\\broken", reason: "artwork database: file is not a database" }],
     };
     appApi.relocateExternalArtworksInDirectory.mockResolvedValue(report);
     const { result, notify } = mount("external");
@@ -156,8 +157,8 @@ describe("useExternalArtworksMaintenance relocation actions", () => {
     expect(appApi.relocateExternalArtworksInDirectory).toHaveBeenCalledWith("E:\\Art");
     expect(result.current.lastExternalRelocation).toEqual(report);
     // 坏库与「未能匹配新位置」分开计数：只报一个总数会让用户分不清是文件夹配错还是库坏了。
-    expect(notify.mock.calls[0][0]).toContain("1 个作品未能匹配新位置");
-    expect(notify.mock.calls[0][0]).toContain("1 个文件夹无法读取");
+    expect(notify.mock.calls[0][0]).toContain(t("app.external-maint.failed-count", { count: 1 }));
+    expect(notify.mock.calls[0][0]).toContain(t("app.external-maint.unreadable-count", { count: 1 }));
   });
 
   it("relocates a single artwork with the folder the user picked", async () => {

@@ -45,19 +45,19 @@ entries for the reader; they are not a template every entry has to fill.
   production TS/TSX sources for hardcoded Chinese and counts frontend key
   references in the migration audit and unused-key report, while the Chinese
   display text stays unchanged.
-- The interface is now bilingual. Settings gained an `Interface language` choice
-  (follow the system, Simplified Chinese or English); the preference is resolved
-  in Rust on every settings read, shared by the window and the tray, so a changed
-  system language applies from the next read, and the first frame waits for the
-  resolved locale instead of painting in the default language. `en-US`
-  catalogs carry the full translation of all nine namespaces with plural
-  variants where English needs them, the tray menu re-renders on change, and
-  `check-i18n.mjs` now rejects missing English keys, unpaired plural variants and
-  plural keys in the Chinese catalog. Variable labels inside error messages
-  (file roles such as `final artifact` or `checkpoint`) became catalog keys, and
-  a parameter that holds another `UiText` is rendered in the active language, so
-  English screens no longer show Chinese fragments.
-- The language set is now a registered list instead of a hardcoded pair. The
+- The interface and tray are now available in Simplified Chinese, English and
+  Japanese. Settings gained an `Interface language` choice (follow the system,
+  Simplified Chinese, English or Japanese); the preference is resolved in Rust on
+  every settings read, shared by the window and the tray, so a changed system
+  language applies from the next read, and the first frame waits for the resolved
+  locale instead of painting in the default language. `en-US` and `ja-JP`
+  catalogs carry the full translation of all nine namespaces with plural variants
+  where the language needs them; changing the language refreshes the tray, and
+  opening settings also aligns the tray with a changed system language. Variable
+  labels inside error messages (file roles such as `final artifact` or
+  `checkpoint`) became catalog keys, and a parameter that holds another `UiText`
+  is rendered in the active language.
+- The language set is a registered list instead of a hardcoded pair. The
   supported locales live in one place per side (`Locale::ALL` in Rust,
   `UI_LOCALES` in the frontend, `LANGUAGES` in the guard script) and
   `check-i18n.mjs` rejects any drift between them, so adding a language no longer
@@ -70,16 +70,45 @@ entries for the reader; they are not a template every entry has to fill.
   unrecorded system languages. Unknown locale tags reaching the frontend warn in
   dev mode instead of silently rendering Chinese, and two guard tests assert that
   every target language actually renders its own text.
-- Japanese (`ja-JP`) is now a selectable interface language, with the full
-  nine-namespace translation and an `html[lang|="ja"]` font rule so Japanese
-  glyphs are not rendered with the Simplified Chinese fallback. Wording follows
-  the new `docs/guides/i18n-ja.md`: terminology prefers Clip Studio Paint and
+- Japanese (`ja-JP`) wording follows the new `docs/guides/i18n-ja.md` and gets an
+  `html[lang|="ja"]` font rule so Japanese glyphs are not rendered with the
+  Simplified Chinese fallback. Terminology prefers Clip Studio Paint and
   Photoshop Japanese conventions (`レイヤー`, `書き出し`, `筆跡`), internal concepts
   that would collide are split deliberately (repository → `リポジトリ` versus the
   sidebar's `ライブラリ`, user-visible publishing → `公開` versus the atomic commit
   → `発行`), progress labels use noun-style `～中`, and technical identifiers plus
   on-disk folder names stay untranslated. Manual layout review of the Japanese
   interface is still open and tracked in `docs/planning/todo.md`.
+- Error catalog keys and parameters are now semantic throughout. All 454
+  numbered `msg-N` keys became descriptive slugs and the 88 positional
+  `{value}` / `{value2}` / `{other}` parameters became role names, across all
+  three catalogs and every Rust call site; `check-i18n.mjs` rejects numbered keys
+  and positional parameters from now on. Remaining user-visible Chinese moved to
+  catalog keys: TrustMark model errors, nested scheduler failures, non-Windows
+  file errors, pin-board default export names, storage probe reasons,
+  `ChunkFileError` and CSFC container diagnostics, restore-chain failure details,
+  the network-location unsupported operation labels for import and relocate, the
+  old-version startup title, and the headless CLI usage and option errors. The
+  legacy C2PA manifest JSON `note` is English interface data rather than a catalog
+  key; its user-facing explanation is mapped from the stable `lilith.legacy_format`
+  code. Unknown top-level catalog keys fall back to `errors.common.unknown` on
+  both sides instead of showing an internal key path (nested unknown parameter
+  keys keep the shared render-vector convention), literal parameter values
+  starting with `i18n:v1:` are escaped before storage, and the missing-detail
+  error on repository targets has its own key.
+- The i18n guard script is split into modules under `tools/ci/i18n/` and covers
+  more of the interface: JSX expression children, logical expressions, template
+  strings, string-form property names, UI attribute expressions, and UI fields in
+  `.ts`/`.tsx` (`label`, `title`, `description`, `message`, `placeholder`, `alt`,
+  `summary`, `hint`); Rust rejects Chinese literals passed as label/operation
+  parameters. Real key literals only, named Chinese style-rule triples, and tests
+  for numbered keys and positional parameters are covered as well. Domain tests
+  no longer assert user-visible Chinese display copy: Rust tests check
+  `ErrorCode`, keys or `UiText`, frontend tests locate and assert displays through
+  `t()` / ASCII fixtures, and the history and pin-board pages get target-language
+  smoke cases; internal parser error checks and fixture payloads are not display
+  copy. The test convention is written down in `docs/guides/validation.md`.
+- Machine-generated history titles are now rendered in the interface language at write time.
 - All three catalogs were rewritten against a new Chinese-first copy spec,
   `docs/guides/i18n-zh.md`, which now holds the single terminology table the other two
   languages translate from (710 `zh-CN` and 508 `en-US` values reworded, the 2349-value
@@ -107,19 +136,22 @@ entries for the reader; they are not a template every entry has to fill.
   Strings that had been hard-coded inside components are now in the catalogs too — the
   storage-block size and format badges, the branch-head badge, the encoder and decoder hash
   labels, the storage-format chip — because reviewing `locales/` alone cannot see them.
-  The guard therefore also scans non-test `.tsx` text nodes and `aria-label` / `title` /
-  `placeholder` / `alt` for unregistered Latin, and releases a literal through only two
-  valves: an identifier allow-list (format names, algorithm ids such as `SHA-256` and
-  `Ed25519`, units, brand) and a per-file legal-text exemption, under which the copyright
-  and SPDX line stays untranslated on purpose. `HEAD` no longer appears in the interface;
-  the badge reads 「{title}最新节点」/ `Head of {title}` / 「{title}の最新ノード」.
-- Machine-generated history titles are now rendered in the interface language at write time.
-  A backup node committed with an empty note, the branch title written by a history reset,
-  and the default branch of an artwork imported in place take 自动备份 / 主动提交 / 主分支 or
-  their English and Japanese equivalents from `common.label.*`, using the language resolved
-  when the row is created. Nothing is rewritten afterwards for localization: no migration
-  touches stored titles and the inspector shows the saved title as-is, so a library created
-  in one interface language keeps its original titles after the language changes.
+  The guard therefore also scans non-test `.ts` / `.tsx` sources — JSX text and
+  expression children, UI attributes and UI fields — for unregistered Latin, and
+  releases a literal through only two valves: an identifier allow-list (format
+  names, algorithm ids such as `SHA-256` and `Ed25519`, units, brand) and a
+  per-file legal-text exemption, under which the copyright and SPDX line stays
+  untranslated on purpose. `HEAD` no longer appears in the interface; the badge
+  reads 「{title}最新节点」/ `Head of {title}` / 「{title}の最新ノード」.
+- Machine-generated history titles are now rendered in the interface language
+  at write time. A backup node committed with an empty note, the branch title
+  written by a history reset, and the default branch of an artwork imported in
+  place take 自动备份 / 主动提交 / 主分支 or their English and Japanese
+  equivalents from `common.label.*`, using the language resolved when the row
+  is created. Nothing is rewritten afterwards for localization: no migration
+  touches stored titles and the inspector shows the saved title as-is, so a
+  library created in one interface language keeps its original titles after the
+  language changes.
 
 ## 0.4.0-beta.1 - 2026-12-18
 

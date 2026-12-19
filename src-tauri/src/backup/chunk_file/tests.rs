@@ -456,7 +456,10 @@ fn a_corrupt_chunk_is_isolated_and_identified() {
         error,
         ChunkFileError::Integrity(ErrorDimension::Chunk, _)
     ));
-    assert!(error.to_string().contains("第 1 个块"), "{error}");
+    assert!(
+        error.contains_key(crate::i18n::keys::errors::backup::chunk_file::CHUNK_HASH_MISMATCH),
+        "{error}"
+    );
 }
 
 #[test]
@@ -567,7 +570,9 @@ fn compressed_delta_rejects_data_beyond_declared_payload() {
     let error = ChunkFileDelta::open(&mut Cursor::new(encoded)).unwrap_err();
 
     assert!(matches!(error, ChunkFileError::InvalidFormat(_, _)));
-    assert!(error.to_string().contains("超过格式声明"));
+    assert!(error.contains_key(
+        crate::i18n::keys::errors::backup::chunk_file::DELTA_DECOMPRESSED_SIZE_LIMIT_EXCEEDED
+    ));
 }
 
 #[test]
@@ -1067,7 +1072,10 @@ fn parallel_restore_rejects_a_corrupt_chunk() {
         error,
         ChunkFileError::Integrity(ErrorDimension::Chunk, _)
     ));
-    assert!(error.to_string().contains("第 1 个块"), "{error}");
+    assert!(
+        error.contains_key(crate::i18n::keys::errors::backup::chunk_file::CHUNK_HASH_MISMATCH),
+        "{error}"
+    );
 }
 
 /// 取消在管道每一段都可见：已取消的令牌不会让线程挂起或 panic。

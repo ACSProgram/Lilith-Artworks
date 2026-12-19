@@ -40,6 +40,7 @@
   "authenticity.identification.single-channel-only": "シングルチャネルの証拠のみ",
   "authenticity.identification.start-decode": "識別開始",
   "authenticity.identification.undeclared": "未宣言",
+  "authenticity.identification.legacy-format-explanation": "旧形式のマニフェスト（ソフトバインドが CBOR テキスト文字列）：レコード ID と主張による照合のみ行い、署名は検証されていません。",
   "authenticity.identification.unrecognized": "未認識",
   "authenticity.identification.write-guard-action": "認証インデックスの再構築",
   "authenticity.list-separator": "、",

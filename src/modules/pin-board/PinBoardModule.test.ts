@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { describe, expect, it } from "vitest";
 import {
   PIN_BOARD_FULLSCREEN_SHORTCUT,
@@ -42,11 +43,11 @@ describe("pin-board default shortcuts", () => {
 
 describe("pin-board unavailable notice", () => {
   it("states the graphics requirement and keeps the raw failure reason", () => {
-    const notice = pinBoardUnavailableNotice("无法初始化 WebGPU 适配器");
-    expect(notice).toContain("WebGPU");
-    expect(notice).toContain("BC7");
-    expect(notice).toContain("无法初始化 WebGPU 适配器");
-    expect(notice).toContain("其余功能不受影响");
+    const reason = "WebGPU adapter unavailable";
+    const notice = pinBoardUnavailableNotice(reason);
+    expect(notice).toContain(t("pin-board.unavailable-notice"));
+    expect(notice).toContain(t("pin-board.unavailable-notice-detail", { reason }));
+    expect(notice).toContain(t("pin-board.unavailable-notice-tail"));
   });
 
   it("hides the lock indicator while the renderer could not boot", () => {

@@ -73,21 +73,21 @@ impl ReferenceInventory for ArtifactReferenceInventory {
             Err(error) => {
                 return Err(
                     AppError::io(keys::errors::authenticity::contracts::SCAN_CANDIDATES)
-                        .with_param("value", artifacts.display())
+                        .with_param("path", artifacts.display())
                         .with_param("error", error),
                 )
             }
         };
         for entry in branches {
             let entry = entry.map_err(|error| {
-                AppError::io(keys::errors::authenticity::contracts::scan_candidates::MSG_2)
+                AppError::io(keys::errors::authenticity::contracts::scan_candidates::READ_ARTIFACT_ENTRY_FAILED)
                     .with_param("error", error)
             })?;
             // `DirEntry::file_type` 不跟随符号链接：指向目录的链接不算分支目录。
             let is_directory = entry
                 .file_type()
                 .map_err(|error| {
-                    AppError::io(keys::errors::authenticity::contracts::scan_candidates::MSG_3)
+                    AppError::io(keys::errors::authenticity::contracts::scan_candidates::READ_ARTIFACT_ENTRY_TYPE_FAILED)
                         .with_param("error", error)
                 })?
                 .is_dir();

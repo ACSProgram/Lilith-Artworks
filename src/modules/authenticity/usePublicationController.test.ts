@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { t } from "../../shared/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BranchPublication, PublicationPreview, PublishResult } from "./types";
 import {
@@ -73,12 +74,12 @@ describe("usePublicationController", () => {
   it("keeps publication metadata available when the artifact preview fails and retries independently", async () => {
     api.getPublication.mockResolvedValue(publishedBranch("first"));
     api.previewArtifact
-      .mockRejectedValueOnce(new Error("成品文件已损坏"))
+      .mockRejectedValueOnce(new Error("artifact preview unreadable"))
       .mockResolvedValueOnce(previewImage);
     const onError = vi.fn();
     const { result } = renderHook(() => usePublicationController(options("first", onError)));
 
-    await waitFor(() => expect(result.current.artifactPreviewError).toBe("成品文件已损坏"));
+    await waitFor(() => expect(result.current.artifactPreviewError).toBe("artifact preview unreadable"));
     expect(result.current.publication?.artifact?.branchId).toBe("first");
     expect(result.current.config?.branchId).toBe("first");
     expect(result.current.preview).toBeNull();
@@ -174,12 +175,12 @@ describe("usePublicationController", () => {
     expect(api.cancelOperation).toHaveBeenCalledOnce();
     expect(result.current.cancelling).toBe(true);
 
-    pending.reject(new Error("认证任务已取消"));
+    pending.reject(new Error("cancel fixture"));
     await act(async () => { await previewTask; });
     expect(result.current.outputPreviewBusy).toBe(false);
     expect(result.current.cancelling).toBe(false);
-    expect(onError).not.toHaveBeenCalledWith("认证任务已取消");
-    expect(onError).toHaveBeenCalledWith("质量预览已取消。", "info");
+    expect(onError).not.toHaveBeenCalledWith("cancel fixture");
+    expect(onError).toHaveBeenCalledWith(t("authenticity.operation.preview-cancelled"), "info");
   });
 
   it("cancels an active publication without surfacing cancellation as an error", async () => {
@@ -199,12 +200,12 @@ describe("usePublicationController", () => {
     expect(api.cancelOperation).toHaveBeenCalledOnce();
     expect(result.current.cancelling).toBe(true);
 
-    pending.reject(new Error("认证任务已取消"));
+    pending.reject(new Error("cancel fixture"));
     await act(async () => { await publishTask; });
     expect(result.current.publishing).toBe(false);
     expect(result.current.cancelling).toBe(false);
-    expect(onError).not.toHaveBeenCalledWith("认证任务已取消");
-    expect(onError).toHaveBeenCalledWith("签名发布已取消。", "info");
+    expect(onError).not.toHaveBeenCalledWith("cancel fixture");
+    expect(onError).toHaveBeenCalledWith(t("authenticity.operation.publish-cancelled"), "info");
   });
 
   it("deletes a record, leaves the view and refreshes the record list", async () => {
@@ -289,7 +290,7 @@ describe("usePublicationController", () => {
   it("surfaces delete cleanup failures and reports the retry banner", async () => {
     api.getPublication.mockResolvedValue(publishedBranch("first"));
     api.deleteRecord.mockResolvedValue({
-      failures: [{ id: "cleanup-1", path: "artworks/certified.jpg", error: "无法删除" }],
+      failures: [{ id: "cleanup-1", path: "artworks/certified.jpg", error: "delete failed" }],
     });
     const onError = vi.fn();
     const { result } = renderHook(() => usePublicationController(options("first", onError)));
@@ -298,19 +299,19 @@ describe("usePublicationController", () => {
 
     await act(async () => { await result.current.deleteRecord(record("first")); });
     expect(result.current.cleanupFailures).toHaveLength(1);
-    expect(onError).toHaveBeenCalledWith(expect.stringContaining("清理失败"), "warning");
+    expect(onError).toHaveBeenCalledWith(t("authenticity.publication.record-deleted-cleanup-failed", { count: "1" }), "warning");
   });
 
   it("reports record deletion errors without closing the view", async () => {
     api.getPublication.mockResolvedValue(publishedBranch("first"));
-    api.deleteRecord.mockRejectedValue(new Error("找不到发布记录"));
+    api.deleteRecord.mockRejectedValue(new Error("record not found"));
     const onError = vi.fn();
     const { result } = renderHook(() => usePublicationController(options("first", onError)));
     await waitFor(() => expect(result.current.preview).toEqual(previewImage));
     act(() => { result.current.openRecord(record("first")); });
 
     await act(async () => { await result.current.deleteRecord(record("first")); });
-    expect(onError).toHaveBeenCalledWith("找不到发布记录");
+    expect(onError).toHaveBeenCalledWith("record not found");
     expect(result.current.viewingRecord?.id).toBe("record-1");
     expect(result.current.deletingRecord).toBe(false);
   });
@@ -332,7 +333,7 @@ describe("usePublicationController", () => {
 
   it("reports export errors without closing the record view", async () => {
     api.getPublication.mockResolvedValue(publishedBranch("first"));
-    api.exportRecord.mockRejectedValue(new Error("导出失败"));
+    api.exportRecord.mockRejectedValue(new Error("export failed"));
     dialog.save.mockResolvedValue("C:/exported.jpg");
     const onError = vi.fn();
     const { result } = renderHook(() => usePublicationController(options("first", onError)));
@@ -340,7 +341,7 @@ describe("usePublicationController", () => {
     act(() => { result.current.openRecord(record("first")); });
 
     await act(async () => { await result.current.exportRecord(record("first")); });
-    expect(onError).toHaveBeenCalledWith("导出失败");
+    expect(onError).toHaveBeenCalledWith("export failed");
     expect(result.current.viewingRecord?.id).toBe("record-1");
     expect(result.current.exporting).toBe(false);
   });
@@ -422,7 +423,7 @@ describe("usePublicationController", () => {
 
     await expect(result.current.previewOutputTile("compressed", {
       x: 0, y: 0, width: 1, height: 1, maxEdge: 72,
-    })).rejects.toThrow("导出预览尚未生成");
+    })).rejects.toThrow(t("authenticity.publication.output-preview-not-generated"));
   });
 
   it("serves original output-preview tiles from the branch alone", async () => {

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_BACKUP_RUNTIME, RuntimeProgressContext } from "../shared/runtimeProgressContext";
 import type { SettingsController } from "./useSettingsController";
+import { t } from "../shared/i18n";
 import { useRepositoryMaintenance } from "./useRepositoryMaintenance";
 
 const appApi = vi.hoisted(() => ({
@@ -68,7 +69,7 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
     expect(appApi.scanRepositoryUnreferenced).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
-      "已有备份操作正在运行，请等待其完成，或先取消操作。",
+      t("settings.operation.busy-message"),
       "warning",
     );
     expect(result.current.settingsOperation).toBeNull();
@@ -83,25 +84,25 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
     });
 
     expect(appApi.scanRepositoryUnreferenced).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenLastCalledWith("垃圾文件扫描完成：没有发现可清理的文件。", "success");
+    expect(notify).toHaveBeenLastCalledWith(t("app.space-maint.scan-complete-empty"), "success");
     expect(result.current.settingsOperation).toBeNull();
   });
 
   it("routes a failed integrity scan through the shared error path", async () => {
-    appApi.scrubRepositoryIntegrity.mockRejectedValueOnce(new Error("扫描失败"));
+    appApi.scrubRepositoryIntegrity.mockRejectedValueOnce(new Error("scan failed"));
     const { result, notify } = harness(async () => IDLE_BACKUP_RUNTIME);
 
     await act(async () => {
       await result.current.scrubRepository();
     });
 
-    expect(notify).toHaveBeenLastCalledWith("扫描失败");
+    expect(notify).toHaveBeenLastCalledWith("scan failed");
     expect(result.current.settingsOperation).toBeNull();
   });
 
   it("reports a runtime read failure without starting the command", async () => {
     const { result, notify } = harness(async () => {
-      throw new Error("运行状态不可读");
+      throw new Error("runtime unavailable");
     });
 
     await act(async () => {
@@ -110,6 +111,6 @@ describe("useRepositoryMaintenance long-running settings operations", () => {
 
     expect(appApi.scanRepositoryStorageDisk).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith("运行状态不可读");
+    expect(notify).toHaveBeenCalledWith("runtime unavailable");
   });
 });

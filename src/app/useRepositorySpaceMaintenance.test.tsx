@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_BACKUP_RUNTIME, RuntimeProgressContext } from "../shared/runtimeProgressContext";
 import type { SettingsController } from "./useSettingsController";
+import { t } from "../shared/i18n";
 import { useRepositorySpaceMaintenance } from "./useRepositorySpaceMaintenance";
 import { useSettingsOperationRunner } from "./useSettingsOperationRunner";
 
@@ -72,7 +73,7 @@ describe("useRepositorySpaceMaintenance cleanup commands", () => {
     expect(appApi.retryFileCleanup).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
-      "已有备份操作正在运行，请等待其完成，或先取消操作。",
+      t("settings.operation.busy-message"),
       "warning",
     );
     expect(result.current.runner.settingsOperation).toBeNull();
@@ -80,7 +81,7 @@ describe("useRepositorySpaceMaintenance cleanup commands", () => {
   });
 
   it("reports a failed retry through the shared error path and clears busy", async () => {
-    appApi.retryFileCleanup.mockRejectedValueOnce(new Error("仓库正在写入，请稍后重试"));
+    appApi.retryFileCleanup.mockRejectedValueOnce(new Error("repository busy"));
     const { result, notify } = harness(async () => IDLE_BACKUP_RUNTIME);
 
     await act(async () => {
@@ -88,17 +89,17 @@ describe("useRepositorySpaceMaintenance cleanup commands", () => {
     });
 
     expect(appApi.retryFileCleanup).toHaveBeenCalledWith(["cleanup-1"]);
-    expect(notify).toHaveBeenLastCalledWith("仓库正在写入，请稍后重试");
+    expect(notify).toHaveBeenLastCalledWith("repository busy");
     expect(result.current.runner.settingsOperation).toBeNull();
     expect(result.current.space.cleanupBusy).toBe(false);
   });
 
   it("routes a failed junk cleanup through the same gate and error path", async () => {
-    appApi.cleanupRepositoryUnreferenced.mockRejectedValueOnce(new Error("清理失败：文件被占用"));
+    appApi.cleanupRepositoryUnreferenced.mockRejectedValueOnce(new Error("cleanup failed"));
     const { result, notify } = harness(async () => IDLE_BACKUP_RUNTIME);
     act(() => {
       result.current.space.setScanCandidates([
-        { path: "artworks/artwork-1/snapshots/orphan.lbc", byteSize: 1, reason: "未被引用" },
+        { path: "artworks/artwork-1/snapshots/orphan.lbc", byteSize: 1, reason: "unreferenced" },
       ]);
     });
 
@@ -109,7 +110,7 @@ describe("useRepositorySpaceMaintenance cleanup commands", () => {
     expect(appApi.cleanupRepositoryUnreferenced).toHaveBeenCalledWith([
       "artworks/artwork-1/snapshots/orphan.lbc",
     ]);
-    expect(notify).toHaveBeenLastCalledWith("清理失败：文件被占用");
+    expect(notify).toHaveBeenLastCalledWith("cleanup failed");
     expect(result.current.runner.settingsOperation).toBeNull();
     expect(result.current.space.cleanupBusy).toBe(false);
   });

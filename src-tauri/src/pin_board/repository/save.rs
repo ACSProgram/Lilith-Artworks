@@ -43,7 +43,7 @@ pub(crate) fn save_board(
     for item in items {
         if requested.insert(item.item_id, item).is_some() {
             return Err(AppError::internal(
-                keys::errors::pin_board::repository::save::save_board::MSG_2,
+                keys::errors::pin_board::repository::save::save_board::DUPLICATE_ITEMS,
             ));
         }
     }
@@ -70,7 +70,7 @@ pub(crate) fn save_board(
             let Some(stored_text) = state.text.as_ref().filter(|_| state.kind == ITEM_KIND_TEXT)
             else {
                 return Err(AppError::internal(
-                    keys::errors::pin_board::repository::save::save_board::MSG_3,
+                    keys::errors::pin_board::repository::save::save_board::NON_TEXT_ITEM_WITH_TEXT_CONTENT,
                 )
                 .with_param("itemId", item_id));
             };
@@ -99,7 +99,7 @@ pub(crate) fn save_board(
     }
     if found != requested.len() {
         return Err(AppError::internal(
-            keys::errors::pin_board::repository::save::save_board::MSG_4,
+            keys::errors::pin_board::repository::save::save_board::ITEMS_NOT_IN_CURRENT_BOARD,
         ));
     }
     if changed.is_empty() && !order_changed {
@@ -115,7 +115,7 @@ pub(crate) fn save_board(
     } else {
         now_step.checked_add(1).ok_or_else(|| {
             AppError::internal(
-                keys::errors::pin_board::repository::create::begin_item_mutation::MSG_2,
+                keys::errors::pin_board::repository::create::begin_item_mutation::BOARD_HISTORY_STEP_LIMIT_EXCEEDED,
             )
         })?
     };
@@ -146,7 +146,7 @@ pub(crate) fn save_board(
             .map_err(storage::database_error)?;
         if updated != 1 {
             return Err(AppError::not_found(
-                keys::errors::pin_board::repository::save::save_board::MSG_5,
+                keys::errors::pin_board::repository::save::save_board::TEXT_ITEM_CONTENT_MISSING,
             )
             .with_param("itemId", item_id));
         }
@@ -443,7 +443,12 @@ mod tests {
         let revision = board_revision(&connection, board.board_id);
         let error =
             save_board(&mut connection, &root, board.board_id, &invalid, &revision).unwrap_err();
-        assert!(error.to_string().contains("图层无效"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::view::VALIDATE_EDITABLE
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -501,7 +506,12 @@ mod tests {
             let revision = board_revision(&connection, board.board_id);
             let error =
                 save_board(&mut connection, &root, board.board_id, &items, &revision).unwrap_err();
-            assert!(error.to_string().contains("图层无效"), "{error}");
+            assert!(
+                error.contains_key(
+                    crate::i18n::keys::errors::pin_board::repository::view::VALIDATE_EDITABLE
+                ),
+                "{error}"
+            );
         }
     }
 
@@ -1071,7 +1081,7 @@ mod tests {
             &revision,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("不是文字条目"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::pin_board::repository::save::save_board::NON_TEXT_ITEM_WITH_TEXT_CONTENT), "{error}");
     }
 
     #[test]
@@ -1213,7 +1223,12 @@ mod tests {
             &stale,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("其他窗口"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::BOARD_REVISION_CONFLICT
+            ),
+            "{error}"
+        );
         assert_eq!(text_row(&connection).0, "原文");
     }
 }

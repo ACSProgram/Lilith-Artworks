@@ -414,17 +414,17 @@ fn collect_repository_files(
                 return Err(AppError::io(
                     keys::errors::storage_overview::disk::COLLECT_REPOSITORY_FILES,
                 )
-                .with_param("value", directory.display())
+                .with_param("path", directory.display())
                 .with_param("error", error))
             }
         };
         for entry in entries {
             let entry = entry.map_err(|error| {
-                AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_2)
+                AppError::io(keys::errors::backup::repository_backup::collect_files::READ_FOLDER_ENTRY_FAILED)
                     .with_param("error", error)
             })?;
             let file_type = entry.file_type().map_err(|error| {
-                AppError::io(keys::errors::storage_overview::disk::collect_repository_files::MSG_2)
+                AppError::io(keys::errors::storage_overview::disk::collect_repository_files::READ_REPOSITORY_ENTRY_TYPE_FAILED)
                     .with_param("error", error)
             })?;
             if file_type.is_symlink() {
@@ -449,7 +449,7 @@ fn collect_repository_files(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     return Err(AppError::io(
-                        keys::errors::storage_overview::disk::collect_repository_files::MSG_3,
+                        keys::errors::storage_overview::disk::collect_repository_files::READ_REPOSITORY_FILE_INFO_FAILED,
                     )
                     .with_param("error", error))
                 }

@@ -504,7 +504,7 @@ impl From<AutomaticBackupError> for AppError {
                 AppError::with_text(
                     crate::error::ErrorCode::OperationFailed,
                     UiText::keyed(keys::errors::backup::scheduler::AUTOMATIC_BACKUP_FAILED)
-                        .with_param("error", error.to_string()),
+                        .with_text_param("error", error.text()),
                 )
             }
             AutomaticBackupError::Infrastructure(error) => error,
@@ -1815,7 +1815,9 @@ mod tests {
         assert!(branch
             .last_error
             .as_ref()
-            .is_some_and(|error| error.to_string().contains("网络位置")));
+            .is_some_and(|error| error.contains_key(
+                crate::i18n::keys::errors::storage::unattended_source_path_rejection::NETWORK
+            )));
         assert_eq!(branch.consecutive_backup_failures, 0);
         assert!(branch.backup_enabled);
     }

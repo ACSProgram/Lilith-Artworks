@@ -25,14 +25,22 @@ use super::state::{AppState, SettingsSnapshot};
 
 #[tauri::command]
 pub(crate) async fn get_app_settings(
+    app: AppHandle,
     coordinator: State<'_, OperationCoordinator>,
 ) -> Result<SettingsSnapshot, CommandError> {
     let coordinator = coordinator.inner().clone();
-    coordinator
+    let snapshot = coordinator
         .spawn(OperationDomain::Settings, |context| {
             usecases::settings::snapshot_for_command(context)
         })
-        .await
+        .await?;
+    // 系统语言可能在运行期变化：读取设置时按当前解析结果对齐托盘，使
+    // 「下一次读取（托盘刷新、设置快照）就生效」在两端同时成立。只在解析语言变化时
+    // 刷新；托盘失败只记日志，不拖累设置读取。
+    if let Err(error) = crate::refresh_tray_locale_if_changed(&app) {
+        log::warn!("failed to refresh tray menu after locale change: {error}");
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -65,7 +73,7 @@ pub(crate) fn reveal_path_in_folder(path: String) -> Result<(), CommandError> {
     let path = Path::new(trimmed);
     if !path.is_file() {
         return Err(CommandError::from(AppError::not_found(
-            keys::errors::app::settings::commands::reveal_path_in_folder::MSG_2,
+            keys::errors::app::settings::commands::reveal_path_in_folder::FILE_MISSING_OR_MOVED,
         )));
     }
     reveal_in_file_manager(path).map_err(CommandError::from)
@@ -88,7 +96,7 @@ pub(crate) fn open_legal_directory(app: AppHandle) -> Result<(), CommandError> {
         .find(|path| path.join("THIRD_PARTY_LICENSES.html").is_file())
         .ok_or_else(|| {
             CommandError::from(AppError::internal(
-                keys::errors::app::settings::commands::open_legal_directory::MSG_2,
+                keys::errors::app::settings::commands::open_legal_directory::LEGAL_MATERIALS_MISSING,
             ))
         })?;
     open_existing_directory(directory, keys::common::label::LEGAL_MATERIALS)
@@ -126,13 +134,13 @@ pub(crate) fn check_repository_target(root: &Path, allow_create: bool) -> Result
             keys::errors::app::settings::commands::CHECK_REPOSITORY_TARGET,
         )),
         RepositoryPathState::EmptyDirectory => Err(AppError::internal(
-            keys::errors::app::settings::commands::check_repository_target::MSG_2,
+            keys::errors::app::settings::commands::check_repository_target::REPOSITORY_FOLDER_EMPTY,
         )),
         RepositoryPathState::NotDirectory => Err(AppError::internal(
-            keys::errors::app::settings::commands::check_repository_target::MSG_3,
+            keys::errors::app::settings::commands::check_repository_target::REPOSITORY_PATH_NOT_FOLDER,
         )),
         RepositoryPathState::NonRepositoryDirectory => Err(AppError::internal(
-            keys::errors::app::settings::commands::check_repository_target::MSG_4,
+            keys::errors::app::settings::commands::check_repository_target::FOLDER_NOT_EMPTY_NOT_REPOSITORY,
         )),
     }
 }
@@ -218,13 +226,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
         let error = prepare_repository(None, &missing.to_string_lossy(), false).unwrap_err();
-        assert!(error.to_string().contains("请先新建仓库"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::app::settings::commands::CHECK_REPOSITORY_TARGET
+            ),
+            "{error}"
+        );
         assert!(!missing.exists());
 
         let empty = directory.path().join("empty");
         fs::create_dir(&empty).unwrap();
         let error = prepare_repository(None, &empty.to_string_lossy(), false).unwrap_err();
-        assert!(error.to_string().contains("请先新建仓库"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::app::settings::commands::check_repository_target::REPOSITORY_FOLDER_EMPTY), "{error}");
         assert!(!crate::storage::database_path(&empty).exists());
 
         prepare_repository(None, &empty.to_string_lossy(), true).unwrap();

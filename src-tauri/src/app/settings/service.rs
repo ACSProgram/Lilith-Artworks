@@ -50,7 +50,8 @@ impl SettingsService {
     }
 
     /// 当前界面语言：每次读取都按「设置偏好 + 当前系统语言」重新解析，所以系统语言
-    /// 改变后下一次读取（托盘刷新、设置快照）就生效，不必保存设置或重启。
+    /// 改变后下一次读取（打开设置读取快照时同步刷新托盘、保存设置时刷新托盘、重启）就生效，
+    /// 不必保存设置。
     pub(crate) fn resolved_locale(&self) -> Locale {
         let language = self
             .inner

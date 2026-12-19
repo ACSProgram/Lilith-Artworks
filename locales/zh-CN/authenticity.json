@@ -40,6 +40,7 @@
   "authenticity.identification.single-channel-only": "只有单通道证据",
   "authenticity.identification.start-decode": "开始识别",
   "authenticity.identification.undeclared": "未声明",
+  "authenticity.identification.legacy-format-explanation": "旧版清单格式（软绑定为 CBOR 文本串）：只能按记录 ID 与声明匹配，签名未经验证。",
   "authenticity.identification.unrecognized": "未识别",
   "authenticity.identification.write-guard-action": "认证索引重建",
   "authenticity.list-separator": "、",

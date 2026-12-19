@@ -168,7 +168,7 @@ impl AppState {
         crate::repository_lock::ensure_no_maintenance(&root)?;
         {
             let mut validated = self.validated_repository.lock().map_err(|_| {
-                AppError::internal(keys::errors::app::settings::state::ready_repository_path::MSG_2)
+                AppError::internal(keys::errors::app::settings::state::ready_repository_path::REPOSITORY_CHECK_STATE_CORRUPTED)
             })?;
             if validated.as_deref() == Some(root.as_path()) {
                 if let Err(error) = crate::library::check_existing(&root) {
@@ -398,7 +398,7 @@ impl AppState {
 
     pub(crate) fn set_validated_repository(&self, root: Option<PathBuf>) -> Result<(), AppError> {
         *self.validated_repository.lock().map_err(|_| {
-            AppError::internal(keys::errors::app::settings::state::ready_repository_path::MSG_2)
+            AppError::internal(keys::errors::app::settings::state::ready_repository_path::REPOSITORY_CHECK_STATE_CORRUPTED)
         })? = root;
         Ok(())
     }
@@ -621,7 +621,10 @@ mod tests {
             )
             .unwrap();
         let error = state.ready_repository_path().unwrap_err();
-        assert!(error.to_string().contains("更新版本"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::library::schema::r#mod::NEWER_VERSION),
+            "{error}"
+        );
         assert_eq!(crate::library::take_integrity_check_count(), 0);
 
         crate::storage::open_repository(&root)
@@ -643,7 +646,7 @@ mod tests {
             .unwrap();
         let error = state.ready_repository_path().unwrap_err();
         assert!(
-            error.to_string().contains("不是 Lilith Artworks 仓库"),
+            error.contains_key(crate::i18n::keys::errors::library::schema::repository_version::NOT_A_REPOSITORY_DATABASE),
             "{error}"
         );
         assert_eq!(crate::library::take_integrity_check_count(), 0);

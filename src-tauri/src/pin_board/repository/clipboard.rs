@@ -53,7 +53,7 @@ fn clipboard_item_kind(kind: &str) -> Result<i64, AppError> {
         other => Err(AppError::internal(
             keys::errors::pin_board::repository::clipboard::CLIPBOARD_ITEM_KIND,
         )
-        .with_param("other", other)),
+        .with_param("itemKind", other)),
     }
 }
 
@@ -90,19 +90,19 @@ pub(super) fn resolve_clipboard_sources(
                 AppError::not_found(
                     keys::errors::pin_board::repository::clipboard::RESOLVE_CLIPBOARD_SOURCES,
                 )
-                .with_param("value", item.source_item_id)
+                .with_param("itemId", item.source_item_id)
             })?;
         if state.deleted {
             return Err(AppError::internal(
-                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_2,
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::SOURCE_ITEM_DELETED,
             )
-            .with_param("value", item.source_item_id));
+            .with_param("itemId", item.source_item_id));
         }
         if state.kind != expected_kind {
             return Err(AppError::internal(
-                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_3,
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::SOURCE_ITEM_TYPE_MISMATCH,
             )
-            .with_param("value", item.source_item_id));
+            .with_param("itemId", item.source_item_id));
         }
         let payload = match state.kind {
             ITEM_KIND_BITMAP => {
@@ -113,7 +113,7 @@ pub(super) fn resolve_clipboard_sources(
                 if dds::checked_pixel_count(width, height)
                     .map_or(true, |pixels| pixels > dds::MAX_DDS_SOURCE_PIXELS)
                 {
-                    return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_4));
+                    return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::PASTED_IMAGE_PIXEL_LIMIT_EXCEEDED));
                 }
                 ClipboardPayload::Bitmap {
                     dds_bytes,
@@ -125,7 +125,7 @@ pub(super) fn resolve_clipboard_sources(
                 payload: state
                     .text
                     .clone()
-                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_5).with_param("value", item.source_item_id))?,
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::TEXT_ITEM_CONTENT_MISSING).with_param("itemId", item.source_item_id))?,
                 measured_width: state.width,
                 measured_height: state.height,
             },
@@ -133,7 +133,7 @@ pub(super) fn resolve_clipboard_sources(
                 let payload = state
                     .stroke
                     .clone()
-                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_6).with_param("value", item.source_item_id))?;
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::STROKE_ITEM_CONTENT_MISSING).with_param("itemId", item.source_item_id))?;
                 let geometry: Option<Vec<u8>> = connection
                     .query_row(
                         "SELECT geometry FROM pin_board_strokes WHERE item_id = ?1",
@@ -143,10 +143,10 @@ pub(super) fn resolve_clipboard_sources(
                     .optional()
                     .map_err(storage::database_error)?;
                 let geometry = geometry
-                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_7).with_param("value", item.source_item_id))?;
+                    .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::STROKE_ITEM_GEOMETRY_MISSING).with_param("itemId", item.source_item_id))?;
                 stroke::validate_geometry(&geometry).map_err(|error| {
-                    AppError::invalid_input(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8)
-                        .with_param("value", item.source_item_id)
+                    AppError::invalid_input(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::STROKE_ITEM_GEOMETRY_INVALID)
+                        .with_param("itemId", item.source_item_id)
                         .with_text_param("error", error.text())
                 })?;
                 ClipboardPayload::Stroke {
@@ -156,7 +156,7 @@ pub(super) fn resolve_clipboard_sources(
                     geometry,
                 }
             }
-            other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9).with_param("other", other)),
+            other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::UNKNOWN_BOARD_ITEM_TYPE).with_param("itemKind", other)),
         };
         sources.push(ClipboardSource {
             kind: state.kind,

@@ -412,7 +412,7 @@ pub(crate) fn normalise_name(name: &str) -> Result<String, AppError> {
     }
     if name.chars().count() > 120 {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::boards::normalise_name::MSG_2,
+            keys::errors::pin_board::repository::boards::normalise_name::BOARD_NAME_TOO_LONG,
         ));
     }
     Ok(name.to_owned())
@@ -722,7 +722,12 @@ mod tests {
 
         // 活画板不走软删除就直接硬删除会连带删掉 DDS，且没有撤销入口：拒绝。
         let error = delete_board_permanently(&mut connection, board.board_id).unwrap_err();
-        assert!(error.to_string().contains("回收站"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::boards::RESTORE_BOARD
+            ),
+            "{error}"
+        );
         assert_eq!(
             list_boards(&connection, &root, &artwork_id).unwrap().len(),
             1
@@ -803,7 +808,12 @@ mod tests {
             "另一块",
         )
         .unwrap_err();
-        assert!(error.to_string().contains("回收站"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::boards::ENSURE_ACTIVE
+            ),
+            "{error}"
+        );
         assert!(list_boards(&connection, &fixture.root, &fixture.artwork_id)
             .unwrap()
             .is_empty());

@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { viewportBounds, type Bounds, type Viewport } from "./geometry";
 import { PinBoardRenderer } from "./renderer";
@@ -849,7 +850,7 @@ describe("pin-board renderer finalize", () => {
   it("reports a non-busy settlement failure without retrying", async () => {
     const finalizePinBoard = vi
       .spyOn(pinBoardApi, "finalizePinBoard")
-      .mockRejectedValue(new Error("画板已被其他窗口修改"));
+      .mockRejectedValue(new Error("board modified elsewhere"));
     const renderer = finalizeRenderer();
 
     await expect(renderer.finalize()).resolves.toBe(false);
@@ -1488,7 +1489,7 @@ describe("pin-board arrangement editing", () => {
     renderer.setArrangeRowCount(4);
     expect(renderer.cancelArrangeEdit(true)).toBe(true);
     expect(onNotice).toHaveBeenCalledTimes(1);
-    expect(onNotice).toHaveBeenCalledWith("未确认的阵列编辑已丢弃");
+    expect(onNotice).toHaveBeenCalledWith(t("pin-board.renderer.arrange-discarded"));
 
     onNotice.mockClear();
     renderer.enterArrangeEdit();
@@ -2545,7 +2546,7 @@ describe("pin-board text inline editing", () => {
     });
 
     const error = renderer.commitTextEdit();
-    expect(error).toContain("超出素材板上限");
+    expect(error).toBe(t("pin-board.text.too-large"));
     expect(renderer.interactionState.textEditing).not.toBeNull();
     expect(image.text).toBe("ab");
   });

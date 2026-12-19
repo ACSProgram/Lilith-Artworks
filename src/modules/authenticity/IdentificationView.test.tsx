@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdentificationView } from "./IdentificationView";
@@ -27,7 +28,7 @@ describe("IdentificationView", () => {
   it("states the whole-image TrustMark limitation", () => {
     render(<IdentificationView onError={vi.fn()} onNavigateRecord={vi.fn()} />);
 
-    expect(screen.getByText(/C2PA 会始终读取。TrustMark 在框选区域上更可靠，整图上的小区域水印可能检不出。/))
+    expect(screen.getByText(t("authenticity.identification.empty-hint")))
       .toBeTruthy();
   });
 
@@ -36,7 +37,7 @@ describe("IdentificationView", () => {
     api.previewExternal.mockResolvedValue(previewImage);
     render(<IdentificationView onError={vi.fn()} onNavigateRecord={vi.fn()} />);
 
-    const dropZone = screen.getByText("选择待识别图片").closest("section");
+    const dropZone = screen.getByText(t("authenticity.identification.empty-title")).closest("section");
     const file = new File([new Uint8Array([1, 2, 3])], "art.png", { type: "image/png" });
     fireEvent.drop(dropZone!, { dataTransfer: { files: [file], types: ["Files"] } });
 
@@ -55,7 +56,7 @@ describe("IdentificationView", () => {
     api.previewExternal.mockResolvedValue(previewImage);
     render(<IdentificationView onError={vi.fn()} onNavigateRecord={vi.fn()} />);
 
-    const dropZone = screen.getByText("选择待识别图片").closest("section");
+    const dropZone = screen.getByText(t("authenticity.identification.empty-title")).closest("section");
     const file = new File([new Uint8Array([1, 2, 3])], "art.png", { type: "image/png" });
     fireEvent.drop(dropZone!, { dataTransfer: { files: [file], types: ["Files"] } });
 

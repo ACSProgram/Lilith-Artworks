@@ -30,7 +30,7 @@ describe("useWriteGuard", () => {
       ...IDLE_BACKUP_RUNTIME,
       tasks: [{
         operationId: "backup-1", scope: "global", artworkId: null, taskKind: "userOperation",
-        kind: "repositoryBackup", repositoryMaintenance: true, tier: "long", operation: "maintenance", progressLabel: "正在校验",
+        kind: "repositoryBackup", repositoryMaintenance: true, tier: "long", operation: "maintenance", progressLabel: "verifying",
         progressCurrent: 40, progressTotal: 100, startedMs: 0,
       }],
     };
@@ -38,7 +38,7 @@ describe("useWriteGuard", () => {
       wrapper: wrapperFor(runtime),
     });
     expect(result.current.disabled).toBe(true);
-    expect(result.current.title).toContain("正在校验");
+    expect(result.current.title).toContain("verifying");
   });
 
   it("does not treat an ordinary global write as repository maintenance", () => {
@@ -81,7 +81,7 @@ describe("useWriteGuard", () => {
       ...IDLE_BACKUP_RUNTIME,
       tasks: [{
         operationId: "verify-1", scope: "artwork", artworkId: "a", taskKind: "idleVerify",
-        kind: "idleVerify", repositoryMaintenance: true, tier: "long", operation: "maintenance", progressLabel: "正在校验",
+        kind: "idleVerify", repositoryMaintenance: true, tier: "long", operation: "maintenance", progressLabel: "verifying",
         progressCurrent: 1, progressTotal: 4, startedMs: 0,
       }],
     };

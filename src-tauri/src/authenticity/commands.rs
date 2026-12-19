@@ -150,29 +150,29 @@ pub(crate) async fn stage_authenticity_input(
         .decode(request.data_base64.as_bytes())
         .map_err(|_| {
             CommandError::from(AppError::invalid_input(
-                keys::errors::authenticity::commands::stage_authenticity_input::MSG_2,
+                keys::errors::authenticity::commands::stage_authenticity_input::DROPPED_IMAGE_INVALID,
             ))
         })?;
     if bytes.is_empty() {
         return Err(CommandError::from(AppError::invalid_input(
-            keys::errors::authenticity::commands::stage_authenticity_input::MSG_3,
+            keys::errors::authenticity::commands::stage_authenticity_input::DROPPED_IMAGE_EMPTY,
         )));
     }
     if bytes.len() > MAX_DROP_BYTES {
         return Err(CommandError::from(AppError::invalid_input(
-            keys::errors::authenticity::commands::stage_authenticity_input::MSG_4,
+            keys::errors::authenticity::commands::stage_authenticity_input::DROPPED_IMAGE_TOO_LARGE,
         )));
     }
     let path = super::drop_stage::write_staged_image(&bytes, &extension).map_err(|error| {
         CommandError::from(
-            AppError::io(keys::errors::authenticity::commands::stage_authenticity_input::MSG_5)
+            AppError::io(keys::errors::authenticity::commands::stage_authenticity_input::DROPPED_IMAGE_READ_ACCESS_DENIED)
                 .with_param("error", error),
         )
     })?;
     window.fs_scope().allow_file(&path).map_err(|error| {
         CommandError::from(
             AppError::internal(
-                keys::errors::authenticity::commands::stage_authenticity_input::MSG_5,
+                keys::errors::authenticity::commands::stage_authenticity_input::DROPPED_IMAGE_READ_ACCESS_DENIED,
             )
             .with_param("error", error),
         )

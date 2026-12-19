@@ -52,28 +52,32 @@ pub(crate) fn persist_dds_file(
     // 画板目录可能缺失（例如仓库数据迁移后目录未随行），先补建再落临时文件，
     // 否则 NamedTempFile 会因父目录不存在（os error 3）直接失败。
     fs::create_dir_all(parent).map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::dds::file::persist_dds_file::CREATE_BOARD_IMAGE_FOLDER_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let mut temporary = NamedTempFile::new_in(parent).map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_3)
-            .with_text_param("kind", &kind)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::dds::file::persist_dds_file::CREATE_ITEM_TEMP_FILE_FAILED,
+        )
+        .with_text_param("kind", &kind)
+        .with_param("error", error)
     })?;
     temporary.write_all(bytes).map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::MSG_4)
+        AppError::io(keys::errors::pin_board::dds::file::persist_dds_file::WRITE_ITEM_FAILED)
             .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     temporary.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_5)
+        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::FLUSH_ITEM_FAILED)
             .with_text_param("kind", &kind)
             .with_param("error", error)
     })?;
     temporary.persist(destination).map_err(|error| {
-        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::MSG_6)
+        AppError::internal(keys::errors::pin_board::dds::file::persist_dds_file::SAVE_ITEM_FAILED)
             .with_text_param("kind", &kind)
-            .with_param("value", error.error)
+            .with_param("error", error.error)
     })?;
     Ok(())
 }

@@ -360,7 +360,8 @@ pub(crate) fn run_backup_with_locale(
     let artwork_directory = history::artwork_directory(&handle);
     let temp_directory = artwork_directory.join("temp");
     let mut snapshot_temp = NamedTempFile::new_in(&temp_directory).map_err(|error| {
-        AppError::io(keys::errors::backup::worker::run_backup::MSG_2).with_param("error", error)
+        AppError::io(keys::errors::backup::worker::run_backup::CREATE_SNAPSHOT_TEMP_FAILED)
+            .with_param("error", error)
     })?;
     let prepare_ms = phase.elapsed().as_millis();
     phase = Instant::now();
@@ -368,7 +369,7 @@ pub(crate) fn run_backup_with_locale(
     let snapshot_ms = phase.elapsed().as_millis();
     phase = Instant::now();
     snapshot_temp.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::worker::run_backup::MSG_3)
+        AppError::internal(keys::errors::backup::worker::run_backup::FLUSH_SNAPSHOT_FAILED)
             .with_param("error", error)
     })?;
     let snapshot_sync_ms = phase.elapsed().as_millis();
@@ -439,22 +440,25 @@ pub(crate) fn run_backup_with_locale(
         None => false,
     };
     if let Some(previous) = head.as_ref().filter(|_| !parent_holds_checkpoint) {
-        let previous_snapshot = previous
-            .snapshot_path
-            .as_deref()
-            .ok_or_else(|| AppError::internal(keys::errors::backup::worker::run_backup::MSG_4))?;
+        let previous_snapshot = previous.snapshot_path.as_deref().ok_or_else(|| {
+            AppError::internal(
+                keys::errors::backup::worker::run_backup::BRANCH_HEAD_MISSING_SNAPSHOT,
+            )
+        })?;
         let previous_path = handle.resolve(previous_snapshot)?;
         let mut previous_file = File::open(&previous_path).map_err(|error| {
-            AppError::io(keys::errors::backup::worker::run_backup::MSG_5).with_param("error", error)
+            AppError::io(keys::errors::backup::worker::run_backup::OPEN_CURRENT_SNAPSHOT_FAILED)
+                .with_param("error", error)
         })?;
         let previous_chunk = ChunkFile::open(&mut previous_file).map_err(|error| {
-            AppError::io(keys::errors::backup::worker::run_backup::MSG_6)
+            AppError::io(keys::errors::backup::worker::run_backup::READ_CURRENT_SNAPSHOT_FAILED)
                 .with_text_param("error", &error.text())
         })?;
         delta_input_bytes = snapshot.delta_payload_bytes(&previous_chunk);
         phase = Instant::now();
         let mut temp = NamedTempFile::new_in(&temp_directory).map_err(|error| {
-            AppError::io(keys::errors::backup::worker::run_backup::MSG_7).with_param("error", error)
+            AppError::io(keys::errors::backup::worker::run_backup::CREATE_DELTA_TEMP_FAILED)
+                .with_param("error", error)
         })?;
         let task = ChunkTask::cancel(cancel);
         snapshot
@@ -466,13 +470,13 @@ pub(crate) fn run_backup_with_locale(
                 &task,
             )
             .map_err(|error| {
-                AppError::io(keys::errors::backup::worker::run_backup::MSG_8)
+                AppError::io(keys::errors::backup::worker::run_backup::CREATE_REVERSE_DELTA_FAILED)
                     .with_text_param("error", &error.text())
             })?;
         delta_ms = phase.elapsed().as_millis();
         phase = Instant::now();
         temp.as_file().sync_all().map_err(|error| {
-            AppError::internal(keys::errors::backup::worker::run_backup::MSG_9)
+            AppError::internal(keys::errors::backup::worker::run_backup::FLUSH_DELTA_FAILED)
                 .with_param("error", error)
         })?;
         delta_sync_ms = phase.elapsed().as_millis();
@@ -483,7 +487,7 @@ pub(crate) fn run_backup_with_locale(
             temp.as_file()
                 .metadata()
                 .map_err(|error| {
-                    AppError::io(keys::errors::backup::worker::run_backup::MSG_10)
+                    AppError::io(keys::errors::backup::worker::run_backup::READ_DELTA_SIZE_FAILED)
                         .with_param("error", error)
                 })?
                 .len(),
@@ -514,7 +518,7 @@ pub(crate) fn run_backup_with_locale(
 
     let snapshot_size = fs::metadata(&snapshot_final)
         .map_err(|error| {
-            AppError::io(keys::errors::backup::worker::run_backup::MSG_11)
+            AppError::io(keys::errors::backup::worker::run_backup::READ_SNAPSHOT_SIZE_FAILED)
                 .with_param("error", error)
         })?
         .len();
@@ -589,7 +593,7 @@ fn source_metadata(path: &Path) -> Result<SourceMetadata, AppError> {
     })?;
     if !metadata.is_file() {
         return Err(AppError::internal(
-            keys::errors::backup::worker::source_metadata::MSG_2,
+            keys::errors::backup::worker::source_metadata::BRANCH_WORK_PATH_NOT_FILE,
         ));
     }
     Ok(SourceMetadata {
@@ -607,7 +611,7 @@ fn publish_temp(
     temp.persist_noclobber(target).map(|_| ()).map_err(|error| {
         AppError::internal(keys::errors::backup::worker::PUBLISH_TEMP)
             .with_text_param("label", &label.into())
-            .with_param("value", error.error)
+            .with_param("error", error.error)
     })
 }
 
@@ -650,12 +654,24 @@ mod tests {
     /// 英文标题，中文界面下仍是中文标题。
     #[test]
     fn machine_title_follows_the_locale_at_write_time() {
-        assert_eq!(machine_title(Locale::ZhCn, "automatic"), "自动备份");
-        assert_eq!(machine_title(Locale::ZhCn, "manual"), "主动提交");
-        assert_eq!(machine_title(Locale::EnUs, "automatic"), "Automatic backup");
-        assert_eq!(machine_title(Locale::EnUs, "manual"), "Manual commit");
-        assert_eq!(machine_title(Locale::JaJp, "automatic"), "自動バックアップ");
-        assert_eq!(machine_title(Locale::JaJp, "manual"), "手動確定");
+        for locale in Locale::ALL {
+            assert_eq!(
+                machine_title(locale, "automatic"),
+                catalog::text_of(locale, keys::common::label::AUTO_BACKUP_TITLE)
+            );
+            assert_eq!(
+                machine_title(locale, "manual"),
+                catalog::text_of(locale, keys::common::label::MANUAL_COMMIT_TITLE)
+            );
+        }
+        assert_ne!(
+            machine_title(Locale::ZhCn, "automatic"),
+            machine_title(Locale::EnUs, "automatic")
+        );
+        assert_ne!(
+            machine_title(Locale::EnUs, "automatic"),
+            machine_title(Locale::JaJp, "automatic")
+        );
     }
 
     fn create_fixture() -> (
@@ -1542,11 +1558,13 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            restore_error.to_string().contains("snapshot"),
+            restore_error.contains_key(crate::i18n::keys::errors::backup::restore::CHAIN_FAILURE),
             "{restore_error}"
         );
         assert!(
-            checkpoint_error.to_string().contains("snapshot"),
+            checkpoint_error.contains_key(
+                crate::i18n::keys::errors::backup::restore::validate_snapshot::READ_SNAPSHOT_FAILED
+            ),
             "{checkpoint_error}"
         );
         assert!(!output.exists());
@@ -1664,7 +1682,10 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("无法创建文件快照"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::backup::worker::CREATE_SNAPSHOT),
+            "{error}"
+        );
         assert!(
             writer.written() > 0 && writer.written() <= quota,
             "配额内的字节应已落盘：written={}",

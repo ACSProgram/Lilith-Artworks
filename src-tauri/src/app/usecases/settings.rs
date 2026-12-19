@@ -40,8 +40,10 @@ pub(crate) fn save(
         check_repository_target(&path, allow_create)?;
         if !path.exists() {
             std::fs::create_dir_all(&path).map_err(|error| {
-                AppError::io(keys::errors::app::usecases::settings::save::MSG_2)
-                    .with_param("error", error)
+                AppError::io(
+                    keys::errors::app::usecases::settings::save::CREATE_REPOSITORY_FOLDER_FAILED,
+                )
+                .with_param("error", error)
             })?;
         }
         Some(path)
@@ -143,10 +145,13 @@ mod tests {
             save(context, next.clone(), false)
         });
         let error = match rejected {
-            Err(error) => error.to_string(),
+            Err(error) => error,
             Ok(_) => panic!("missing repository must require confirmation"),
         };
-        assert!(error.contains("请先新建仓库"), "{error}");
+        assert!(
+            error.contains_key(keys::errors::app::settings::commands::CHECK_REPOSITORY_TARGET),
+            "{error:?}"
+        );
         assert!(!repository.exists());
         assert!(state.repository_path().unwrap().is_none());
 
@@ -300,7 +305,10 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("升级进行中的保存必须被拒绝"),
         };
-        assert!(error.to_string().contains("正在进行升级"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::repository_lock::MAINTENANCE_BUSY),
+            "{error}"
+        );
         assert!(
             scratch.exists(),
             "被拒绝的保存不得在接触仓库后清掉 temp/ 里的残留"

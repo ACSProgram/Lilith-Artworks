@@ -20,12 +20,13 @@ use super::{
         read_chunk_key, read_delta_header, read_u8, read_v2_record_header, u64_to_usize,
         validate_record_length, validate_v2_codec, DeltaHeader,
     },
-    incompatible, integrity, invalid_format, ChunkDigest, ChunkFileError, ChunkFileResult,
+    incompatible, integrity, invalid_format, msg, ChunkDigest, ChunkFileError, ChunkFileResult,
     ChunkKey, ChunkRecord, ChunkStore, ChunkTask, ChunkingConfig, ErrorDimension, FormatVersion,
     CANCEL_CHECK_INTERVAL, DELTA_OP_SIZE, STREAM_BUFFER_SIZE, ZSTD_FRAME_MAGIC,
 };
 
 use super::snapshot::ChunkFile;
+use crate::error::keys;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -41,7 +42,7 @@ impl DeltaOpKind {
             2 => Ok(Self::Data),
             _ => Err(invalid_format(
                 ErrorDimension::Chunk,
-                format!("未知 delta 操作类型：{value}"),
+                msg(keys::errors::backup::chunk_file::UNKNOWN_DELTA_OP).with_param("op", value),
             )),
         }
     }
@@ -107,12 +108,18 @@ impl ChunkFileDelta {
         let payload = create_payload()?;
         let mut payload = if compressed {
             let mut decoder = zstd::stream::read::Decoder::new(&mut *delta).map_err(|error| {
-                invalid_format(ErrorDimension::Format, format!("无法解压 delta：{error}"))
+                invalid_format(
+                    ErrorDimension::Format,
+                    msg(keys::errors::backup::chunk_file::DELTA_DECOMPRESS_FAILED)
+                        .with_param("error", error),
+                )
             })?;
             spool_delta_payload(&mut decoder, payload, task).map_err(|error| match error {
-                ChunkFileError::Io(error) => {
-                    invalid_format(ErrorDimension::Format, format!("无法解压 delta：{error}"))
-                }
+                ChunkFileError::Io(error) => invalid_format(
+                    ErrorDimension::Format,
+                    msg(keys::errors::backup::chunk_file::DELTA_DECOMPRESS_FAILED)
+                        .with_param("error", error),
+                ),
                 other => other,
             })?
         } else {
@@ -121,12 +128,18 @@ impl ChunkFileDelta {
         let file_length = payload.seek(SeekFrom::End(0))?;
         payload.seek(SeekFrom::Start(0))?;
         let header = read_delta_header(&mut payload)?;
-        let data_count = u64_to_usize(header.data_count, "delta 数据块数量")?;
-        let op_count = u64_to_usize(header.target_chunk_count, "delta 操作数量")?;
+        let data_count = u64_to_usize(
+            header.data_count,
+            keys::errors::backup::chunk_file::LABEL_DELTA_DATA_CHUNK_COUNT,
+        )?;
+        let op_count = u64_to_usize(
+            header.target_chunk_count,
+            keys::errors::backup::chunk_file::LABEL_DELTA_OP_COUNT,
+        )?;
         if header.data_count > header.target_chunk_count {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                "delta 数据块数量大于目标块数量",
+                msg(keys::errors::backup::chunk_file::DELTA_DATA_COUNT_EXCEEDS_TARGET),
             ));
         }
 
@@ -135,7 +148,7 @@ impl ChunkFileDelta {
         if header.data_count > remaining / minimum_data_record {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                "delta 数据块数量超过文件能够容纳的范围",
+                msg(keys::errors::backup::chunk_file::DELTA_DATA_COUNT_EXCEEDS_FILE),
             ));
         }
 
@@ -153,17 +166,25 @@ impl ChunkFileDelta {
                     if !seen_data.insert(key) {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 包含重复数据块：{}", key.digest),
+                            msg(keys::errors::backup::chunk_file::DELTA_DUPLICATE_DATA_CHUNK)
+                                .with_param("digest", key.digest),
                         ));
                     }
                     let data_offset = payload.stream_position()?;
-                    let data_end = data_offset
-                        .checked_add(u64::from(key.length))
-                        .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "delta 块偏移溢出"))?;
+                    let data_end =
+                        data_offset
+                            .checked_add(u64::from(key.length))
+                            .ok_or_else(|| {
+                                invalid_format(
+                                ErrorDimension::Chunk,
+                                msg(keys::errors::backup::chunk_file::DELTA_CHUNK_OFFSET_OVERFLOW),
+                            )
+                            })?;
                     if data_end > file_length {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 第 {} 个数据块超出文件边界", index + 1),
+                            msg(keys::errors::backup::chunk_file::DELTA_DATA_CHUNK_OUT_OF_BOUNDS)
+                                .with_param("index", index + 1),
                         ));
                     }
                     payload.seek(SeekFrom::Start(data_end))?;
@@ -179,7 +200,8 @@ impl ChunkFileDelta {
                     if record_header.logical_len != key.length {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 第 {} 个数据块记录长度不一致", index + 1),
+                            msg(keys::errors::backup::chunk_file::DELTA_DATA_CHUNK_RECORD_LENGTH_MISMATCH)
+                                .with_param("index", index + 1),
                         ));
                     }
                     validate_record_length(key.length, header.target_config, true)?;
@@ -187,29 +209,38 @@ impl ChunkFileDelta {
                     if record_header.stored_len == 0 {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 第 {} 个数据块缺少内容", index + 1),
+                            msg(keys::errors::backup::chunk_file::DELTA_DATA_CHUNK_MISSING_CONTENT)
+                                .with_param("index", index + 1),
                         ));
                     }
                     if record_header.stored_len != key.length {
                         return Err(integrity(
                             ErrorDimension::Codec,
-                            format!("delta 第 {} 个数据块长度不一致", index + 1),
+                            msg(keys::errors::backup::chunk_file::DELTA_DATA_CHUNK_LENGTH_MISMATCH)
+                                .with_param("index", index + 1),
                         ));
                     }
                     if !seen_data.insert(key) {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 包含重复数据块：{}", key.digest),
+                            msg(keys::errors::backup::chunk_file::DELTA_DUPLICATE_DATA_CHUNK)
+                                .with_param("digest", key.digest),
                         ));
                     }
                     let data_offset = payload.stream_position()?;
                     let data_end = data_offset
                         .checked_add(u64::from(record_header.stored_len))
-                        .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "delta 块偏移溢出"))?;
+                        .ok_or_else(|| {
+                            invalid_format(
+                                ErrorDimension::Chunk,
+                                msg(keys::errors::backup::chunk_file::DELTA_CHUNK_OFFSET_OVERFLOW),
+                            )
+                        })?;
                     if data_end > file_length {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 第 {} 个数据块超出文件边界", index + 1),
+                            msg(keys::errors::backup::chunk_file::DELTA_DATA_CHUNK_OUT_OF_BOUNDS)
+                                .with_param("index", index + 1),
                         ));
                     }
                     payload.seek(SeekFrom::Start(data_end))?;
@@ -226,7 +257,12 @@ impl ChunkFileDelta {
         let op_bytes = header
             .target_chunk_count
             .checked_mul(DELTA_OP_SIZE as u64)
-            .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "delta 操作区大小溢出"))?;
+            .ok_or_else(|| {
+                invalid_format(
+                    ErrorDimension::Chunk,
+                    msg(keys::errors::backup::chunk_file::DELTA_OP_REGION_SIZE_OVERFLOW),
+                )
+            })?;
         if payload
             .stream_position()?
             .checked_add(op_bytes)
@@ -235,7 +271,7 @@ impl ChunkFileDelta {
         {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                "delta 操作区长度与文件大小不匹配",
+                msg(keys::errors::backup::chunk_file::DELTA_OP_REGION_LENGTH_MISMATCH),
             ));
         }
 
@@ -252,21 +288,26 @@ impl ChunkFileDelta {
             if kind == DeltaOpKind::Data && !data_keys.contains(&key) {
                 return Err(invalid_format(
                     ErrorDimension::Chunk,
-                    format!("DATA 操作缺少块内容：{}", key.digest),
+                    msg(keys::errors::backup::chunk_file::DELTA_DATA_OP_MISSING_CHUNK)
+                        .with_param("digest", key.digest),
                 ));
             }
             logical_size = logical_size
                 .checked_add(u64::from(key.length))
-                .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "delta 目标大小溢出"))?;
+                .ok_or_else(|| {
+                    invalid_format(
+                        ErrorDimension::Chunk,
+                        msg(keys::errors::backup::chunk_file::DELTA_TARGET_SIZE_OVERFLOW),
+                    )
+                })?;
             ops.push(DeltaOp { kind, key });
         }
         if logical_size != header.target_size {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                format!(
-                    "delta 目标大小不匹配：头部为 {}，操作合计为 {logical_size}",
-                    header.target_size
-                ),
+                msg(keys::errors::backup::chunk_file::DELTA_TARGET_SIZE_MISMATCH)
+                    .with_param("expected", header.target_size)
+                    .with_param("actual", logical_size),
             ));
         }
 
@@ -300,11 +341,9 @@ impl ChunkFileDelta {
         if base.file_digest() != self.base_digest {
             return Err(incompatible(
                 ErrorDimension::File,
-                format!(
-                    "delta 基础版本为 {}，实际传入 {}",
-                    self.base_digest,
-                    base.file_digest()
-                ),
+                msg(keys::errors::backup::chunk_file::DELTA_BASE_VERSION_MISMATCH)
+                    .with_param("expected", self.base_digest)
+                    .with_param("actual", base.file_digest()),
             ));
         }
         let payload_start = store.append_file(self.payload)?;
@@ -319,7 +358,8 @@ impl ChunkFileDelta {
                     let index = base.chunk_position(&op.key).ok_or_else(|| {
                         incompatible(
                             ErrorDimension::Chunk,
-                            format!("基础版本缺少 COPY 块：{}", op.key.digest),
+                            msg(keys::errors::backup::chunk_file::DELTA_BASE_MISSING_COPY_CHUNK)
+                                .with_param("digest", op.key.digest),
                         )
                     })?;
                     base.chunk_records()[index]
@@ -328,32 +368,42 @@ impl ChunkFileDelta {
                     let index = self.data_index.get(&op.key).ok_or_else(|| {
                         invalid_format(
                             ErrorDimension::Chunk,
-                            format!("delta 缺少 DATA 块：{}", op.key.digest),
+                            msg(keys::errors::backup::chunk_file::DELTA_MISSING_DATA_CHUNK)
+                                .with_param("digest", op.key.digest),
                         )
                     })?;
                     let record = self.data_records[*index];
                     ChunkRecord {
                         key: record.key,
-                        data_offset: payload_start
-                            .checked_add(record.data_offset)
-                            .ok_or_else(|| integrity(ErrorDimension::Chunk, "块偏移溢出"))?,
+                        data_offset: payload_start.checked_add(record.data_offset).ok_or_else(
+                            || {
+                                integrity(
+                                    ErrorDimension::Chunk,
+                                    msg(keys::errors::backup::chunk_file::CHUNK_OFFSET_OVERFLOW),
+                                )
+                            },
+                        )?,
                         stored_length: record.stored_length,
                     }
                 }
             };
             logical_size = logical_size
                 .checked_add(u64::from(record.key.length))
-                .ok_or_else(|| integrity(ErrorDimension::Chunk, "应用 delta 后大小溢出"))?;
+                .ok_or_else(|| {
+                    integrity(
+                        ErrorDimension::Chunk,
+                        msg(keys::errors::backup::chunk_file::APPLY_DELTA_SIZE_OVERFLOW),
+                    )
+                })?;
             chunks.push(record);
             task.report(u64::from(record.key.length));
         }
         if logical_size != self.target_size {
             return Err(integrity(
                 ErrorDimension::File,
-                format!(
-                    "应用 delta 后大小不匹配：预期 {}，实际 {logical_size}",
-                    self.target_size
-                ),
+                msg(keys::errors::backup::chunk_file::APPLY_DELTA_SIZE_MISMATCH)
+                    .with_param("expected", self.target_size)
+                    .with_param("actual", logical_size),
             ));
         }
         Ok(ChunkFile::from_records(
@@ -446,7 +496,12 @@ fn spool_delta_payload<R: Read>(
     let declared_limit = delta_payload_limit(&header)?;
     let remaining_limit = declared_limit
         .checked_sub(header_size as u64)
-        .ok_or_else(|| invalid_format(ErrorDimension::Format, "delta 声明大小小于头部"))?;
+        .ok_or_else(|| {
+            invalid_format(
+                ErrorDimension::Format,
+                msg(keys::errors::backup::chunk_file::DELTA_DECLARED_SIZE_BELOW_HEADER),
+            )
+        })?;
 
     payload.write_all(&header_bytes)?;
     let mut copied = 0_u64;
@@ -467,7 +522,8 @@ fn spool_delta_payload<R: Read>(
         if copied > remaining_limit {
             return Err(invalid_format(
                 ErrorDimension::Format,
-                format!("delta 解压内容超过格式声明的最大范围 {declared_limit} 字节"),
+                msg(keys::errors::backup::chunk_file::DELTA_DECOMPRESSED_SIZE_LIMIT_EXCEEDED)
+                    .with_param("limit", declared_limit),
             ));
         }
         payload.write_all(&buffer[..read])?;
@@ -482,14 +538,29 @@ pub(super) fn delta_payload_limit(header: &DeltaHeader) -> ChunkFileResult<u64> 
     let data_record_bytes = header
         .data_count
         .checked_mul(header.version.record_header_size() as u64)
-        .ok_or_else(|| invalid_format(ErrorDimension::Format, "delta 数据记录区大小溢出"))?;
+        .ok_or_else(|| {
+            invalid_format(
+                ErrorDimension::Format,
+                msg(keys::errors::backup::chunk_file::DELTA_DATA_REGION_SIZE_OVERFLOW),
+            )
+        })?;
     let operation_bytes = header
         .target_chunk_count
         .checked_mul(DELTA_OP_SIZE as u64)
-        .ok_or_else(|| invalid_format(ErrorDimension::Format, "delta 操作区大小溢出"))?;
+        .ok_or_else(|| {
+            invalid_format(
+                ErrorDimension::Format,
+                msg(keys::errors::backup::chunk_file::DELTA_OP_REGION_SIZE_OVERFLOW),
+            )
+        })?;
     (header.version.delta_header_size() as u64)
         .checked_add(header.target_size)
         .and_then(|value| value.checked_add(data_record_bytes))
         .and_then(|value| value.checked_add(operation_bytes))
-        .ok_or_else(|| invalid_format(ErrorDimension::Format, "delta 声明的解压大小溢出"))
+        .ok_or_else(|| {
+            invalid_format(
+                ErrorDimension::Format,
+                msg(keys::errors::backup::chunk_file::DELTA_DECLARED_UNCOMPRESSED_SIZE_OVERFLOW),
+            )
+        })
 }

@@ -76,10 +76,10 @@ fn replace_file_with_backup_windows(
         )
     };
     if succeeded == 0 {
-        return Err(
-            AppError::internal(keys::errors::platform::file::wide::MSG_2)
-                .with_param("value", std::io::Error::last_os_error()),
-        );
+        return Err(AppError::internal(
+            keys::errors::platform::file::wide::REPLACE_REPOSITORY_DATABASE_FAILED,
+        )
+        .with_param("error", std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -105,11 +105,16 @@ fn replace_file_with_backup_fallback(
         // 尽量把旧文件放回原位；即使放回失败，错误里也要说清两个事实。
         let restore = std::fs::rename(backup, target);
         return Err(match restore {
-            Ok(()) => format!("无法替换仓库数据库：{error}"),
-            Err(restore_error) => format!(
-                "无法替换仓库数据库：{error}；旧根库保留在 {}，放回失败：{restore_error}",
-                backup.display()
-            ),
+            Ok(()) => AppError::internal(
+                keys::errors::platform::file::wide::REPLACE_REPOSITORY_DATABASE_FAILED,
+            )
+            .with_param("error", error),
+            Err(restore_error) => AppError::internal(
+                keys::errors::platform::file::wide::REPLACE_REPOSITORY_DATABASE_RESTORE_FAILED,
+            )
+            .with_param("error", error)
+            .with_param("path", backup.display())
+            .with_param("restoreError", restore_error),
         });
     }
     Ok(())

@@ -190,7 +190,7 @@ pub(crate) fn enqueue_artwork_directory(
     let first = rest.split('/').next().unwrap_or_default();
     if !storage::is_managed_artwork_directory(first) {
         return Err(AppError::invalid_input(
-            keys::errors::cleanup::enqueue_artwork_directory::MSG_2,
+            keys::errors::cleanup::enqueue_artwork_directory::CLEANUP_FOLDER_OUTSIDE_MANAGED,
         ));
     }
     enqueue(transaction, REPOSITORY_DIRECTORY, logical, None, reason)
@@ -1434,7 +1434,7 @@ pub(crate) fn scan_unreferenced(
     for (index, file) in files.into_iter().enumerate() {
         if cancelled() {
             return Err(AppError::cancelled(
-                keys::errors::cleanup::scan_unreferenced::MSG_2,
+                keys::errors::cleanup::scan_unreferenced::FILE_SCAN_CANCELLED,
             ));
         }
         let metadata = match fs::metadata(&file.path) {
@@ -1444,14 +1444,15 @@ pub(crate) fn scan_unreferenced(
                 continue;
             }
             Err(error) => {
-                return Err(
-                    AppError::io(keys::errors::cleanup::scan_unreferenced::MSG_3)
-                        .with_param("error", error),
+                return Err(AppError::io(
+                    keys::errors::cleanup::scan_unreferenced::READ_SCAN_FILE_FAILED,
                 )
+                .with_param("error", error))
             }
         };
         let modified = metadata.modified().map_err(|error| {
-            AppError::io(keys::errors::cleanup::scan_unreferenced::MSG_4).with_param("error", error)
+            AppError::io(keys::errors::cleanup::scan_unreferenced::READ_FILE_MTIME_FAILED)
+                .with_param("error", error)
         })?;
         if system_time_ms(modified)? > cutoff {
             progress(index as u64 + 1, total);
@@ -1634,11 +1635,11 @@ fn collect_scan_files(root: &Path, files: &mut Vec<ScanCandidateFile>) -> Result
     let inventories = reference_inventories();
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+            AppError::io(keys::errors::cleanup::collect_scan_files::READ_ARTWORK_ENTRY_FAILED)
                 .with_param("error", error)
         })?;
         let file_type = entry.file_type().map_err(|error| {
-            AppError::io(keys::errors::cleanup::collect_scan_files::MSG_3)
+            AppError::io(keys::errors::cleanup::collect_scan_files::READ_ARTWORK_ENTRY_TYPE_FAILED)
                 .with_param("error", error)
         })?;
         if !file_type.is_dir() {
@@ -1694,7 +1695,7 @@ fn collect_split_scan_inputs(root: &Path) -> Result<SplitScanInputs, AppError> {
             inventories
                 .collect_redundant(&connection)
                 .map_err(|error| {
-                    AppError::io(keys::errors::cleanup::collect_split_scan_inputs::MSG_2)
+                    AppError::io(keys::errors::cleanup::collect_split_scan_inputs::READ_LEFTOVER_FILES_FAILED)
                         .with_param("artworkId", &artwork_id)
                         .with_text_param("error", error.text())
                 })?,
@@ -1707,7 +1708,7 @@ fn collect_split_scan_inputs(root: &Path) -> Result<SplitScanInputs, AppError> {
             file.logical_path = Some(
                 storage::logical_path_in_artwork(handle.root(), &artwork_id, &file.path).map_err(
                     |error| {
-                        AppError::internal(keys::errors::cleanup::collect_split_scan_inputs::MSG_3)
+                        AppError::internal(keys::errors::cleanup::collect_split_scan_inputs::PARSE_PENDING_SCAN_FILES_FAILED)
                             .with_param("artworkId", &artwork_id)
                             .with_text_param("error", error.text())
                     },
@@ -1728,8 +1729,9 @@ fn system_time_ms(time: std::time::SystemTime) -> Result<i64, AppError> {
             AppError::invalid_input(keys::errors::cleanup::SYSTEM_TIME_MS)
                 .with_param("error", error)
         })?;
-    i64::try_from(duration.as_millis())
-        .map_err(|_| AppError::invalid_input(keys::errors::cleanup::system_time_ms::MSG_2))
+    i64::try_from(duration.as_millis()).map_err(|_| {
+        AppError::invalid_input(keys::errors::cleanup::system_time_ms::FILE_MTIME_OUT_OF_RANGE)
+    })
 }
 
 fn remove_entry(
@@ -1782,7 +1784,7 @@ fn remove_repository_file(
             let actual = sha256_file(&path)?;
             if !actual.eq_ignore_ascii_case(expected) {
                 return Err(AppError::conflict(
-                    keys::errors::cleanup::remove_repository_file::MSG_2,
+                    keys::errors::cleanup::remove_repository_file::REPOSITORY_FILE_CHANGED,
                 ));
             }
         }
@@ -1790,10 +1792,10 @@ fn remove_repository_file(
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(
-            AppError::internal(keys::errors::cleanup::remove_repository_file::MSG_3)
-                .with_param("error", error),
-        ),
+        Err(error) => Err(AppError::internal(
+            keys::errors::cleanup::remove_repository_file::DELETE_REPOSITORY_FILE_FAILED,
+        )
+        .with_param("error", error)),
     }
 }
 
@@ -1839,16 +1841,20 @@ fn safe_repository_path(root: &Path, relative: &str) -> Result<PathBuf, AppError
     let path = storage::resolve_path(root, relative)?;
     if path.exists() {
         let repository = root.canonicalize().map_err(|error| {
-            AppError::internal(keys::errors::cleanup::safe_repository_path::MSG_2)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::cleanup::safe_repository_path::VERIFY_REPOSITORY_FOLDER_FAILED,
+            )
+            .with_param("error", error)
         })?;
         let canonical = path.canonicalize().map_err(|error| {
-            AppError::internal(keys::errors::cleanup::safe_repository_path::MSG_3)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::cleanup::safe_repository_path::VERIFY_CLEANUP_PATH_FAILED,
+            )
+            .with_param("error", error)
         })?;
         if canonical == repository || !canonical.starts_with(&repository) {
             return Err(AppError::internal(
-                keys::errors::cleanup::safe_repository_path::MSG_4,
+                keys::errors::cleanup::safe_repository_path::CLEANUP_PATH_OUTSIDE_REPOSITORY,
             ));
         }
     }
@@ -1901,19 +1907,19 @@ fn remove_external_artwork_directory(
         // 却再没有清理动作，界面上这一轮还显示删除成功。留队并写下原因，用户处理完
         // 之后仍能从队列里重试。
         return Err(AppError::internal(
-            keys::errors::cleanup::remove_external_artwork_directory::MSG_2,
+            keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_UNAVAILABLE,
         )
-        .with_param("value", display_path(directory)));
+        .with_param("path", display_path(directory)));
     }
     if !directory.is_dir() {
         return Err(AppError::internal(
-            keys::errors::cleanup::remove_external_artwork_directory::MSG_3,
+            keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_NOT_DIRECTORY,
         ));
     }
     // 记录被改成指向另一个仓库时按“整目录清理”执行会连带删掉别人的作品。
     if directory.join(storage::DATABASE_NAME).is_file() {
         return Err(AppError::internal(
-            keys::errors::cleanup::remove_external_artwork_directory::MSG_4,
+            keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_IS_REPOSITORY,
         ));
     }
     // 动别人盘上的作品文件前先取作品根锁：另一个仓库正在打开同一作品时宁可
@@ -1955,11 +1961,11 @@ fn remove_external_artwork_directory(
     }
     if let Some(error) = failures.first() {
         return Err(AppError::internal(
-            keys::errors::cleanup::remove_external_artwork_directory::MSG_5,
+            keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_CLEANUP_FAILED,
         )
         .with_text_param("error", error)
         .with_param("removed", removed)
-        .with_param("value", failures.len()));
+        .with_param("failed", failures.len()));
     }
     // 收尾要在释放作品锁之后：锁文件仍被本进程占用时删不掉，目录也就“不是空的”。
     drop(_lock);
@@ -2001,7 +2007,7 @@ fn verify_external_artwork_identity(
         return Ok(());
     }
     Err(
-        AppError::internal(keys::errors::cleanup::verify_external_artwork_identity::MSG_2)
+        AppError::internal(keys::errors::cleanup::verify_external_artwork_identity::EXTERNAL_FOLDER_BELONGS_TO_OTHER_ARTWORK)
             .with_param("identity", identity),
     )
 }
@@ -2131,7 +2137,7 @@ fn remove_directory_if_empty(directory: &Path) -> Result<(), AppError> {
             }
             Err(
                 AppError::internal(keys::errors::cleanup::REMOVE_DIRECTORY_IF_EMPTY)
-                    .with_param("value", display_path(directory))
+                    .with_param("path", display_path(directory))
                     .with_param("error", error),
             )
         }
@@ -2150,19 +2156,22 @@ fn remove_external_file(path: &str, expected_sha256: Option<&str>) -> Result<(),
     }
     if !path.is_file() {
         return Err(AppError::internal(
-            keys::errors::cleanup::remove_external_file::MSG_2,
+            keys::errors::cleanup::remove_external_file::EXTERNAL_CLEANUP_PATH_NOT_FILE,
         ));
     }
-    let expected = expected_sha256
-        .ok_or_else(|| AppError::internal(keys::errors::cleanup::remove_external_file::MSG_3))?;
+    let expected = expected_sha256.ok_or_else(|| {
+        AppError::internal(
+            keys::errors::cleanup::remove_external_file::EXTERNAL_CLEANUP_ENTRY_MISSING_SHA,
+        )
+    })?;
     let actual = sha256_file(path)?;
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(AppError::conflict(
-            keys::errors::cleanup::remove_external_file::MSG_4,
+            keys::errors::cleanup::remove_external_file::EXTERNAL_FILE_CHANGED,
         ));
     }
     fs::remove_file(path).map_err(|error| {
-        AppError::internal(keys::errors::cleanup::remove_external_file::MSG_5)
+        AppError::internal(keys::errors::cleanup::remove_external_file::DELETE_EXTERNAL_FILE_FAILED)
             .with_param("error", error)
     })
 }
@@ -2400,8 +2409,7 @@ mod tests {
             .last_error
             .as_ref()
             .unwrap()
-            .to_string()
-            .contains("仍被"));
+            .contains_key(crate::i18n::keys::errors::cleanup::RUN_SCOPE));
     }
 
     #[test]
@@ -3060,7 +3068,10 @@ mod tests {
 
         let error = run_cancellable(&root, &[], &cancel).unwrap_err();
 
-        assert!(error.to_string().contains("已取消"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::cleanup::RUN_INTERNAL),
+            "{error}"
+        );
         // 第一批 512 条与第二批已处理的 88 条提交，其余留在队列可幂等重试。
         assert_eq!(list_pending(&root).unwrap().len(), 500);
     }
@@ -3086,7 +3097,9 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1);
         assert!(
-            report.failures[0].error.to_string().contains("仍被"),
+            report.failures[0]
+                .error
+                .contains_key(crate::i18n::keys::errors::cleanup::RUN_SCOPE),
             "{report:?}"
         );
         assert!(shared.is_dir());
@@ -3127,8 +3140,7 @@ mod tests {
         assert!(
             report.failures[0]
                 .error
-                .to_string()
-                .contains("认证导出记录"),
+                .contains_key(crate::i18n::keys::errors::cleanup::RUN_SCOPE),
             "{report:?}"
         );
         assert!(output.is_file());
@@ -3521,7 +3533,10 @@ mod tests {
             let error = enqueue_artwork_directory(&transaction, &fixture.artwork_id, &path, "test")
                 .unwrap_err();
             assert!(
-                error.to_string().contains("作品清理文件夹"),
+                error.contains_key(crate::i18n::keys::errors::cleanup::ENQUEUE_ARTWORK_DIRECTORY)
+                    || error.contains_key(
+                        crate::i18n::keys::errors::cleanup::enqueue_artwork_directory::CLEANUP_FOLDER_OUTSIDE_MANAGED
+                    ),
                 "{path}: {error}"
             );
         }
@@ -3549,10 +3564,7 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0]
-                .error
-                .to_string()
-                .contains("应用管理的条目"),
+            report.failures[0].error.contains_key(crate::i18n::keys::errors::storage::resolve_managed_artwork_path::CLEANUP_PATH_OUTSIDE_MANAGED),
             "{report:?}"
         );
         assert!(path.is_dir(), "越界目录不能被删除");
@@ -3616,7 +3628,7 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.to_string().contains("作品仓库"),
+            report.failures[0].error.contains_key(crate::i18n::keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_IS_REPOSITORY),
             "{report:?}"
         );
         assert!(repository.join(storage::DATABASE_NAME).is_file());
@@ -3739,7 +3751,7 @@ mod tests {
 
         assert_eq!(report.failures.len(), 1, "{report:?}");
         assert!(
-            report.failures[0].error.to_string().contains("另一件作品"),
+            report.failures[0].error.contains_key(crate::i18n::keys::errors::cleanup::verify_external_artwork_identity::EXTERNAL_FOLDER_BELONGS_TO_OTHER_ARTWORK),
             "{report:?}"
         );
         assert!(external.join("snapshots").join("a.lbc").is_file());
@@ -3776,8 +3788,7 @@ mod tests {
         assert!(
             report.failures[0]
                 .error
-                .to_string()
-                .contains("无法核对作品身份"),
+                .contains_key(crate::i18n::keys::errors::cleanup::VERIFY_EXTERNAL_ARTWORK_IDENTITY),
             "{report:?}"
         );
         assert!(payload.is_file());
@@ -3902,8 +3913,7 @@ mod tests {
         assert!(
             report.failures[0]
                 .error
-                .to_string()
-                .contains("正在被另一个仓库使用"),
+                .contains_key(crate::i18n::keys::errors::repository_lock::ARTWORK_BUSY),
             "{report:?}"
         );
         assert!(payload.is_file());
@@ -4028,8 +4038,7 @@ mod tests {
         assert!(
             report.failures[0]
                 .error
-                .to_string()
-                .contains("应用管理的条目"),
+                .contains_key(crate::i18n::keys::errors::storage::resolve_managed_artwork_path::CLEANUP_PATH_OUTSIDE_MANAGED),
             "{report:?}"
         );
         assert!(user_file.is_file());

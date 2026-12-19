@@ -1720,7 +1720,10 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.code, "repository_busy", "{error}");
-        assert!(error.to_string().contains("正在进行升级"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::repository_lock::MAINTENANCE_BUSY),
+            "{error}"
+        );
 
         let ran = coordinator
             .execute(OperationDomain::Settings, |context| {

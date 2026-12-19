@@ -73,7 +73,7 @@ fn publish_inner(
     }
     if input == output {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::publish::MSG_2,
+            keys::errors::authenticity::publish::publish::OUTPUT_CANNOT_OVERWRITE_FINAL_ARTIFACT,
         )));
     }
     if output
@@ -82,7 +82,7 @@ fn publish_inner(
         .is_none_or(|value| !is_jpeg_extension(&value.to_ascii_lowercase()))
     {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::publish::MSG_3,
+            keys::errors::authenticity::publish::publish::OUTPUT_REQUIRES_JPEG_EXTENSION,
         )));
     }
 
@@ -210,7 +210,7 @@ fn publish_inner(
     }
     let stored_directory = stored_destination.parent().ok_or_else(|| {
         AuthenticityError::Task(UiText::keyed(
-            keys::errors::authenticity::publish::publish::MSG_4,
+            keys::errors::authenticity::publish::publish::CERTIFIED_COPY_FOLDER_INVALID,
         ))
     })?;
     if let Err(error) = fs::create_dir_all(stored_directory)
@@ -310,7 +310,7 @@ fn validate_signed_manifest(
     }
     if !manifest.validation_accepted {
         return Err(AuthenticityError::Task(UiText::keyed(
-            keys::errors::authenticity::publish::validate_signed_manifest::MSG_2,
+            keys::errors::authenticity::publish::validate_signed_manifest::MANIFEST_INTEGRITY_FAILED,
         )));
     }
     let expected = c2pa::ClaimExpectation {
@@ -323,7 +323,7 @@ fn validate_signed_manifest(
     };
     if !c2pa::matches_expectation(manifest, &expected) {
         return Err(AuthenticityError::Task(UiText::keyed(
-            keys::errors::authenticity::publish::validate_signed_manifest::MSG_3,
+            keys::errors::authenticity::publish::validate_signed_manifest::MANIFEST_CLAIM_MISMATCH,
         )));
     }
     Ok(())
@@ -340,7 +340,7 @@ fn validate_publish_request(
     }
     if request.config.trustmark_enabled && request.config.additional_regions.is_empty() {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::validate_publish_request::MSG_2,
+            keys::errors::authenticity::publish::validate_publish_request::WATERMARK_REGIONS_REQUIRED,
         )));
     }
     validate_publication_config(&request.config)?;
@@ -356,17 +356,17 @@ pub(crate) fn validate_publication_config(config: &CertificationConfig) -> Authe
     }
     if config.creator.trim().is_empty() {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::validate_publication_config::MSG_2,
+            keys::errors::authenticity::publish::validate_publication_config::CREATOR_EMPTY,
         )));
     }
     if !Path::new(&config.certificate_path).is_file() {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::validate_publication_config::MSG_3,
+            keys::errors::authenticity::publish::validate_publication_config::CERTIFICATE_CHAIN_FILE_MISSING,
         )));
     }
     if !(1..=100).contains(&config.jpeg_quality) {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::publish::validate_publication_config::MSG_4,
+            keys::errors::authenticity::publish::validate_publication_config::JPEG_QUALITY_OUT_OF_RANGE,
         )));
     }
     Ok(())

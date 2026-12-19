@@ -120,7 +120,7 @@ pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), AppError> {
     window
         .set_size(PhysicalSize::new(width, height))
         .map_err(|error| {
-            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_2)
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::RESTORE_WINDOW_SIZE_FAILED)
                 .with_param("error", error)
         })?;
     // 只有保存的坐标仍落在当前某块显示器上时才恢复位置：保存时的显示器可能已经
@@ -134,18 +134,18 @@ pub(crate) fn restore_window_settings(app: &AppHandle) -> Result<(), AppError> {
             .set_position(PhysicalPosition::new(x, y))
             .map_err(|error| {
                 AppError::internal(
-                    keys::errors::app::settings::window::restore_window_settings::MSG_3,
+                    keys::errors::app::settings::window::restore_window_settings::RESTORE_WINDOW_POSITION_FAILED,
                 )
                 .with_param("error", error)
             })?,
         None => window.center().map_err(|error| {
-            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_4)
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::CENTER_MAIN_WINDOW_FAILED)
                 .with_param("error", error)
         })?,
     }
     if settings.window.maximized {
         window.maximize().map_err(|error| {
-            AppError::internal(keys::errors::app::settings::window::restore_window_settings::MSG_5)
+            AppError::internal(keys::errors::app::settings::window::restore_window_settings::RESTORE_MAXIMIZED_STATE_FAILED)
                 .with_param("error", error)
         })?;
     }

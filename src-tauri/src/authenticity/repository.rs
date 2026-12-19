@@ -211,7 +211,7 @@ pub(crate) fn insert_record(
     .into_iter()
     .next()
     .ok_or_else(|| {
-        AppError::internal(keys::errors::authenticity::repository::insert_record::MSG_2)
+        AppError::internal(keys::errors::authenticity::repository::insert_record::PUBLICATION_RECORD_READ_BACK_FAILED)
     })?;
     transaction.commit().map_err(storage::database_error)?;
     crate::projection::apply_after_write(handle);
@@ -793,7 +793,12 @@ mod tests {
 
         let error = record_source_path(&handle, "record").unwrap_err();
 
-        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::storage::verify_file_sha256::FILE_SHA256_MISMATCH
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -809,10 +814,9 @@ mod tests {
         let handle = storage::ArtworkHandle::for_test(&root, "artwork");
 
         assert_eq!(record_branch(&handle, "record").unwrap(), "branch");
-        assert_eq!(
-            record_branch(&handle, "missing").unwrap_err().to_string(),
-            "找不到发布记录"
-        );
+        assert!(record_branch(&handle, "missing")
+            .unwrap_err()
+            .contains_key(keys::errors::authenticity::repository::RECORD_SOURCE_PATH));
 
         let cleanup_ids = remove_record(&handle, "record").unwrap();
         assert_eq!(cleanup_ids.len(), 1);

@@ -150,7 +150,7 @@ fn begin_item_mutation(
         ));
     }
     let next_step = context.now_step.checked_add(1).ok_or_else(|| {
-        AppError::internal(keys::errors::pin_board::repository::create::begin_item_mutation::MSG_2)
+        AppError::internal(keys::errors::pin_board::repository::create::begin_item_mutation::BOARD_HISTORY_STEP_LIMIT_EXCEEDED)
     })?;
     // 新步骤会覆盖未来：与 Client 行为一致，写入新步骤后 redo 记录作废。
     discard_future_history(transaction, board_id, context.now_step)?;
@@ -286,12 +286,12 @@ pub(crate) fn paste_items(
     // 与导入共用同一条数量上限：一次粘贴不该比一次导入更宽松。
     if items.len() > MAX_IMPORT_FILES {
         return Err(AppError::internal(
-            keys::errors::pin_board::repository::create::paste_items::MSG_2,
+            keys::errors::pin_board::repository::create::paste_items::PASTED_ITEM_LIMIT_EXCEEDED,
         ));
     }
     if !center_x.is_finite() || !center_y.is_finite() {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::create::paste_items::MSG_3,
+            keys::errors::pin_board::repository::create::paste_items::PASTE_POSITION_INVALID,
         ));
     }
 
@@ -403,7 +403,7 @@ pub(crate) fn import_images(
     }
     if !center_x.is_finite() || !center_y.is_finite() || !arrange_gap_ratio_is_valid(gap_ratio) {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::create::import_images::MSG_2,
+            keys::errors::pin_board::repository::create::import_images::IMPORT_POSITION_INVALID,
         ));
     }
     // 仓库边界在这里兜底，而不是只在命令层：GUI 与无头入口都会经过本函数，素材板
@@ -518,7 +518,7 @@ pub(crate) fn import_clipboard_image(
     }
     if !center_x.is_finite() || !center_y.is_finite() {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::create::import_images::MSG_2,
+            keys::errors::pin_board::repository::create::import_images::IMPORT_POSITION_INVALID,
         ));
     }
     let (dds_bytes, width, height) = dds::decode_raster_bytes(bytes)?;
@@ -716,13 +716,13 @@ pub(crate) fn create_strokes(
             // 工具同时出现在列与 BLOB 头部；不一致说明编码端有 bug，宁可拒绝也不写进
             // 一条自相矛盾的记录（列用于检索，头部用于渲染）。
             return Err(AppError::internal(
-                keys::errors::pin_board::repository::create::create_strokes::MSG_2,
+                keys::errors::pin_board::repository::create::create_strokes::STROKE_TOOL_MISMATCH,
             ));
         }
         stroke::validate_extent(stroke.width, stroke.height, stroke.stroke_width)?;
         if !stroke.center_x.is_finite() || !stroke.center_y.is_finite() {
             return Err(AppError::invalid_input(
-                keys::errors::pin_board::repository::create::create_strokes::MSG_3,
+                keys::errors::pin_board::repository::create::create_strokes::STROKE_POSITION_INVALID,
             ));
         }
         headers.push(header);
@@ -817,15 +817,15 @@ pub(crate) fn read_strokes(
     for record in &rows {
         stroke::validate_geometry(&record.geometry).map_err(|error| {
             AppError::invalid_input(
-                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_8,
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::STROKE_ITEM_GEOMETRY_INVALID,
             )
-            .with_param("value", record.item_id)
+            .with_param("itemId", record.item_id)
             .with_text_param("error", error.text())
         })?;
         stroke::validate_extent(record.width, record.height, record.stroke_width).map_err(
             |error| {
                 AppError::internal(keys::errors::pin_board::repository::create::READ_STROKES)
-                    .with_param("value", record.item_id)
+                    .with_param("itemId", record.item_id)
                     .with_text_param("error", error.text())
             },
         )?;
@@ -883,7 +883,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            import_error.to_string().contains("作品仓库内部"),
+            import_error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{import_error}"
         );
 
@@ -900,7 +900,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            export_error.to_string().contains("作品仓库内部"),
+            export_error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{export_error}"
         );
     }
@@ -1042,9 +1042,19 @@ mod tests {
             1,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("没有 DDS"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::bitmap_io::READ_TEXTURE
+            ),
+            "{error}"
+        );
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.to_string().contains("没有图片"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::bitmap_io::READ_IMAGE_PNG
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1240,9 +1250,19 @@ mod tests {
             1,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("没有 DDS"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::bitmap_io::READ_TEXTURE
+            ),
+            "{error}"
+        );
         let error = read_image_png(&connection, &root, board.board_id, item_ids[0]).unwrap_err();
-        assert!(error.to_string().contains("没有图片"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::bitmap_io::READ_IMAGE_PNG
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1285,7 +1305,10 @@ mod tests {
         };
 
         let empty = attempt(&mut connection, 0, "#000000", 1.0, 1.0, 1.0, &[], 0.0).unwrap_err();
-        assert!(empty.to_string().contains("不完整"), "{empty}");
+        assert!(
+            empty.contains_key(crate::i18n::keys::errors::pin_board::stroke::VALIDATE_GEOMETRY),
+            "{empty}"
+        );
         let mismatch = attempt(
             &mut connection,
             0,
@@ -1297,7 +1320,7 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(mismatch.to_string().contains("不一致"), "{mismatch}");
+        assert!(mismatch.contains_key(crate::i18n::keys::errors::pin_board::repository::create::create_strokes::STROKE_TOOL_MISMATCH), "{mismatch}");
         let bad_color =
             attempt(&mut connection, 0, "red", 1.0, 10.0, 10.0, &geometry, 0.0).unwrap_err();
         assert!(bad_color.to_string().contains("#RRGGBB"), "{bad_color}");
@@ -1312,7 +1335,7 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(bad_width.to_string().contains("线宽"), "{bad_width}");
+        assert!(bad_width.contains_key(crate::i18n::keys::errors::pin_board::stroke::validate_extent::STROKE_LINE_WIDTH_INVALID), "{bad_width}");
         let degenerate = attempt(
             &mut connection,
             0,
@@ -1324,7 +1347,10 @@ mod tests {
             0.0,
         )
         .unwrap_err();
-        assert!(degenerate.to_string().contains("定界框"), "{degenerate}");
+        assert!(
+            degenerate.contains_key(crate::i18n::keys::errors::pin_board::stroke::VALIDATE_EXTENT),
+            "{degenerate}"
+        );
         let nan_position = attempt(
             &mut connection,
             0,
@@ -1336,7 +1362,7 @@ mod tests {
             f64::NAN,
         )
         .unwrap_err();
-        assert!(nan_position.to_string().contains("位置"), "{nan_position}");
+        assert!(nan_position.contains_key(crate::i18n::keys::errors::pin_board::repository::create::create_strokes::STROKE_POSITION_INVALID), "{nan_position}");
 
         // 全部被拒绝：画板上没有留下条目，也没有多出的历史步骤。
         assert_eq!(
@@ -1385,7 +1411,7 @@ mod tests {
             )
             .unwrap();
         let error = read_strokes(&connection, &root, board.board_id).unwrap_err();
-        assert!(error.to_string().contains("几何数据无效"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::STROKE_ITEM_GEOMETRY_INVALID), "{error}");
         assert!(
             error.to_string().contains(&item_ids[0].to_string()),
             "{error}"
@@ -1619,7 +1645,12 @@ mod tests {
             "stale-revision",
         )
         .unwrap_err();
-        assert!(error.to_string().contains("已被其他窗口"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::BOARD_REVISION_CONFLICT
+            ),
+            "{error}"
+        );
 
         // 源画板进入回收站：源条目还在，但整块画板不再可读。
         trash_board(&mut connection, &root, source.board_id).unwrap();
@@ -1634,7 +1665,12 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("回收站"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::pin_board::repository::boards::REQUIRE_ACTIVE_BOARD
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1700,7 +1736,7 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("已删除"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::SOURCE_ITEM_DELETED), "{error}");
 
         // 数量超限：与导入共用同一条上限。
         let many = (0..=MAX_IMPORT_FILES)
@@ -1716,6 +1752,6 @@ mod tests {
             &target_revision,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("数量"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::pin_board::repository::create::paste_items::PASTED_ITEM_LIMIT_EXCEEDED), "{error}");
     }
 }

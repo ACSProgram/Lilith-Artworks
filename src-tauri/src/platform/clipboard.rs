@@ -39,7 +39,9 @@ pub(crate) fn file_paths() -> Result<Vec<String>, AppError> {
         }
         let drop = GetClipboardData(format);
         if drop.is_null() {
-            return Err(AppError::io(keys::errors::platform::clipboard::drop::MSG_2));
+            return Err(AppError::io(
+                keys::errors::platform::clipboard::drop::READ_CLIPBOARD_PATHS_FAILED,
+            ));
         }
         let count = DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0);
         let mut paths = Vec::with_capacity(count as usize);

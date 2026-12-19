@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { describe, expect, it } from "vitest";
 import type { ArtworkBranch, HistoryNode } from "./types";
 import {
@@ -75,12 +76,12 @@ describe("history model", () => {
   it("describes the last automatic check with its mode and elapsed time", () => {
     expect(describeCheckRun(branch)).toBeNull();
     expect(describeCheckRun({ ...branch, lastCheckMode: "quick", lastCheckElapsedMs: 12 }))
-      .toBe("快速检查命中 12 ms");
+      .toBe(`${t("history.check-mode.quick-hit")} 12 ms`);
     expect(describeCheckRun({ ...branch, lastCheckMode: "fallback", lastCheckElapsedMs: 65_000 }))
-      .toBe("快速检查退回全量 1 分 5 秒");
+      .toBe(`${t("history.check-mode.fallback")} ${t("history.check-elapsed.minutes-seconds", { minutes: 1, seconds: 5 })}`);
     expect(describeCheckRun({ ...branch, lastCheckMode: "full", lastCheckElapsedMs: 1_500 }))
-      .toBe("全量检查 1.5 秒");
-    expect(describeCheckRun({ ...branch, lastCheckMode: "full" })).toBe("全量检查");
+      .toBe(`${t("history.check-mode.full")} ${t("history.check-elapsed.seconds", { seconds: "1.5" })}`);
+    expect(describeCheckRun({ ...branch, lastCheckMode: "full" })).toBe(t("history.check-mode.full"));
   });
 
   it("keeps status times short: clock today, month and day across days", () => {
@@ -94,25 +95,25 @@ describe("history model", () => {
   it("formats elapsed times at human scales", () => {
     expect(formatCheckElapsed(0)).toBe("0 ms");
     expect(formatCheckElapsed(999)).toBe("999 ms");
-    expect(formatCheckElapsed(1_000)).toBe("1.0 秒");
-    expect(formatCheckElapsed(59_940)).toBe("59.9 秒");
-    expect(formatCheckElapsed(59_960)).toBe("1 分");
-    expect(formatCheckElapsed(60_000)).toBe("1 分");
-    expect(formatCheckElapsed(125_000)).toBe("2 分 5 秒");
-    expect(checkModeLabel("quick")).toBe("快速检查命中");
-    expect(checkModeLabel("full")).toBe("全量检查");
-    expect(checkModeLabel("fallback")).toBe("快速检查退回全量");
+    expect(formatCheckElapsed(1_000)).toBe(t("history.check-elapsed.seconds", { seconds: "1.0" }));
+    expect(formatCheckElapsed(59_940)).toBe(t("history.check-elapsed.seconds", { seconds: "59.9" }));
+    expect(formatCheckElapsed(59_960)).toBe(t("history.check-elapsed.minutes", { minutes: 1 }));
+    expect(formatCheckElapsed(60_000)).toBe(t("history.check-elapsed.minutes", { minutes: 1 }));
+    expect(formatCheckElapsed(125_000)).toBe(t("history.check-elapsed.minutes-seconds", { minutes: 2, seconds: 5 }));
+    expect(checkModeLabel("quick")).toBe(t("history.check-mode.quick-hit"));
+    expect(checkModeLabel("full")).toBe(t("history.check-mode.full"));
+    expect(checkModeLabel("fallback")).toBe(t("history.check-mode.fallback"));
   });
 
   it("reports a node as renamed only when its title left the generated default", () => {
-    const automatic = node("auto", "root", 2, { title: "自动备份", commitKind: "automatic" });
+    const automatic = node("auto", "root", 2, { title: t("common.label.auto-backup-title"), commitKind: "automatic" });
     expect(isRenamedNode(automatic)).toBe(false);
-    expect(isRenamedNode({ ...automatic, title: "发布前定稿" })).toBe(true);
+    expect(isRenamedNode({ ...automatic, title: "final draft" })).toBe(true);
 
-    const manual = node("manual", "root", 3, { title: "主动提交" });
+    const manual = node("manual", "root", 3, { title: t("common.label.manual-commit-title") });
     expect(isRenamedNode(manual)).toBe(false);
-    expect(isRenamedNode({ ...manual, note: "改肤色", title: "改肤色" })).toBe(false);
-    expect(isRenamedNode({ ...manual, note: "改肤色", title: "改肤色 v2" })).toBe(true);
+    expect(isRenamedNode({ ...manual, note: "retouch", title: "retouch" })).toBe(false);
+    expect(isRenamedNode({ ...manual, note: "retouch", title: "retouch v2" })).toBe(true);
   });
 
   it("keeps the node array identity when a background check changed nothing", () => {
@@ -135,9 +136,9 @@ describe("history model", () => {
   });
 
   it("asks for a stronger confirmation for manual or renamed nodes", () => {
-    const automatic = node("auto", "root", 2, { title: "自动备份", commitKind: "automatic" });
+    const automatic = node("auto", "root", 2, { title: t("common.label.auto-backup-title"), commitKind: "automatic" });
     expect(needsCompactSecondConfirm(automatic)).toBe(false);
-    expect(needsCompactSecondConfirm({ ...automatic, title: "自动备份 v2" })).toBe(true);
-    expect(needsCompactSecondConfirm(node("manual", "root", 3, { title: "主动提交" }))).toBe(true);
+    expect(needsCompactSecondConfirm({ ...automatic, title: `${t("common.label.auto-backup-title")} v2` })).toBe(true);
+    expect(needsCompactSecondConfirm(node("manual", "root", 3, { title: t("common.label.manual-commit-title") }))).toBe(true);
   });
 });

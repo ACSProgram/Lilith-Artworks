@@ -56,9 +56,10 @@ function normalizeLocale(locale: string): UiLocale {
 }
 
 function setState(next: I18nSnapshot): void {
+  // 即使快照未变也同步一次 `documentElement.lang`：初始状态不依赖 index.html 的默认值。
+  applyDocumentLocale(next.locale);
   if (next.preference === state.preference && next.locale === state.locale) return;
   state = next;
-  applyDocumentLocale(state.locale);
   for (const listener of [...listeners]) listener();
 }
 

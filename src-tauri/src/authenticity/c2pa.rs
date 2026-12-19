@@ -311,7 +311,7 @@ pub(crate) fn sign_jpeg(
         }
         if timestamp_timed_out.load(Ordering::SeqCst) {
             return Err(AuthenticityError::cancelled_with(UiText::keyed(
-                keys::errors::authenticity::c2pa::sign_jpeg::MSG_2,
+                keys::errors::authenticity::c2pa::sign_jpeg::TIMESTAMP_SERVICE_TIMEOUT,
             )));
         }
         return Err(error.into());
@@ -328,7 +328,7 @@ pub(super) fn supported_signing_algorithm(value: &str) -> AuthenticityResult<Sig
     }
     SigningAlg::from_str(&normalized).map_err(|_| {
         AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::c2pa::supported_signing_algorithm::MSG_2,
+            keys::errors::authenticity::c2pa::supported_signing_algorithm::UNSUPPORTED_SIGNING_ALGORITHM,
         ))
     })
 }
@@ -385,10 +385,12 @@ fn legacy_summary(manifest: legacy::LegacyManifest) -> ManifestSummary {
         present: true,
         validation_accepted: false,
         validation_state: Some(LEGACY_VALIDATION_STATE.to_owned()),
+        // 展示文案由前端按固定 code（lilith.legacy_format）映射到文案表；
+        // 这里保留英文技术说明作为接口数据本身的可读描述。
         validation_status: vec![ValidationItem {
             code: "lilith.legacy_format".to_owned(),
             explanation:
-                "旧版清单格式（软绑定为 CBOR 文本串）：只能按记录 ID 与声明匹配，签名未经验证。"
+                "Legacy manifest format (soft binding as a CBOR text string): matched only by record ID and claims; the signature is not verified."
                     .to_owned(),
         }],
         record_id: manifest.record_id,
@@ -402,7 +404,7 @@ fn legacy_summary(manifest: legacy::LegacyManifest) -> ManifestSummary {
     summary.manifest_json = Some(
         json!({
             "legacyFormat": true,
-            "note": "由 c2pa 0.90 及更早版本签出的清单，只做了只读解析：未验证签名与文件哈希。",
+            "note": "Manifest signed by c2pa 0.90 or earlier; parsed read-only without verifying the signature or file hashes.",
             "recordId": summary.record_id,
             "watermarkId": summary.watermark_id,
             "title": summary.title,

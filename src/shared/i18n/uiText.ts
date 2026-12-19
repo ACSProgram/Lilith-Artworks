@@ -1,6 +1,6 @@
 import { lookupTemplate, productionCatalog, renderMessage } from "./translate";
 import { getLocale } from "./store";
-import type { UiLocale } from "./messages";
+import { warnMissingMessage, type UiLocale } from "./messages";
 
 /** 后端结构化文本的线上形态：keyed 对象或旧持久值/旧文案字符串。 */
 export type UiText = string | { key: string; params?: Record<string, string> };
@@ -13,8 +13,9 @@ export function isKeyedUiText(
 
 /**
  * 渲染后端 `UiText`：字符串（旧持久值/旧文案）原样返回，keyed 对象按当前界面语言查表渲染；
- * 当前语言缺失时按源语言兜底，两张表都没有时回退 `fallback`，未提供则回退 key 本身。
- * 查表走与 `translate` 相同的 `lookupTemplate`，复数变体与单数/复数选择不会另成一套规则。
+ * 当前语言缺失时按源语言兜底，两张表都没有时回退 `fallback`，未提供则回落安全占位
+ * `errors.common.unknown`，不把内部 key 路径显示给用户。查表走与 `translate` 相同的
+ * `lookupTemplate`，复数变体与单数/复数选择不会另成一套规则。
  */
 export function translateUiText(
   text: UiText | null | undefined,
@@ -25,7 +26,8 @@ export function translateUiText(
   if (typeof text === "string") return text;
   const catalog = productionCatalog(locale);
   if (lookupTemplate(catalog, text.key, text.params) === undefined) {
-    return fallback ?? text.key;
+    warnMissingMessage(text.key, locale);
+    return fallback ?? renderMessage(catalog, "errors.common.unknown");
   }
   return renderMessage(catalog, text.key, text.params);
 }

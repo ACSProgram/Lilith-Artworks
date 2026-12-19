@@ -46,22 +46,28 @@ const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
 const EXIT_CANCELLED: i32 = 2;
 
-/// 无头入口是开发/验证适配器，CLI 参数与序列化失败等仍保留原来的中文文案直接输出，
-/// 但统一经 `AppError` 进入 `CommandError` 信封，保持 code / kind / retryable 结构。
-fn legacy_app_error(code: ErrorCode, message: impl Into<String>) -> AppError {
-    AppError::with_text(code, UiText::legacy(message))
+/// 无头入口是开发/验证适配器，CLI 参数与序列化失败等统一使用 catalog 文案 key，
+/// 经 `AppError` 进入 `CommandError` 信封，保持 code / kind / retryable 结构。
+fn keyed(key: UiKey) -> UiText {
+    UiText::keyed(key)
 }
 
-fn invalid_input(message: impl Into<String>) -> AppError {
-    legacy_app_error(ErrorCode::InvalidInput, message)
+fn invalid_input(text: UiText) -> AppError {
+    AppError::with_text(ErrorCode::InvalidInput, text)
 }
 
-fn internal_error(message: impl Into<String>) -> AppError {
-    legacy_app_error(ErrorCode::OperationFailed, message)
+fn internal_error(text: UiText) -> AppError {
+    AppError::with_text(ErrorCode::OperationFailed, text)
 }
 
-fn io_error(message: impl Into<String>) -> AppError {
-    legacy_app_error(ErrorCode::IoFailed, message)
+fn io_error(text: UiText) -> AppError {
+    AppError::with_text(ErrorCode::IoFailed, text)
+}
+
+fn serialize_failed(error: impl ToString) -> AppError {
+    internal_error(
+        keyed(keys::errors::headless::SERIALIZE_FAILED).with_param("error", error.to_string()),
+    )
 }
 
 /// 进程级闸门。三处为测试而设的标记点（[`commit_marker`]、[`auth_checkpoint`] 与
@@ -216,102 +222,25 @@ struct HeadlessResult {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| internal_error(format!("无法序列化结果：{error}")))?;
+    let bytes = serde_json::to_vec_pretty(value).map_err(serialize_failed)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| io_error(format!("无法创建结果目录：{error}")))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            io_error(
+                keyed(keys::errors::headless::RESULT_DIR_CREATE_FAILED)
+                    .with_param("error", error.to_string()),
+            )
+        })?;
     }
-    std::fs::write(path, bytes).map_err(|error| io_error(format!("无法写入结果文件：{error}")))
+    std::fs::write(path, bytes).map_err(|error| {
+        io_error(
+            keyed(keys::errors::headless::RESULT_FILE_WRITE_FAILED)
+                .with_param("error", error.to_string()),
+        )
+    })
 }
 
-fn usage() -> String {
-    let mut text = String::from(
-        "lilith-artworks --headless <command> [options]\n\
-         \n\
-         开发/验证期入口，不进发布产物。完整规格见 docs/guides/validation.md 的压力测试小节。\n\
-         \n\
-         commands:\n\
-         \x20 init-repository      建立或迁移作品仓库\n\
-         \x20 create-artwork       创建 Artwork 与其主分支\n\
-         \x20 create-group         创建分组\n\
-         \x20 move-node            移动作品树节点\n\
-         \x20 trash-node           把节点移入回收站\n\
-         \x20 empty-trash          清空回收站并重放清理队列\n\
-         \x20 list-tree            列出作品树并返回计数\n\
-         \x20 search               按标题/工作文件路径搜索\n\
-         \x20 create-branch        从历史节点分叉新分支\n\
-         \x20 delete-branch        删除分支历史\n\
-         \x20 list-history         列出某 Artwork 的分支与节点计数\n\
-         \x20 create-board         为 Artwork 创建画板\n\
-         \x20 import-board-images  按路径导入画板图片\n\
-         \x20 create-board-stroke  创建一笔笔迹（几何来自 --geometry 或 --geometry-hex）\n\
-         \x20 create-board-strokes 按 --spec 清单批量创建笔迹\n\
-         \x20 read-board-strokes   读取整板笔迹载荷（回报条目数、字节数与摘要）\n\
-         \x20 scrub-board-dds      双向检查画板 DDS（缺失/损坏/孤儿）\n\
-         \x20 commit               提交分支工作文件\n\
-         \x20 restore              恢复历史节点到输出文件\n\
-         \x20 compact              精简中间历史节点\n\
-         \x20 checkpoint           为历史节点生成检查点\n\
-         \x20 scrub                全库校验历史链\n\
-         \x20 verify               重开仓库并做完整性与语义校验\n\
-         \x20 cleanup              重放待清理文件队列\n\
-         \x20 scan-unreferenced    扫描未引用文件（只报告）\n\
-         \x20 cleanup-unreferenced 确认清理未引用文件（--ids）\n\
-         \x20 scheduler-scan       只读探针：调度器候选扫描成本\n\
-         \x20 repository-backup    整仓灾备\n\
-         \x20 enter-publication    进入发布状态（固化最终成品）\n\
-         \x20 publish              认证签名发布（C2PA + TrustMark）\n\
-         \x20 cancel-publication   取消发布并回收仓库内副本\n\
-         \x20 decode-authenticity  回读 C2PA 声明与 TrustMark 绑定\n\
-         \x20 upgrade-repository   显式升级仓库到 v7（维护租约、暂存、原子提交、回退）\n\
-         \n\
-         common options:\n\
-         \x20 --workspace <dir>    作用域根目录；无头进程不读写其之外的路径\n\
-         \x20 --repository <dir>   作品仓库目录，默认 <workspace>/repository\n\
-         \x20 --models <dir>       TrustMark 模型目录，默认 resources/models\n\
-         \x20 --chunk-format <fmt> 新写入 ChunkFile 的格式（v1/v2），缺省 v2\n\
-         \x20 --result <file>      结构化 JSON 结果写入该文件\n\
-         \x20 --marker <file>      逐阶段追加阶段名，供测试决定何时干预\n\
-         \x20 --cancel-on-stdin    每个取消检查点写 marker 后阻塞等待 stdin 的\n\
-         \x20                      cancel/continue（EOF 视为取消）\n\
-         \x20 --projection-checkpoints 额外发投影重放的强杀/取消标记点（压测专用）\n\
-         \x20 --peak-memory <file> 结束时写入自身峰值内存\n",
-    );
-    // 子命令专用选项只在 --help 里概览，具体取值由调用方与 tests/ 保证。
-    text.push_str(
-        "\ncommand options:\n\
-         \x20 --title/--branch-title/--source/--parent   create-artwork/create-group\n\
-         \x20 --artwork/--history/--branch-title/--source create-branch\n\
-         \x20 --branch/--note/--commit-kind               commit/delete-branch\n\
-         \x20 --artwork                                  list-history\n\
-         \x20 --ids/--parent/--index                     move-node\n\
-         \x20 --ids                                      trash-node/cleanup/cleanup-unreferenced\n\
-         \x20 --query                                    search\n\
-         \x20 --history                                  restore/compact/checkpoint\n\
-         \x20 --output                                   restore\n\
-         \x20 --destination                              repository-backup\n\
-         \x20 --artwork/--title                          create-board\n\
-         \x20 --board/--revision/--paths                 import-board-images\n\
-         \x20 --board/--revision/--tool/--color/--stroke-width\n\
-         \x20 --width/--height/--center-x/--center-y     create-board-stroke\n\
-         \x20 --geometry/--geometry-hex                  create-board-stroke\n\
-         \x20 --board/--revision/--spec/--color          create-board-strokes\n\
-         \x20 --board                                    read-board-strokes\n\
-         \x20 --branch/--artifact                        enter-publication\n\
-         \x20 --branch/--output/--certificate/--key/--title/--creator\n\
-         \x20 --rights/--content/--algorithm/--trustmark/--regions\n\
-         \x20 --jpeg-quality/--background/--strength/--watermark-id\n\
-         \x20 --preview-cache-token/--timestamp-url      publish\n\
-         \x20 --branch                                    cancel-publication\n\
-         \x20 --input/--region                           decode-authenticity\n\
-         \x20 --upgrade-decision <status|build|rollback|continue>\n\
-         \x20                                             upgrade-repository（默认 build）\n\
-         \x20 --delete-old-version                       continue 时必须显式给出\n\
-         \x20 --take-over-expired-maintenance            接管过期的维护租约\n\
-         \x20 --cleanup-old-root                         自检通过后立即删除旧根库备份\n",
-    );
-    text
+fn usage() -> UiText {
+    keyed(keys::errors::headless::USAGE)
 }
 
 struct Options {
@@ -399,7 +328,7 @@ impl Options {
             .first()
             .filter(|value| !value.starts_with('-'))
             .cloned()
-            .ok_or_else(|| invalid_input("缺少子命令"))?;
+            .ok_or_else(|| invalid_input(keyed(keys::errors::headless::MISSING_SUBCOMMAND)))?;
         let mut values = HashMap::new();
         let mut cancel_on_stdin = false;
         let mut projection_checkpoints = false;
@@ -418,10 +347,17 @@ impl Options {
             }
             let key = argument
                 .strip_prefix("--")
-                .ok_or_else(|| invalid_input(format!("无法识别的参数：{argument}")))?
+                .ok_or_else(|| {
+                    invalid_input(
+                        keyed(keys::errors::headless::UNRECOGNIZED_ARGUMENT)
+                            .with_param("argument", &argument),
+                    )
+                })?
                 .to_owned();
             if !KNOWN.contains(&key.as_str()) {
-                return Err(invalid_input(format!("未知选项：{argument}")));
+                return Err(invalid_input(
+                    keyed(keys::errors::headless::UNKNOWN_OPTION).with_param("argument", &argument),
+                ));
             }
             // 升级的危险确认与接管开关是纯布尔标记，不接取值。
             if matches!(
@@ -435,7 +371,12 @@ impl Options {
             let value = args
                 .get(index + 1)
                 .filter(|value| !value.starts_with("--"))
-                .ok_or_else(|| invalid_input(format!("选项 {argument} 缺少取值")))?
+                .ok_or_else(|| {
+                    invalid_input(
+                        keyed(keys::errors::headless::OPTION_MISSING_VALUE)
+                            .with_param("option", &argument),
+                    )
+                })?
                 .clone();
             values.insert(key, value);
             index += 2;
@@ -443,20 +384,29 @@ impl Options {
 
         let workspace = values
             .get("workspace")
-            .ok_or_else(|| invalid_input("缺少 --workspace"))?
+            .ok_or_else(|| invalid_input(keyed(keys::errors::headless::MISSING_WORKSPACE)))?
             .clone();
         let workspace = PathBuf::from(workspace);
         if !workspace.is_dir() {
-            return Err(invalid_input("--workspace 必须是已存在的目录"));
+            return Err(invalid_input(keyed(
+                keys::errors::headless::WORKSPACE_NOT_DIRECTORY,
+            )));
         }
-        let workspace = workspace
-            .canonicalize()
-            .map_err(|error| io_error(format!("无法访问 --workspace：{error}")))?;
+        let workspace = workspace.canonicalize().map_err(|error| {
+            io_error(
+                keyed(keys::errors::headless::WORKSPACE_ACCESS_FAILED)
+                    .with_param("error", error.to_string()),
+            )
+        })?;
         let repository = match values.get("repository") {
             Some(value) => PathBuf::from(value),
             None => workspace.join("repository"),
         };
-        let repository = resolve_within(&workspace, &repository, "作品仓库")?;
+        let repository = resolve_within(
+            &workspace,
+            &repository,
+            keys::errors::headless::LABEL_REPOSITORY,
+        )?;
         // 模型目录是**资源**而不是工作区内的产物，因此不经过 `resolve_within`；默认值
         // 与 `lib.rs` 的候选之一一致，指向仓库内随源码分发的模型。
         let models = match values.get("models") {
@@ -470,9 +420,10 @@ impl Options {
             Some("v1") => Some(false),
             Some("v2") => Some(true),
             Some(other) => {
-                return Err(invalid_input(format!(
-                    "--chunk-format 只接受 v1/v2，收到 {other:?}"
-                )))
+                return Err(invalid_input(
+                    keyed(keys::errors::headless::INVALID_CHUNK_FORMAT)
+                        .with_param("format", format!("{other:?}")),
+                ))
             }
             None => None,
         };
@@ -497,8 +448,9 @@ impl Options {
     }
 
     fn require(&self, key: &str) -> Result<&str, AppError> {
-        self.value(key)
-            .ok_or_else(|| invalid_input(format!("缺少 --{key}")))
+        self.value(key).ok_or_else(|| {
+            invalid_input(keyed(keys::errors::headless::MISSING_OPTION).with_param("option", key))
+        })
     }
 
     /// 逗号分隔的标识/路径列表（`--ids`）。空值返回空表。
@@ -516,13 +468,13 @@ impl Options {
     }
 
     /// 解析一个必须位于工作区之内的路径参数，并校验其确实在工作区内。
-    fn path_within(&self, key: &str, label: &str) -> Result<PathBuf, AppError> {
+    fn path_within(&self, key: &str, label: UiKey) -> Result<PathBuf, AppError> {
         resolve_within(&self.workspace, Path::new(self.require(key)?), label)
     }
 
     /// 逗号分隔的路径列表（`--paths`）；每一项都必须位于工作区之内，与 `--source`
     /// 同样是无头进程的安全属性。空值返回空表。
-    fn path_list(&self, key: &str, label: &str) -> Result<Vec<String>, AppError> {
+    fn path_list(&self, key: &str, label: UiKey) -> Result<Vec<String>, AppError> {
         let Some(value) = self.value(key) else {
             return Ok(Vec::new());
         };
@@ -573,20 +525,24 @@ impl Options {
         match value.trim().to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" => Ok(true),
             "false" | "0" | "no" => Ok(false),
-            other => Err(invalid_input(format!(
-                "--{key} 只接受 true/false，收到 {other:?}"
-            ))),
+            other => Err(invalid_input(
+                keyed(keys::errors::headless::INVALID_FLAG)
+                    .with_param("option", key)
+                    .with_param("input", format!("{other:?}")),
+            )),
         }
     }
 
     /// 数值选项；缺省返回 `None`（由调用方决定默认值）。
     fn number<T: std::str::FromStr>(&self, key: &str) -> Result<Option<T>, AppError> {
         match self.value(key) {
-            Some(value) => value
-                .trim()
-                .parse::<T>()
-                .map(Some)
-                .map_err(|_| invalid_input(format!("--{key} 取值无效：{value:?}"))),
+            Some(value) => value.trim().parse::<T>().map(Some).map_err(|_| {
+                invalid_input(
+                    keyed(keys::errors::headless::INVALID_NUMBER)
+                        .with_param("option", key)
+                        .with_param("input", format!("{value:?}")),
+                )
+            }),
             None => Ok(None),
         }
     }
@@ -604,15 +560,21 @@ impl Options {
             }
             let parts = group.split(',').map(str::trim).collect::<Vec<_>>();
             if parts.len() != 4 {
-                return Err(invalid_input(format!(
-                    "--{key} 的每个区域必须形如 x,y,w,h，收到 {group:?}"
-                )));
+                return Err(invalid_input(
+                    keyed(keys::errors::headless::INVALID_REGION_SHAPE)
+                        .with_param("option", key)
+                        .with_param("region", format!("{group:?}")),
+                ));
             }
             let mut numbers = [0.0_f32; 4];
             for (slot, text) in numbers.iter_mut().zip(parts) {
-                *slot = text
-                    .parse::<f32>()
-                    .map_err(|_| invalid_input(format!("--{key} 的坐标无效：{text:?}")))?;
+                *slot = text.parse::<f32>().map_err(|_| {
+                    invalid_input(
+                        keyed(keys::errors::headless::INVALID_REGION_COORDINATE)
+                            .with_param("option", key)
+                            .with_param("coordinate", format!("{text:?}")),
+                    )
+                })?;
             }
             regions.push(authenticity::NormalizedRegion {
                 x: numbers[0],
@@ -636,27 +598,39 @@ struct HeadlessScope<'a> {
 
 impl PathAuthorization for HeadlessScope<'_> {
     fn is_path_authorized(&self, path: &Path) -> bool {
-        resolve_within(self.workspace, path, "授权路径").is_ok()
+        resolve_within(
+            self.workspace,
+            path,
+            keys::errors::headless::LABEL_AUTHORIZATION_PATH,
+        )
+        .is_ok()
     }
 }
 
 /// 把路径解析到 `workspace` 之内：不存在的路径按「最近的已存在祖先 + 剩余后缀」
 /// 解析，因此新建仓库、新建输出目录也适用。这是无头进程的真实安全属性——
 /// 它无法读写工作区之外的路径。
-fn resolve_within(workspace: &Path, path: &Path, label: &str) -> Result<PathBuf, AppError> {
+fn resolve_within(workspace: &Path, path: &Path, label: UiKey) -> Result<PathBuf, AppError> {
+    let label_text = keyed(label);
+    let with_label = |key: UiKey| keyed(key).with_text_param("label", &label_text);
     if !path.is_absolute() {
-        return Err(invalid_input(format!("{label}必须使用绝对路径")));
+        return Err(invalid_input(with_label(
+            keys::errors::headless::PATH_NOT_ABSOLUTE,
+        )));
     }
     let existing = path
         .ancestors()
         .find(|candidate| candidate.exists())
-        .ok_or_else(|| invalid_input(format!("无法解析{label}")))?;
-    let canonical = existing
-        .canonicalize()
-        .map_err(|error| io_error(format!("无法访问{label}：{error}")))?;
+        .ok_or_else(|| invalid_input(with_label(keys::errors::headless::PATH_RESOLVE_FAILED)))?;
+    let canonical = existing.canonicalize().map_err(|error| {
+        io_error(
+            with_label(keys::errors::headless::PATH_ACCESS_FAILED)
+                .with_param("error", error.to_string()),
+        )
+    })?;
     let suffix = path
         .strip_prefix(existing)
-        .map_err(|_| invalid_input(format!("无法解析{label}")))?;
+        .map_err(|_| invalid_input(with_label(keys::errors::headless::PATH_RESOLVE_FAILED)))?;
     // `join("")` 会追加一个尾部分隔符，把「已存在的那个祖先就是目标本身」的情况
     // 变成 `...\file\`，因此空后缀必须原样返回。
     let resolved = if suffix.as_os_str().is_empty() {
@@ -665,7 +639,9 @@ fn resolve_within(workspace: &Path, path: &Path, label: &str) -> Result<PathBuf,
         canonical.join(suffix)
     };
     if !resolved.starts_with(workspace) {
-        return Err(invalid_input(format!("{label}必须位于 --workspace 之内")));
+        return Err(invalid_input(with_label(
+            keys::errors::headless::PATH_OUTSIDE_WORKSPACE,
+        )));
     }
     Ok(resolved)
 }
@@ -701,15 +677,24 @@ impl Interlock {
         let marker = match options.marker.as_deref() {
             Some(path) => {
                 if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|error| io_error(format!("无法创建阶段标记目录：{error}")))?;
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        io_error(
+                            keyed(keys::errors::headless::MARKER_DIR_CREATE_FAILED)
+                                .with_param("error", error.to_string()),
+                        )
+                    })?;
                 }
                 Some(Mutex::new(
                     OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(path)
-                        .map_err(|error| io_error(format!("无法打开阶段标记文件：{error}")))?,
+                        .map_err(|error| {
+                            io_error(
+                                keyed(keys::errors::headless::MARKER_FILE_OPEN_FAILED)
+                                    .with_param("error", error.to_string()),
+                            )
+                        })?,
                 ))
             }
             None => None,
@@ -908,7 +893,10 @@ fn dispatch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Comma
         "cancel-publication" => cancel_publication(options, runtime),
         "decode-authenticity" => decode_authenticity(options, runtime),
         "upgrade-repository" => upgrade_repository(options, runtime),
-        other => Err(invalid_input(format!("未知子命令：{other}")).into()),
+        other => Err(invalid_input(
+            keyed(keys::errors::headless::UNKNOWN_SUBCOMMAND).with_param("command", other),
+        )
+        .into()),
     }
 }
 
@@ -931,11 +919,11 @@ fn preflight(options: &Options) -> Result<(), AppError> {
     if let Ok(version) = crate::storage::repository_schema_version(&options.repository) {
         let current = library::current_schema_version();
         if version < current {
-            return Err(legacy_app_error(
+            return Err(AppError::with_text(
                 ErrorCode::RepositoryNeedsUpgrade,
-                format!(
-                    "作品仓库是 v{version}，需要先升级到 v{current}；请运行显式命令 upgrade-repository"
-                ),
+                keyed(keys::errors::headless::REPOSITORY_NEEDS_UPGRADE)
+                    .with_param("version", version)
+                    .with_param("current", current),
             ));
         }
     }
@@ -972,8 +960,7 @@ fn upgrade_repository(options: &Options, runtime: &HeadlessRuntime) -> Result<Va
         report.migrated.len(),
         report.failed.len()
     );
-    let value = serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化升级结果：{error}")))?;
+    let value = serde_json::to_value(&report).map_err(serialize_failed)?;
     if report.status == library::upgrade::UpgradeStatus::DecisionRequired {
         let error = AppError::upgrade_decision_required(
             keys::errors::headless::upgrade_repository::DECISION_REQUIRED,
@@ -987,8 +974,12 @@ fn upgrade_repository(options: &Options, runtime: &HeadlessRuntime) -> Result<Va
 fn init_repository(options: &Options) -> Result<Value, CommandError> {
     // 建库也是写操作：先让目录存在并取得 owner lock，避免两个进程同时初始化。
     if !options.repository.exists() {
-        std::fs::create_dir_all(&options.repository)
-            .map_err(|error| io_error(format!("无法创建作品仓库目录：{error}")))?;
+        std::fs::create_dir_all(&options.repository).map_err(|error| {
+            io_error(
+                keyed(keys::errors::headless::REPOSITORY_DIR_CREATE_FAILED)
+                    .with_param("error", error.to_string()),
+            )
+        })?;
     }
     let _owner = repository_lock::RepositoryOwnerLock::acquire(
         &options.repository,
@@ -1009,7 +1000,7 @@ fn init_repository(options: &Options) -> Result<Value, CommandError> {
 fn create_artwork(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let title = options.require("title")?;
     let branch_title = options.require("branch-title")?;
-    let source = options.path_within("source", "分支工作文件")?;
+    let source = options.path_within("source", keys::common::label::BRANCH_WORK_FILE)?;
     let created = runtime.run(OperationDomain::Library, |context| {
         usecases::library::create_artwork_created(
             context,
@@ -1043,12 +1034,15 @@ fn create_group(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, C
 fn move_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let ids = options.id_list();
     if ids.is_empty() {
-        return Err(invalid_input("move-node 需要 --ids").into());
+        return Err(invalid_input(keyed(keys::errors::headless::MOVE_NODE_REQUIRES_IDS)).into());
     }
     let index = match options.value("index") {
-        Some(value) => value
-            .parse::<u32>()
-            .map_err(|_| invalid_input(format!("--index 必须是整数，收到 {value:?}")))?,
+        Some(value) => value.parse::<u32>().map_err(|_| {
+            invalid_input(
+                keyed(keys::errors::headless::INVALID_INDEX)
+                    .with_param("input", format!("{value:?}")),
+            )
+        })?,
         None => 0,
     };
     let request = library::MoveLibraryNodesRequest {
@@ -1068,7 +1062,7 @@ fn move_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Comm
 fn trash_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let ids = options.id_list();
     if ids.is_empty() {
-        return Err(invalid_input("trash-node 需要 --ids").into());
+        return Err(invalid_input(keyed(keys::errors::headless::TRASH_NODE_REQUIRES_IDS)).into());
     }
     let tree = runtime.run(OperationDomain::Library, |context| {
         usecases::library::trash_nodes(context, ids)
@@ -1084,16 +1078,14 @@ fn empty_trash(runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let report = runtime.run(OperationDomain::Library, |context| {
         usecases::library::empty_trash(context, Vec::new())
     })?;
-    Ok(serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化清理结果：{error}")))?)
+    Ok(serde_json::to_value(&report).map_err(serialize_failed)?)
 }
 
 fn list_tree(runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let tree = runtime.run(OperationDomain::Library, |context| {
         usecases::library::list_tree(context)
     })?;
-    let mut value = serde_json::to_value(&tree)
-        .map_err(|error| internal_error(format!("无法序列化作品树：{error}")))?;
+    let mut value = serde_json::to_value(&tree).map_err(serialize_failed)?;
     if let Some(object) = value.as_object_mut() {
         object.insert("nodeCount".into(), json!(count_tree_nodes(&tree.nodes)));
     }
@@ -1124,7 +1116,7 @@ fn create_branch(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, 
     let artwork_id = options.require("artwork")?;
     let from_history_id = options.require("history")?;
     let title = options.require("branch-title")?;
-    let source = options.path_within("source", "分支工作文件")?;
+    let source = options.path_within("source", keys::common::label::BRANCH_WORK_FILE)?;
     let branch_id = runtime.run(OperationDomain::History, |context| {
         usecases::history::create_branch_created(
             context,
@@ -1182,9 +1174,11 @@ fn import_board_images(
     let artwork_id = artwork_id_option(options)?;
     let board_id = board_id_option(options)?;
     let revision = options.require("revision")?;
-    let paths = options.path_list("paths", "画板导入源图")?;
+    let paths = options.path_list("paths", keys::errors::headless::LABEL_BOARD_IMPORT_SOURCE)?;
     if paths.is_empty() {
-        return Err(invalid_input("import-board-images 需要 --paths").into());
+        return Err(
+            invalid_input(keyed(keys::errors::headless::IMPORT_IMAGES_REQUIRES_PATHS)).into(),
+        );
     }
     let (view, image_ids) = runtime.run(OperationDomain::PinBoard, |context| {
         usecases::pin_board::import_images(
@@ -1201,8 +1195,7 @@ fn import_board_images(
             || false,
         )
     })?;
-    let view = serde_json::to_value(&view)
-        .map_err(|error| internal_error(format!("无法序列化画板视图：{error}")))?;
+    let view = serde_json::to_value(&view).map_err(serialize_failed)?;
     let revision = view
         .get("revision")
         .and_then(Value::as_str)
@@ -1307,9 +1300,12 @@ fn create_board_strokes(
     let board_id = board_id_option(options)?;
     let revision = options.require("revision")?;
     let color = options.value("color").unwrap_or("#e5484d");
-    let spec_path = options.path_within("spec", "笔迹清单")?;
-    let spec = std::fs::read(&spec_path)
-        .map_err(|error| invalid_input(format!("无法读取 --spec：{error}")))?;
+    let spec_path = options.path_within("spec", keys::errors::headless::LABEL_STROKE_SPEC)?;
+    let spec = std::fs::read(&spec_path).map_err(|error| {
+        invalid_input(
+            keyed(keys::errors::headless::SPEC_READ_FAILED).with_param("error", error.to_string()),
+        )
+    })?;
     let records = parse_stroke_spec(&spec)?;
     let strokes = records
         .iter()
@@ -1370,10 +1366,10 @@ fn artwork_id_option(options: &Options) -> Result<&str, AppError> {
 /// 解析 `--board`：所有画板子命令共用同一条错误文案。
 fn board_id_option(options: &Options) -> Result<i64, AppError> {
     options.require("board")?.parse::<i64>().map_err(|_| {
-        invalid_input(format!(
-            "--board 必须是整数，收到 {:?}",
-            options.value("board")
-        ))
+        invalid_input(
+            keyed(keys::errors::headless::BOARD_MUST_BE_INTEGER)
+                .with_param("input", format!("{:?}", options.value("board"))),
+        )
     })
 }
 
@@ -1382,14 +1378,23 @@ fn board_id_option(options: &Options) -> Result<i64, AppError> {
 fn geometry_option(options: &Options) -> Result<Vec<u8>, AppError> {
     match options.value("geometry") {
         Some(_) => {
-            let path = options.path_within("geometry", "笔迹几何")?;
-            std::fs::read(&path)
-                .map_err(|error| invalid_input(format!("无法读取 --geometry：{error}")))
+            let path =
+                options.path_within("geometry", keys::errors::headless::LABEL_STROKE_GEOMETRY)?;
+            std::fs::read(&path).map_err(|error| {
+                invalid_input(
+                    keyed(keys::errors::headless::GEOMETRY_READ_FAILED)
+                        .with_param("error", error.to_string()),
+                )
+            })
         }
         None => {
             let hex = options.require("geometry-hex")?;
-            hex::decode(hex.trim())
-                .map_err(|error| invalid_input(format!("--geometry-hex 无效：{error}")))
+            hex::decode(hex.trim()).map_err(|error| {
+                invalid_input(
+                    keyed(keys::errors::headless::GEOMETRY_HEX_INVALID)
+                        .with_param("error", error.to_string()),
+                )
+            })
         }
     }
 }
@@ -1407,13 +1412,16 @@ struct StrokeSpecRecord {
 
 /// 解析批量清单。长度不符、条目数越界一律明确拒绝，不做宽容截断。
 fn parse_stroke_spec(spec: &[u8]) -> Result<Vec<StrokeSpecRecord>, AppError> {
-    let invalid = |message: &str| invalid_input(message.to_owned());
     if spec.len() < 4 {
-        return Err(invalid("--spec 不完整"));
+        return Err(invalid_input(keyed(
+            keys::errors::headless::SPEC_INCOMPLETE,
+        )));
     }
     let count = u32::from_le_bytes(spec[0..4].try_into().unwrap_or_default()) as usize;
     if count == 0 || count > crate::pin_board::contracts::MAX_BOARD_ITEMS {
-        return Err(invalid("--spec 的条目数超出范围"));
+        return Err(invalid_input(keyed(
+            keys::errors::headless::SPEC_COUNT_OUT_OF_RANGE,
+        )));
     }
     let mut offset = 4;
     let mut records = Vec::with_capacity(count);
@@ -1421,7 +1429,9 @@ fn parse_stroke_spec(spec: &[u8]) -> Result<Vec<StrokeSpecRecord>, AppError> {
         // u8 tool + 5 × f32 + u32 geometryLen
         const HEADER: usize = 1 + 4 * 5 + 4;
         if offset + HEADER > spec.len() {
-            return Err(invalid("--spec 不完整"));
+            return Err(invalid_input(keyed(
+                keys::errors::headless::SPEC_INCOMPLETE,
+            )));
         }
         let tool = spec[offset];
         let float_at =
@@ -1438,7 +1448,9 @@ fn parse_stroke_spec(spec: &[u8]) -> Result<Vec<StrokeSpecRecord>, AppError> {
         ) as usize;
         offset += HEADER;
         if geometry_len > spec.len() - offset {
-            return Err(invalid("--spec 的几何长度越界"));
+            return Err(invalid_input(keyed(
+                keys::errors::headless::SPEC_GEOMETRY_LENGTH_OUT_OF_RANGE,
+            )));
         }
         records.push(StrokeSpecRecord {
             tool,
@@ -1452,7 +1464,9 @@ fn parse_stroke_spec(spec: &[u8]) -> Result<Vec<StrokeSpecRecord>, AppError> {
         offset += geometry_len;
     }
     if offset != spec.len() {
-        return Err(invalid("--spec 有多余字节"));
+        return Err(invalid_input(keyed(
+            keys::errors::headless::SPEC_TRAILING_BYTES,
+        )));
     }
     Ok(records)
 }
@@ -1475,7 +1489,7 @@ fn commit(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Command
 fn restore_node(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let artwork_id = artwork_id_option(options)?;
     let history_id = options.require("history")?;
-    let output = options.path_within("output", "恢复输出")?;
+    let output = options.path_within("output", keys::errors::headless::LABEL_RESTORE_OUTPUT)?;
     let output = output.to_string_lossy().into_owned();
     let path = runtime.run(OperationDomain::Backup, |context| {
         usecases::backup::restore(context, artwork_id, history_id, &output)
@@ -1543,8 +1557,7 @@ fn cleanup_queue(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, 
     let report = runtime.run(OperationDomain::Cleanup, |context| {
         usecases::cleanup::retry_pending(context, &ids)
     })?;
-    Ok(serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化清理结果：{error}")))?)
+    Ok(serde_json::to_value(&report).map_err(serialize_failed)?)
 }
 
 /// 扫描未引用文件（崩溃孤儿、手工复制或历史迁移遗留）。只报告、不删除——与 GUI 的
@@ -1575,16 +1588,18 @@ fn cleanup_unreferenced(
     let report = runtime.run(OperationDomain::Cleanup, |context| {
         usecases::cleanup::cleanup_unreferenced(context, &paths)
     })?;
-    Ok(serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化清理结果：{error}")))?)
+    Ok(serde_json::to_value(&report).map_err(serialize_failed)?)
 }
 
 fn repository_backup(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
-    let destination = options.path_within("destination", "备份保存目录")?;
+    let destination = options.path_within(
+        "destination",
+        keys::errors::headless::LABEL_BACKUP_DESTINATION,
+    )?;
     authenticity::ensure_dialog_authorized(
         &options.authorization_scope(),
         &destination,
-        "备份保存目录",
+        keyed(keys::errors::headless::LABEL_BACKUP_DESTINATION),
     )?;
     let report = runtime.run(OperationDomain::Maintenance, |context| {
         usecases::backup::create_repository_backup(
@@ -1593,8 +1608,7 @@ fn repository_backup(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
             &crate::backup::RepositoryBackupOptions::default(),
         )
     })?;
-    Ok(serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化备份结果：{error}")))?)
+    Ok(serde_json::to_value(&report).map_err(serialize_failed)?)
 }
 
 /// 进入发布状态。与 GUI 的 `enter_branch_publication` 走同一批领域调用：
@@ -1604,8 +1618,12 @@ fn repository_backup(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
 fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch")?;
-    let artifact = options.path_within("artifact", "最终成品")?;
-    authenticity::ensure_dialog_authorized(&options.authorization_scope(), &artifact, "最终成品")?;
+    let artifact = options.path_within("artifact", keys::common::label::FINAL_ARTIFACT)?;
+    authenticity::ensure_dialog_authorized(
+        &options.authorization_scope(),
+        &artifact,
+        keyed(keys::common::label::FINAL_ARTIFACT),
+    )?;
     let request = authenticity::EnterPublicationRequest {
         artwork_id: artwork_id.to_owned(),
         branch_id: branch_id.to_owned(),
@@ -1615,8 +1633,7 @@ fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
     let publication = runtime.run(OperationDomain::Authenticity, |context| {
         usecases::authenticity::enter_publication(context, &state, request)
     })?;
-    Ok(serde_json::to_value(&publication)
-        .map_err(|error| internal_error(format!("无法序列化发布状态：{error}")))?)
+    Ok(serde_json::to_value(&publication).map_err(serialize_failed)?)
 }
 
 /// 认证签名发布。与 GUI 的 `publish_branch_artifact` 走同一领域函数
@@ -1626,14 +1643,26 @@ fn enter_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Val
 fn publish(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, CommandError> {
     let artwork_id = artwork_id_option(options)?;
     let branch_id = options.require("branch")?;
-    let output = options.path_within("output", "发布输出路径")?;
-    let certificate = options.path_within("certificate", "证书链")?;
-    let key_path = options.path_within("key", "私钥")?;
+    let output = options.path_within("output", keys::common::label::PUBLISH_OUTPUT)?;
+    let certificate = options.path_within("certificate", keys::common::label::CERTIFICATE_CHAIN)?;
+    let key_path = options.path_within("key", keys::errors::headless::LABEL_PRIVATE_KEY)?;
     let scope = options.authorization_scope();
-    authenticity::ensure_dialog_authorized(&scope, &output, "发布输出路径")?;
-    authenticity::ensure_dialog_authorized(&scope, &certificate, "证书链")?;
-    let private_key = std::fs::read_to_string(&key_path)
-        .map_err(|error| io_error(format!("无法读取私钥：{error}")))?;
+    authenticity::ensure_dialog_authorized(
+        &scope,
+        &output,
+        keyed(keys::common::label::PUBLISH_OUTPUT),
+    )?;
+    authenticity::ensure_dialog_authorized(
+        &scope,
+        &certificate,
+        keyed(keys::common::label::CERTIFICATE_CHAIN),
+    )?;
+    let private_key = std::fs::read_to_string(&key_path).map_err(|error| {
+        io_error(
+            keyed(keys::errors::headless::PRIVATE_KEY_READ_FAILED)
+                .with_param("error", error.to_string()),
+        )
+    })?;
     let config = authenticity::CertificationConfig {
         branch_id: branch_id.to_owned(),
         title: options.require("title")?.to_owned(),
@@ -1663,8 +1692,7 @@ fn publish(options: &Options, runtime: &HeadlessRuntime) -> Result<Value, Comman
     let result = runtime.run(OperationDomain::Authenticity, |context| {
         usecases::authenticity::publish(context, &state, request)
     })?;
-    Ok(serde_json::to_value(&result)
-        .map_err(|error| internal_error(format!("无法序列化发布结果：{error}")))?)
+    Ok(serde_json::to_value(&result).map_err(serialize_failed)?)
 }
 
 /// 取消发布并回收仓库内副本。与 GUI 的 `cancel_branch_publication` 走同一批调用：
@@ -1677,8 +1705,7 @@ fn cancel_publication(options: &Options, runtime: &HeadlessRuntime) -> Result<Va
     let report = runtime.run(OperationDomain::Authenticity, |context| {
         usecases::authenticity::cancel_publication(context, artwork_id, branch_id)
     })?;
-    Ok(serde_json::to_value(&report)
-        .map_err(|error| internal_error(format!("无法序列化清理结果：{error}")))?)
+    Ok(serde_json::to_value(&report).map_err(serialize_failed)?)
 }
 
 /// 回读认证。与 GUI 的 `decode_authenticity` 走同一领域函数 `authenticity::decode`：
@@ -1687,8 +1714,12 @@ fn decode_authenticity(
     options: &Options,
     runtime: &HeadlessRuntime,
 ) -> Result<Value, CommandError> {
-    let input = options.path_within("input", "待识别图片")?;
-    authenticity::ensure_dialog_authorized(&options.authorization_scope(), &input, "待识别图片")?;
+    let input = options.path_within("input", keys::common::label::INPUT_IMAGE)?;
+    authenticity::ensure_dialog_authorized(
+        &options.authorization_scope(),
+        &input,
+        keyed(keys::common::label::INPUT_IMAGE),
+    )?;
     let request = authenticity::DecodeRequest {
         input_path: input.to_string_lossy().into_owned(),
         region: options.regions("region")?.into_iter().next(),
@@ -1697,6 +1728,5 @@ fn decode_authenticity(
     let result = runtime.run(OperationDomain::Authenticity, |context| {
         usecases::authenticity::decode(context, &state, request)
     })?;
-    Ok(serde_json::to_value(&result)
-        .map_err(|error| internal_error(format!("无法序列化识别结果：{error}")))?)
+    Ok(serde_json::to_value(&result).map_err(serialize_failed)?)
 }

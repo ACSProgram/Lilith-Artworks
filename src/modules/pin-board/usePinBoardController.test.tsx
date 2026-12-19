@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_EVENT_VERSION, type AppEvent } from "../../shared/appEvents";
@@ -233,7 +234,7 @@ describe("usePinBoardController", () => {
       await pending;
     });
     expect(result.current.transferProgress).toBeNull();
-    expect(result.current.status).toBe("已导入 1 张图片");
+    expect(result.current.status).toBe(t("pin-board.transfer.imported-count", { count: 1 }));
   });
 
   it("issues the import with the revision its own save produced", async () => {
@@ -271,7 +272,7 @@ describe("usePinBoardController", () => {
       await pending;
     });
     expect(renderer.applyMutationResult).toHaveBeenCalledWith(view, [10]);
-    expect(result.current.status).toBe("已导入 1 张图片");
+    expect(result.current.status).toBe(t("pin-board.transfer.imported-count", { count: 1 }));
   });
 
   it("refuses the import when the board changed before the command", async () => {
@@ -308,7 +309,7 @@ describe("usePinBoardController", () => {
       await pending;
     });
     expect(api.importPinBoardImages).not.toHaveBeenCalled();
-    expect(result.current.status).toBe("画板已切换，本次操作未执行");
+    expect(result.current.status).toBe(t("pin-board.transfer.board-changed-skip"));
   });
 
   it("refuses a paste while an import is writing", async () => {
@@ -338,7 +339,7 @@ describe("usePinBoardController", () => {
       result.current.pasteItems();
     });
     expect(api.pastePinBoardItems).not.toHaveBeenCalled();
-    expect(result.current.status).toBe("画板正在导入或导出，稍后再粘贴");
+    expect(result.current.status).toBe(t("pin-board.status.paste-busy"));
 
     await act(async () => {
       imported.resolve({ view, itemIds: [10] });
@@ -374,7 +375,7 @@ describe("usePinBoardController", () => {
     });
     await waitFor(() => expect(renderer.setTransferLocked).toHaveBeenLastCalledWith(false));
     expect(renderer.applyMutationResult).toHaveBeenCalledWith(view, [10]);
-    expect(result.current.status).toBe("已粘贴 1 个条目");
+    expect(result.current.status).toBe(t("pin-board.status.pasted-items", { count: 1 }));
   });
 
   it("lets a queued stroke land before the import starts writing", async () => {
@@ -508,7 +509,9 @@ describe("usePinBoardController", () => {
     });
     // 画布已经在另一块画板上：不把结果贴过去，只说明它落在哪。
     expect(renderer.applyMutationResult).not.toHaveBeenCalled();
-    expect(result.current.status).toBe("已导入 1 张图片（画板已切换，结果保存在原画板）");
+    expect(result.current.status).toBe(t("pin-board.transfer.result-other-board", {
+      message: t("pin-board.transfer.imported-count", { count: 1 }),
+    }));
   });
 
   it("advances the revision ledger when an import lands on another board", async () => {

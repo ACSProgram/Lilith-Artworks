@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { RuntimeProgressProvider } from "./RuntimeProgressProvider";
@@ -28,9 +29,9 @@ function CancelWithoutTarget() {
   const { cancel, refresh, runtime } = useRuntimeProgress();
   return <>
     <span>{runtime.tasks?.[0]?.operationId}</span>
-    <button type="button" onClick={() => void refresh()}>刷新</button>
-    <button type="button" onClick={() => void cancel(null)}>取消空目标</button>
-    <button type="button" onClick={() => void cancel()}>取消未指定目标</button>
+    <button type="button" onClick={() => void refresh()}>{t("app.storage.refresh")}</button>
+    <button type="button" data-testid="cancel-null" onClick={() => void cancel(null)}>cancel null</button>
+    <button type="button" data-testid="cancel-undefined" onClick={() => void cancel()}>cancel undefined</button>
   </>;
 }
 
@@ -42,11 +43,11 @@ describe("RuntimeProgressProvider cancellation routing", () => {
       </RuntimeProgressProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.storage.refresh") }));
     await waitFor(() => expect(screen.getByText("unrelated-operation")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: "取消空目标" }));
-    fireEvent.click(screen.getByRole("button", { name: "取消未指定目标" }));
+    fireEvent.click(screen.getByRole("button", { name: "cancel null" }));
+    fireEvent.click(screen.getByRole("button", { name: "cancel undefined" }));
 
     expect(appApi.cancelBackupOperation).not.toHaveBeenCalled();
   });

@@ -235,13 +235,15 @@ fn collect_board_dds_files(root: &Path, files: &mut Vec<String>) -> Result<(), A
         };
         for board in board_entries {
             let board = board.map_err(|error| {
-                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_2)
-                    .with_param("error", error)
+                AppError::io(
+                    keys::errors::pin_board::contracts::scan_candidates::READ_BOARD_ENTRY_FAILED,
+                )
+                .with_param("error", error)
             })?;
             if !board
                 .file_type()
                 .map_err(|error| {
-                    AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_3)
+                    AppError::io(keys::errors::pin_board::contracts::scan_candidates::READ_BOARD_ENTRY_TYPE_FAILED)
                         .with_param("error", error)
                 })?
                 .is_dir()
@@ -262,18 +264,18 @@ fn collect_dds_in_directory(
 ) -> Result<(), AppError> {
     let entries = fs::read_dir(directory).map_err(|error| {
         AppError::io(keys::errors::pin_board::scrub::COLLECT_DDS_IN_DIRECTORY)
-            .with_param("value", directory.display())
+            .with_param("path", directory.display())
             .with_param("error", error)
     })?;
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::MSG_2)
+            AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::READ_BOARD_IMAGE_FOLDER_FAILED)
                 .with_param("error", error)
         })?;
         if !entry
             .file_type()
             .map_err(|error| {
-                AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::MSG_3)
+                AppError::io(keys::errors::pin_board::scrub::collect_dds_in_directory::READ_BOARD_IMAGE_ENTRY_TYPE_FAILED)
                     .with_param("error", error)
             })?
             .is_file()

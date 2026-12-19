@@ -14,9 +14,9 @@
 | 分支、提交、创建分支、恢复、精简、检查点、节点缩略图 | `docs/modules/history-and-backup.md` | `src/modules/history/`、`src-tauri/src/history/`（含根库每作品调度摘要 `schedule_summary.rs`）、`src-tauri/src/backup/`、`src-tauri/src/preview/` |
 | 文件清理账本与两库清理队列（待清理条目、垃圾扫描、确认清理） | `docs/modules/history-and-backup.md` 的「上下文入口」与「模块边界」 | `src-tauri/src/cleanup.rs`（含根库 `cleanup_dirty` 标记） |
 | 命令执行底座：协调器锁序、长任务配额、定向取消、typed 错误分类 | `docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/app/command_runtime/` |
-| 错误契约、i18n 文案表与生成 key 索引 | `docs/guides/i18n.md`、`docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/error.rs`、`src-tauri/src/i18n/`、`src-tauri/src/app/command_runtime/error.rs`、`locales/`、`tools/ci/gen-i18n-keys.mjs`、`tools/ci/check-i18n.mjs` |
+| 错误契约、i18n 文案表与生成 key 索引 | `docs/guides/i18n.md`、`docs/architecture/overview.md` 的「命令执行底座」 | `src-tauri/src/error.rs`、`src-tauri/src/i18n/`、`src-tauri/src/app/command_runtime/error.rs`、`locales/`、`tools/ci/gen-i18n-keys.mjs`、`tools/ci/check-i18n.mjs`（规则模块在 `tools/ci/i18n/`） |
 | 界面语言设置、托盘多语言、新增文案 key、加一门语言、目标语言译文与字体 | `docs/guides/i18n.md`（日文用词另读 `docs/guides/i18n-ja.md`） | `src-tauri/src/i18n/`、`src-tauri/src/platform/locale.rs`、`src-tauri/src/app/settings/`、`src/shared/i18n/`、`src/app/useSettingsController.ts`、`src/app/AppRuntimeProvider.tsx`、`locales/`、`src/styles/index.css` |
-| 改界面文案的措辞、统一术语、润色中文或核对英日译文 | `docs/guides/i18n-zh.md`（中文句式与三语术语主表，术语冲突以它为准）、`docs/guides/i18n-ja.md` | `locales/zh-CN/`、`locales/en-US/`、`locales/ja-JP/`、`tools/ci/check-i18n.mjs` |
+| 改界面文案的措辞、统一术语、润色中文或核对英日译文 | `docs/guides/i18n-zh.md`（中文句式与三语术语主表，术语冲突以它为准）、`docs/guides/i18n-ja.md` | `locales/zh-CN/`、`locales/en-US/`、`locales/ja-JP/`、`tools/ci/check-i18n.mjs`（规则模块在 `tools/ci/i18n/`） |
 | 跨模块中立契约：引用清单与灾备完整性 provider | `docs/architecture/overview.md` 的跨模块旁路说明 | `src-tauri/src/contracts/` |
 | 无界面命令行入口（headless，仅压力测试调用真实可执行文件） | `docs/architecture/overview.md` 的无界面入口段、`docs/guides/validation.md` 的「压力测试」 | `src-tauri/src/headless.rs`、`src-tauri/src/stage_markers.rs`（检查点阶段 id） |
 | 发布、成品、C2PA、TrustMark、识别 | `docs/modules/authenticity.md` | `src/modules/authenticity/`、`src-tauri/src/authenticity/` |

@@ -100,6 +100,7 @@
   "app.startup.new-repository-description": "確定後、この場所に v7 リポジトリを新規作成します（作品ごとに 1 つのデータベース）、データベースと artworks、temp フォルダのみ作成します",
   "app.startup.no-address-description": "作品ツリー、分岐履歴、素材ボード、認証レコードを保存するフォルダを選択してください、既存の旧バージョンリポジトリにはまずアップグレードの説明が表示されます",
   "app.startup.non-repository-description": "選択したフォルダは空ではなく、読み込める作品データベースがありません、無関係なフォルダに作品を書き込まないよう、ここではその場に新規作成しません",
+  "app.startup.old-version-title": "スキーマ v{version} → v{targetVersion}",
   "app.startup.old-version-description": "アップグレードでは一時コピーに新しいデータベースを構築し、確定前は旧リポジトリが常に利用可能です、成功後は旧バージョンのソフトでこのリポジトリを開けなくなります、旧ルートデータベースは初回起動時のセルフチェックに合格するまで保持されます",
   "app.startup.path-not-directory-description": "フォルダを選択するか、別の場所を選んでください",
   "app.startup.pending-before-commit": "確定前",

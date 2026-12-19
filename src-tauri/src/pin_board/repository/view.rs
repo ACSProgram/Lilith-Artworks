@@ -123,19 +123,19 @@ pub(super) fn validate_text_payload(
     }
     if text.chars().count() > MAX_TEXT_CHARS {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_text_payload::MSG_2,
+            keys::errors::pin_board::repository::view::validate_text_payload::TEXT_TOO_LONG,
         )
         .with_param("MAX_TEXT_CHARS", MAX_TEXT_CHARS));
     }
     if !font_size.is_finite() || font_size <= 0.0 || font_size > 1000.0 {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_text_payload::MSG_3,
+            keys::errors::pin_board::repository::view::validate_text_payload::TEXT_FONT_SIZE_INVALID,
         ));
     }
     let color = stroke::normalise_hex_color(color, keys::common::label::TEXT)?;
     if !matches!(align, "left" | "center" | "right") {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_text_payload::MSG_4,
+            keys::errors::pin_board::repository::view::validate_text_payload::TEXT_ALIGNMENT_INVALID,
         ));
     }
     if !measured_width.is_finite()
@@ -146,7 +146,7 @@ pub(super) fn validate_text_payload(
         || measured_height > MAX_TEXT_MEASURE_DIMENSION
     {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_text_payload::MSG_5,
+            keys::errors::pin_board::repository::view::validate_text_payload::TEXT_SIZE_LIMIT_EXCEEDED,
         ));
     }
     Ok(color)
@@ -327,19 +327,19 @@ pub(super) fn current_states(
                 .map_err(|error| AppError::invalid_input(keys::errors::pin_board::repository::view::CURRENT_STATES).with_param("error", error))?;
             let (width, height, text, stroke) = match *kind {
                 ITEM_KIND_BITMAP => {
-                    let width = row.bitmap_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_2))?;
-                    let height = row.bitmap_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_2))?;
+                    let width = row.bitmap_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::IMAGE_SIZE_MISSING))?;
+                    let height = row.bitmap_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::IMAGE_SIZE_MISSING))?;
                     (width, height, None, None)
                 }
                 ITEM_KIND_TEXT => {
-                    let width = row.text_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_3))?;
-                    let height = row.text_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_3))?;
+                    let width = row.text_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_METRICS_MISSING))?;
+                    let height = row.text_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_METRICS_MISSING))?;
                     let payload = TextPayload {
-                        text: row.text.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_4))?,
-                        font_family: row.font_family.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_5))?,
-                        font_size: row.font_size.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_6))?,
-                        color: row.text_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_7))?,
-                        align: row.align.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_8))?,
+                        text: row.text.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_CONTENT_MISSING))?,
+                        font_family: row.font_family.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_FONT_MISSING))?,
+                        font_size: row.font_size.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_FONT_SIZE_MISSING))?,
+                        color: row.text_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_COLOR_MISSING))?,
+                        align: row.align.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::TEXT_ALIGNMENT_MISSING))?,
                         // 三列自 v7 起 NOT NULL；读到 NULL 只可能来自外部改库，
                         // 按常规体处理而不是让整块画板打不开。
                         style: TextStyle {
@@ -351,23 +351,23 @@ pub(super) fn current_states(
                     (width, height, Some(payload), None)
                 }
                 ITEM_KIND_STROKE => {
-                    let width = row.stroke_box_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_9))?;
-                    let height = row.stroke_box_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_10))?;
+                    let width = row.stroke_box_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::STROKE_BOUNDING_WIDTH_MISSING))?;
+                    let height = row.stroke_box_height.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::STROKE_BOUNDING_HEIGHT_MISSING))?;
                     let tool = row
                         .stroke_tool
                         .and_then(|value| u8::try_from(value).ok())
-                        .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_11))?;
+                        .ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::STROKE_TOOL_RECORD_MISSING))?;
                     let payload = StrokePayload {
                         tool,
-                        color: row.stroke_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_12))?,
-                        stroke_width: row.stroke_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::MSG_13))?,
+                        color: row.stroke_color.clone().ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::STROKE_COLOR_MISSING))?,
+                        stroke_width: row.stroke_width.ok_or_else(|| AppError::internal(keys::errors::pin_board::repository::view::current_states::STROKE_LINE_WIDTH_MISSING))?,
                     };
                     (width, height, None, Some(payload))
                 }
-                other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9).with_param("other", other)),
+                other => return Err(AppError::internal(keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::UNKNOWN_BOARD_ITEM_TYPE).with_param("itemKind", other)),
             };
             if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-                return Err(AppError::invalid_input(keys::errors::pin_board::repository::view::current_states::MSG_14).with_param("itemId", item_id));
+                return Err(AppError::invalid_input(keys::errors::pin_board::repository::view::current_states::ITEM_SIZE_INVALID).with_param("itemId", item_id));
             }
             Ok((
                 *item_id,
@@ -431,7 +431,7 @@ pub(crate) fn load_view(
             }
             ITEM_KIND_STROKE => {
                 let stroke = state.stroke.ok_or_else(|| {
-                    AppError::internal(keys::errors::pin_board::repository::view::load_view::MSG_2)
+                    AppError::internal(keys::errors::pin_board::repository::view::load_view::STROKE_ITEM_CONTENT_MISSING)
                         .with_param("itemId", item_id)
                 })?;
                 PinBoardItemPayload::Stroke {
@@ -442,9 +442,9 @@ pub(crate) fn load_view(
             }
             ITEM_KIND_BITMAP => PinBoardItemPayload::Bitmap {},
             other => return Err(AppError::internal(
-                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::MSG_9,
+                keys::errors::pin_board::repository::clipboard::resolve_clipboard_sources::UNKNOWN_BOARD_ITEM_TYPE,
             )
-            .with_param("other", other)),
+            .with_param("itemKind", other)),
         };
         items.push(PinBoardItem {
             board_id,
@@ -491,7 +491,7 @@ pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Resul
         return Err(AppError::invalid_input(
             keys::errors::pin_board::repository::view::VALIDATE_EDITABLE,
         )
-        .with_param("value", item.item_id));
+        .with_param("itemId", item.item_id));
     }
     if item
         .points
@@ -501,18 +501,18 @@ pub(super) fn validate_editable(item: &EditablePinBoardItem, kind: i64) -> Resul
         .any(|value| !value.is_finite())
     {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_editable::MSG_2,
+            keys::errors::pin_board::repository::view::validate_editable::ITEM_COORDINATES_INVALID,
         )
-        .with_param("value", item.item_id));
+        .with_param("itemId", item.item_id));
     }
     let edge = |left: [f64; 2], right: [f64; 2]| (right[0] - left[0]).hypot(right[1] - left[1]);
     if edge(item.points[0], item.points[1]) < 0.000_001
         || edge(item.points[0], item.points[3]) < 0.000_001
     {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::repository::view::validate_editable::MSG_3,
+            keys::errors::pin_board::repository::view::validate_editable::ITEM_SIZE_INVALID,
         )
-        .with_param("value", item.item_id));
+        .with_param("itemId", item.item_id));
     }
     Ok(())
 }

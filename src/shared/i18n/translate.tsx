@@ -14,6 +14,9 @@ import { getLocale, useLocale } from "./store";
 /** 参数值一律字符串化；数字参数可直接传入，渲染前统一转成字符串。 */
 export type TranslateParams = Record<string, string | number>;
 
+/** 生产入口在两张表里都查不到 key 时的安全占位，与 Rust `catalog::text` 一致。 */
+const UNKNOWN_MESSAGE_KEY: MessageKey = "errors.common.unknown";
+
 /**
  * 渲染一条消息所需的两张表：当前语言表与源语言兜底表。与 Rust `catalog::Catalog` 同形，
  * 复数判定同样只由 `plural` 一处决定。
@@ -70,6 +73,17 @@ export function lookupTemplate(
 const MAX_NESTED_PARAM_DEPTH = 3;
 const STORED_PREFIX = "i18n:v1:";
 
+/**
+ * 普通参数值以 `i18n:v1:` 开头（或前置若干反斜杠后以它开头）时，编码端会补一个反斜杠；
+ * 这里剥掉一个反斜杠还原字面值，与 Rust `i18n::text::unescape_param` 一致。
+ */
+function unescapeStoredParam(value: string): string | undefined {
+  if (!value.startsWith("\\")) return undefined;
+  let leading = 0;
+  while (value[leading] === "\\") leading += 1;
+  return value.slice(leading).startsWith(STORED_PREFIX) ? value.slice(1) : undefined;
+}
+
 /** 参数值是否是 `i18n:v1:` 编码的后端文本；坏 JSON 一律当作普通文本。 */
 function decodeStoredParam(
   value: string,
@@ -92,7 +106,9 @@ function decodeStoredParam(
 }
 
 /**
- * 纯渲染函数：用给定目录按语言渲染一条消息；任何一层都找不到时返回 key 本身。
+ * 纯渲染函数：用给定目录按语言渲染一条消息；任何一层都找不到时返回 key 本身
+ * （向量测试与嵌套参数按这个约定断言）。生产入口 `translate` / `T` / `translateUiText`
+ * 在顶层缺 key 时改回落 `errors.common.unknown`，不把内部 key 路径显示给用户。
  * 与 Rust `i18n::catalog::render` 共用 `locales/render-vectors.json` 测试向量。
  */
 export function renderMessage(
@@ -117,19 +133,26 @@ function renderMessageDepth(
   }
   return interpolateMessage(template, stringParams, (value) => {
     if (depth === 0) return value;
+    const literal = unescapeStoredParam(value);
+    if (literal !== undefined) return literal;
     const nested = decodeStoredParam(value);
     if (!nested) return value;
     return renderMessageDepth(catalog, nested.key, nested.params, depth - 1);
   });
 }
 
-/** 按当前生产文案表渲染一条消息。 */
+/** 按当前生产文案表渲染一条消息；顶层缺 key 时回落安全占位文案。 */
 export function translate(
   locale: UiLocale,
   key: MessageKey,
   params?: TranslateParams,
 ): string {
-  return renderMessage(productionCatalog(locale), key, params);
+  const catalog = productionCatalog(locale);
+  if (lookupTemplate(catalog, key, stringifyParams(params)) === undefined) {
+    warnMissingMessage(key, locale);
+    return renderMessage(catalog, UNKNOWN_MESSAGE_KEY);
+  }
+  return renderMessage(catalog, key, params);
 }
 
 /**
@@ -168,13 +191,15 @@ export function T({
   const template = lookupTemplate(catalog, id, stringParams);
   if (template === undefined) {
     warnMissingMessage(id, locale);
-    return id;
+    return renderMessage(catalog, UNKNOWN_MESSAGE_KEY);
   }
   if (!slots || Object.keys(slots).length === 0) {
     return renderMessageDepth(catalog, id, params, MAX_NESTED_PARAM_DEPTH);
   }
   const nodes: ReactNode[] = [];
   const resolveParam = (value: string) => {
+    const literal = unescapeStoredParam(value);
+    if (literal !== undefined) return literal;
     const nested = decodeStoredParam(value);
     if (!nested) return value;
     return renderMessageDepth(catalog, nested.key, nested.params, MAX_NESTED_PARAM_DEPTH - 1);

@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PinBoardSidebar, type PinBoardSidebarProps } from "./PinBoardSidebar";
@@ -44,15 +45,15 @@ describe("PinBoardSidebar", () => {
   it("disables the new-board entry and stops pointing at it while unavailable", () => {
     render(<PinBoardSidebar {...props({ unavailable: true })} />);
 
-    expect((screen.getByRole("button", { name: "新建画板" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText("素材板不可用，新建画板已停用")).toBeTruthy();
+    expect((screen.getByRole("button", { name: t("common.label.board-create") }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(t("pin-board.sidebar.unavailable"))).toBeTruthy();
   });
 
   it("keeps the new-board entry usable when the renderer is available", () => {
     render(<PinBoardSidebar {...props()} />);
 
-    expect((screen.getByRole("button", { name: "新建画板" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByText("尚无画板，点击右上角「新建画板」。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: t("common.label.board-create") }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(t("pin-board.sidebar.empty"))).toBeTruthy();
   });
 
   it("keeps board rows clickable while a transfer is running", () => {

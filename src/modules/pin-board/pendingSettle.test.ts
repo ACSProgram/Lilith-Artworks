@@ -216,14 +216,14 @@ describe("pin-board pending settle", () => {
   it("keeps a permanent failure for the user and stops retrying", async () => {
     vi.useFakeTimers();
     api.savePinBoard.mockRejectedValue(Object.assign(
-      new Error("画板已被其他窗口或程序修改，请重新打开后再编辑"),
+      new Error("board modified elsewhere"),
       { code: "operation_failed", retryable: false },
     ));
 
     stageBoardSettle({ artworkId: "artwork-1", boardId: 4, revision: "r1", items: [item(1)] });
     await vi.advanceTimersByTimeAsync(0);
     expect(pendingSettleState().failure?.boardId).toBe(4);
-    expect(pendingSettleState().failure?.message).toContain("其他窗口");
+    expect(pendingSettleState().failure?.message).toContain("board modified elsewhere");
     // 快照留在队列里等用户处理，不会被静默丢弃。
     expect(pendingSettleState().count).toBe(1);
     await vi.advanceTimersByTimeAsync(60_000);

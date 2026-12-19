@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dragSlideToEnd } from "../../shared/slideToConfirmTesting";
@@ -66,25 +67,25 @@ describe("StartupScreen", () => {
   it("offers the folder picker when no repository is configured", () => {
     const state = controller();
     render(<StartupScreen controller={state} />);
-    fireEvent.click(screen.getByRole("button", { name: "选择仓库文件夹" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.choose-repository-folder-button") }));
     expect(state.chooseRepository).toHaveBeenCalledOnce();
   });
 
   it("shows only backup cancellation while a startup backup is running", () => {
     const state = controller({ phase: "backingUp", startup: oldRepository(6), backupBusy: true, backupCanCancel: true });
     render(<StartupScreen controller={state} />);
-    expect(screen.getByRole("button", { name: "取消备份" }).hasAttribute("disabled")).toBe(false);
-    expect(screen.queryByRole("button", { name: "升级" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "更换位置" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "不升级并退出" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "取消备份" }));
+    expect(screen.getByRole("button", { name: t("app.startup.cancel-backup") }).hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("button", { name: t("app.startup.upgrade-button") })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("app.startup.change-location") })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("app.startup.quit-without-upgrade") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.cancel-backup") }));
     expect(state.cancelBackup).toHaveBeenCalledOnce();
   });
 
   it("keeps backup cancellation disabled until the operation id is known", () => {
     const state = controller({ phase: "backingUp", startup: oldRepository(6), backupBusy: true });
     render(<StartupScreen controller={state} />);
-    const cancel = screen.getByRole("button", { name: "取消备份" }) as HTMLButtonElement;
+    const cancel = screen.getByRole("button", { name: t("app.startup.cancel-backup") }) as HTMLButtonElement;
     expect(cancel.disabled).toBe(true);
     fireEvent.click(cancel);
     expect(state.cancelBackup).not.toHaveBeenCalled();
@@ -93,8 +94,8 @@ describe("StartupScreen", () => {
   it("explains an old repository and starts the explicit upgrade", () => {
     const state = controller({ startup: oldRepository(6) });
     render(<StartupScreen controller={state} />);
-    expect(screen.getByText(/schema v6 → v7/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "升级" }));
+    expect(screen.getByText(t("app.startup.old-version-title", { version: 6, targetVersion: 7 }))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.upgrade-button") }));
     expect(state.runUpgrade).toHaveBeenCalledWith("build");
   });
 
@@ -113,10 +114,10 @@ describe("StartupScreen", () => {
     });
     render(<StartupScreen controller={state} />);
     expect(screen.getByText("artwork-c")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "继续并删除旧版" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.continue-confirm.action") }));
 
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
-    dragSlideToEnd("继续并删除旧版");
+    dragSlideToEnd(t("app.startup.continue-confirm.action"));
     await waitFor(() => expect(state.runUpgrade).toHaveBeenCalledWith(
       "continue",
       { deleteOldVersion: true },
@@ -141,8 +142,8 @@ describe("StartupScreen", () => {
       },
     });
     render(<StartupScreen controller={state} />);
-    expect(screen.getByText("上次升级被中断")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "清除升级标记" }));
+    expect(screen.getByText(t("app.startup.maintenance-stale-title"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.clear-maintenance-marker") }));
     expect(state.clearStaleMaintenance).toHaveBeenCalledOnce();
   });
 
@@ -158,8 +159,8 @@ describe("StartupScreen", () => {
       selfCheck: { passed: false, error: "根库完整性检查失败", oldRootKept: true },
     });
     render(<StartupScreen controller={state} />);
-    expect(screen.getByText("升级后自检未通过")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "重试自检" }));
+    expect(screen.getByText(t("app.startup.selfcheck-failed-title"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("app.startup.retry-selfcheck") }));
     expect(state.runSelfCheck).toHaveBeenCalledOnce();
   });
 
@@ -173,7 +174,7 @@ describe("StartupScreen", () => {
       });
       render(<StartupScreen controller={state} />);
       expect(screen.getAllByText(title).length).toBeGreaterThan(0);
-      expect(screen.queryByText("选择作品仓库")).toBeNull();
+      expect(screen.queryByText(t("app.startup.heading.choose-repository"))).toBeNull();
       cleanup();
     }
   });

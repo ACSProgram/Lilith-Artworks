@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { t } from "../../shared/i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "./testSupport";
 import { useAuthenticityOperation } from "./useAuthenticityOperation";
@@ -26,7 +27,7 @@ describe("useAuthenticityOperation", () => {
     expect(opts.onError).not.toHaveBeenCalled();
 
     act(() => result.current.finish("preview", true));
-    expect(opts.onError).toHaveBeenCalledWith("质量预览已取消。", "info");
+    expect(opts.onError).toHaveBeenCalledWith(t("authenticity.operation.preview-cancelled"), "info");
     expect(result.current.cancelling).toBe(false);
     expect(result.current.isActive()).toBe(false);
   });
@@ -38,7 +39,7 @@ describe("useAuthenticityOperation", () => {
 
     await act(async () => { await result.current.cancel(); });
     act(() => result.current.finish("publish", true));
-    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。", "info");
+    expect(opts.onError).toHaveBeenCalledWith(t("authenticity.operation.publish-cancelled"), "info");
   });
 
   it("reports the cancellation when the task ends before the cancel request is accepted", async () => {
@@ -57,7 +58,7 @@ describe("useAuthenticityOperation", () => {
       pending.resolve(true);
       await cancelTask;
     });
-    expect(opts.onError).toHaveBeenCalledWith("签名发布已取消。", "info");
+    expect(opts.onError).toHaveBeenCalledWith(t("authenticity.operation.publish-cancelled"), "info");
   });
 
   it("does not report a cancellation for a task that completed successfully", async () => {
@@ -98,12 +99,12 @@ describe("useAuthenticityOperation", () => {
 
   it("reports a cancel command failure without leaving a pending notice", async () => {
     const opts = options();
-    opts.cancelOperation.mockRejectedValue(new Error("取消失败"));
+    opts.cancelOperation.mockRejectedValue(new Error("cancel failed"));
     const { result } = renderHook(() => useAuthenticityOperation(opts));
     act(() => result.current.begin("preview"));
 
     await act(async () => { await result.current.cancel(); });
-    expect(opts.onError).toHaveBeenCalledWith("取消失败");
+    expect(opts.onError).toHaveBeenCalledWith("cancel failed");
     expect(result.current.cancelling).toBe(false);
     expect(result.current.isCancelRequested()).toBe(false);
 

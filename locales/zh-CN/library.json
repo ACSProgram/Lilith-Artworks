@@ -38,6 +38,7 @@
   "library.overview.direct-children": "直接子节点",
   "library.overview.folder-offline-hint": "作品文件夹不可用（可能盘未连接或已移动）；作品数据仍在原位，重新连接后再打开。",
   "library.overview.kind-group": "分组",
+  "library.overview.kind-artwork": "作品",
   "library.overview.last-updated": "最后更新",
   "library.overview.location": "位置",
   "library.overview.location-external": "外置",

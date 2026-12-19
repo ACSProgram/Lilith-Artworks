@@ -43,19 +43,19 @@ pub(crate) fn read_limited(
             .with_param("error", error)
     })?;
     if !metadata.is_file() {
-        return Err(
-            AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_2)
-                .with_text_param("kind", &kind),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::read_limited::ITEM_NOT_A_FILE,
+        )
+        .with_text_param("kind", &kind));
     }
     if metadata.len() > limit {
-        return Err(
-            AppError::internal(keys::errors::pin_board::dds::read_limited::MSG_3)
-                .with_text_param("kind", &kind),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::dds::read_limited::ITEM_EXCEEDS_SIZE_LIMIT,
+        )
+        .with_text_param("kind", &kind));
     }
     fs::read(path).map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::read_limited::MSG_4)
+        AppError::io(keys::errors::pin_board::dds::read_limited::READ_ITEM_FAILED)
             .with_text_param("kind", &kind)
             .with_param("error", error)
     })
@@ -75,13 +75,13 @@ pub(crate) fn validate_source_dimensions(width: u32, height: u32) -> Result<(), 
     }
     if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::validate_source_dimensions::MSG_2,
+            keys::errors::pin_board::dds::validate_source_dimensions::IMAGE_EDGE_EXCEEDS_LIMIT,
         )
-        .with_param("value", MAX_SOURCE_DIMENSION));
+        .with_param("limit", MAX_SOURCE_DIMENSION));
     }
     if checked_pixel_count(width, height)? > MAX_SOURCE_PIXELS {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::validate_source_dimensions::MSG_3,
+            keys::errors::pin_board::dds::validate_source_dimensions::IMAGE_PIXEL_COUNT_EXCEEDS_LIMIT,
         ));
     }
     Ok(())
@@ -95,13 +95,13 @@ pub(crate) fn validate_dds_dimensions(width: u32, height: u32) -> Result<(), App
     }
     if width > MAX_SOURCE_DIMENSION || height > MAX_SOURCE_DIMENSION {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::validate_dds_dimensions::MSG_2,
+            keys::errors::pin_board::dds::validate_dds_dimensions::DDS_EDGE_EXCEEDS_LIMIT,
         )
-        .with_param("value", MAX_SOURCE_DIMENSION));
+        .with_param("limit", MAX_SOURCE_DIMENSION));
     }
     if checked_pixel_count(width, height)? > MAX_DDS_SOURCE_PIXELS {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::validate_dds_dimensions::MSG_3,
+            keys::errors::pin_board::dds::validate_dds_dimensions::DDS_PIXEL_COUNT_EXCEEDS_LIMIT,
         ));
     }
     Ok(())
@@ -178,29 +178,37 @@ pub(crate) fn rgba_payload_image(payload: &[u8]) -> Result<image::RgbaImage, App
         ));
     }
     let width = u32::from_le_bytes(payload[4..8].try_into().map_err(|_| {
-        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_2)
+        AppError::invalid_input(
+            keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_WIDTH_INVALID,
+        )
     })?);
     let height = u32::from_le_bytes(payload[8..12].try_into().map_err(|_| {
-        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_3)
+        AppError::invalid_input(
+            keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_HEIGHT_INVALID,
+        )
     })?);
     let bytes = checked_pixel_count(width, height)?
         .checked_mul(RGBA_BYTES_PER_PIXEL)
         .ok_or_else(|| {
-            AppError::internal(keys::errors::pin_board::dds::rgba_payload_image::MSG_4)
+            AppError::internal(keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_TOO_LARGE)
         })?;
     if bytes > MAX_RGBA_PREVIEW_BYTES {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::rgba_payload_image::MSG_5,
+            keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_MEMORY_LIMIT_EXCEEDED,
         ));
     }
     let data = payload
         .get(12..)
         .filter(|data| data.len() as u64 == bytes)
         .ok_or_else(|| {
-            AppError::internal(keys::errors::pin_board::dds::rgba_payload_image::MSG_6)
+            AppError::internal(
+                keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_DATA_INCOMPLETE,
+            )
         })?;
     image::RgbaImage::from_raw(width, height, data.to_vec()).ok_or_else(|| {
-        AppError::invalid_input(keys::errors::pin_board::dds::rgba_payload_image::MSG_7)
+        AppError::invalid_input(
+            keys::errors::pin_board::dds::rgba_payload_image::PREVIEW_SIZE_INVALID,
+        )
     })
 }
 
@@ -210,12 +218,16 @@ pub(crate) fn decode_raster_path(path: &Path) -> Result<(Vec<u8>, u32, u32), App
     })?;
     reader.limits(raster_decode_limits());
     let reader = reader.with_guessed_format().map_err(|error| {
-        AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_2)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::pin_board::dds::decode_raster_path::RECOGNIZE_IMPORT_IMAGE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let (width, height) = reader.into_dimensions().map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::decode_raster_path::MSG_3)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::dds::decode_raster_path::READ_IMPORT_IMAGE_SIZE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     validate_source_dimensions(width, height)?;
     let mut reader = image::ImageReader::open(path).map_err(|error| {
@@ -225,13 +237,17 @@ pub(crate) fn decode_raster_path(path: &Path) -> Result<(Vec<u8>, u32, u32), App
     let decoded = reader
         .with_guessed_format()
         .map_err(|error| {
-            AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_2)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::pin_board::dds::decode_raster_path::RECOGNIZE_IMPORT_IMAGE_FAILED,
+            )
+            .with_param("error", error)
         })?
         .decode()
         .map_err(|error| {
-            AppError::internal(keys::errors::pin_board::dds::decode_raster_path::MSG_4)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::pin_board::dds::decode_raster_path::DECODE_IMPORT_IMAGE_FAILED,
+            )
+            .with_param("error", error)
         })?
         .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
@@ -246,8 +262,10 @@ pub(crate) fn decode_raster_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), A
             .with_param("error", error)
     })?;
     let (width, height) = reader.into_dimensions().map_err(|error| {
-        AppError::io(keys::errors::pin_board::dds::decode_raster_bytes::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::pin_board::dds::decode_raster_bytes::READ_CLIPBOARD_IMAGE_SIZE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     validate_source_dimensions(width, height)?;
     let mut reader = image::ImageReader::new(Cursor::new(bytes));
@@ -260,8 +278,10 @@ pub(crate) fn decode_raster_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), A
         })?
         .decode()
         .map_err(|error| {
-            AppError::internal(keys::errors::pin_board::dds::decode_raster_bytes::MSG_3)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::pin_board::dds::decode_raster_bytes::DECODE_CLIPBOARD_IMAGE_FAILED,
+            )
+            .with_param("error", error)
         })?
         .into_rgba8();
     let (image, width, height) = normalise_rgba_image(decoded)?;
@@ -280,7 +300,7 @@ pub(crate) fn encode_bc7_dds(image: &image::RgbaImage) -> Result<Vec<u8>, AppErr
     })?;
     let mut output = Cursor::new(Vec::new());
     dds.write(&mut output).map_err(|error| {
-        AppError::internal(keys::errors::pin_board::dds::encode_bc7_dds::MSG_2)
+        AppError::internal(keys::errors::pin_board::dds::encode_bc7_dds::ENCODE_IMPORT_DDS_FAILED)
             .with_param("error", error)
     })?;
     Ok(output.into_inner())
@@ -303,7 +323,7 @@ pub(crate) fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), AppError> {
     }
     if bytes.get(84..88) != Some(b"DX10") || u32_at(bytes, 128)? != DXGI_FORMAT_BC7_UNORM {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::dds_dimensions::MSG_2,
+            keys::errors::pin_board::dds::dds_dimensions::UNSUPPORTED_DDS_FORMAT,
         ));
     }
     let width = u32_at(bytes, 16)?;
@@ -347,14 +367,16 @@ pub(crate) fn downscale_bc7(
     let data_end = DDS_DX10_HEADER_BYTES
         .checked_add(expected_data_bytes)
         .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::DOWNSCALE_BC7))?;
-    let data = bytes
-        .get(DDS_DX10_HEADER_BYTES..data_end)
-        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_2))?;
+    let data = bytes.get(DDS_DX10_HEADER_BYTES..data_end).ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::dds::downscale_bc7::INCOMPLETE_DDS_BC7_DATA)
+    })?;
     let (target_width, target_height) = preview_dimensions(width, height, max_dimension);
     let output_bytes = (target_width as usize)
         .checked_mul(target_height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_3))?;
+        .ok_or_else(|| {
+            AppError::internal(keys::errors::pin_board::dds::downscale_bc7::DDS_PREVIEW_TOO_LARGE)
+        })?;
     let mut pixels = vec![0u8; output_bytes];
     let decoded_row_bytes = (width as usize)
         .checked_mul(16)
@@ -435,7 +457,7 @@ pub(crate) fn validate_dds_payload(bytes: &[u8], width: u32, height: u32) -> Res
     let end = dds_payload_end(width, height)?;
     if bytes.len() < end {
         return Err(AppError::internal(
-            keys::errors::pin_board::dds::downscale_bc7::MSG_2,
+            keys::errors::pin_board::dds::downscale_bc7::INCOMPLETE_DDS_BC7_DATA,
         ));
     }
     Ok(())
@@ -453,9 +475,9 @@ pub(crate) fn validate_bc7_decodable(
     height: u32,
 ) -> Result<(), AppError> {
     let end = dds_payload_end(width, height)?;
-    let data = bytes
-        .get(DDS_DX10_HEADER_BYTES..end)
-        .ok_or_else(|| AppError::internal(keys::errors::pin_board::dds::downscale_bc7::MSG_2))?;
+    let data = bytes.get(DDS_DX10_HEADER_BYTES..end).ok_or_else(|| {
+        AppError::internal(keys::errors::pin_board::dds::downscale_bc7::INCOMPLETE_DDS_BC7_DATA)
+    })?;
     let blocks_per_row = width.div_ceil(4) as usize;
     let block_rows = height.div_ceil(4) as usize;
     let mut decoded = [0_u8; 64];

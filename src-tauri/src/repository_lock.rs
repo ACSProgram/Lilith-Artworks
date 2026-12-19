@@ -1047,7 +1047,7 @@ fn write_artwork_owner_file(path: &Path, owner: &ArtworkOwner) -> Result<(), App
             .with_param("error", error)
     })?;
     fs::write(path, bytes).map_err(|error| {
-        AppError::io(keys::errors::repository_lock::write_artwork_owner_file::MSG_2)
+        AppError::io(keys::errors::repository_lock::write_artwork_owner_file::WRITE_ARTWORK_LOCK_METADATA_FAILED)
             .with_param("error", error)
     })
 }
@@ -1505,12 +1505,16 @@ impl MaintenanceLease {
                     ],
                 )
                 .map_err(|error| {
-                    AppError::io(keys::errors::repository_lock::acquire::MSG_2)
-                        .with_param("error", error)
+                    AppError::io(
+                        keys::errors::repository_lock::acquire::WRITE_MAINTENANCE_OCCUPANCY_FAILED,
+                    )
+                    .with_param("error", error)
                 })?;
             connection.execute_batch("COMMIT;").map_err(|error| {
-                AppError::internal(keys::errors::repository_lock::acquire::MSG_3)
-                    .with_param("error", error)
+                AppError::internal(
+                    keys::errors::repository_lock::acquire::SAVE_MAINTENANCE_OCCUPANCY_FAILED,
+                )
+                .with_param("error", error)
             })
         })();
         drop(connection);
@@ -1770,8 +1774,10 @@ fn read_maintenance(root: &Path) -> Result<Option<MaintenanceRecord>, AppError> 
     connection
         .busy_timeout(Duration::from_millis(1_000))
         .map_err(|error| {
-            AppError::internal(keys::errors::repository_lock::read_maintenance::MSG_2)
-                .with_param("error", error)
+            AppError::internal(
+                keys::errors::repository_lock::read_maintenance::CONFIGURE_READ_MAINTENANCE_FAILED,
+            )
+            .with_param("error", error)
         })?;
     read_maintenance_connection(&connection)
 }
@@ -1876,10 +1882,10 @@ pub(crate) fn probe(root: &Path) -> Result<(), AppError> {
                 keys::errors::repository_lock::CONTENT_READ_BUSY,
             ))
         }
-        Err(other) => Err(
-            AppError::internal(keys::errors::repository_lock::probe::MSG_2)
-                .with_param("other", other),
-        ),
+        Err(other) => Err(AppError::internal(
+            keys::errors::repository_lock::probe::CHECK_REPOSITORY_WRITE_LOCK_FAILED,
+        )
+        .with_param("error", other)),
     }
 }
 
@@ -1913,8 +1919,10 @@ fn write_owner_file(path: &Path, owner: &RepositoryOwner) -> Result<(), AppError
             .with_param("error", error)
     })?;
     fs::write(path, bytes).map_err(|error| {
-        AppError::io(keys::errors::repository_lock::write_owner_file::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::repository_lock::write_owner_file::WRITE_REPOSITORY_LOCK_METADATA_FAILED,
+        )
+        .with_param("error", error)
     })
 }
 
@@ -1930,8 +1938,10 @@ fn open_lock_database(root: &Path) -> Result<Connection, AppError> {
         AppError::io(keys::errors::repository_lock::OPEN_LOCK_DATABASE).with_param("error", error)
     })?;
     connection.busy_timeout(Duration::ZERO).map_err(|error| {
-        AppError::internal(keys::errors::repository_lock::open_lock_database::MSG_2)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::repository_lock::open_lock_database::CONFIGURE_REPOSITORY_LOCK_FAILED,
+        )
+        .with_param("error", error)
     })?;
     Ok(connection)
 }
@@ -2423,7 +2433,10 @@ mod tests {
 
         let writer = RepositoryOwnerLock::acquire(root, "headless", "compact").unwrap();
         let error = probe(root).unwrap_err();
-        assert!(error.to_string().contains("仓库正在被写入"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::repository_lock::CONTENT_READ_BUSY),
+            "{error}"
+        );
 
         drop(writer);
         assert!(probe(root).is_ok());
@@ -2536,7 +2549,10 @@ mod tests {
         let second = MaintenanceLease::acquire(root, "upgrade", "batch-2", false).unwrap_err();
         assert!(matches!(second, OwnerLockError::MaintenanceBusy(_)));
         let open = ensure_no_maintenance(root).unwrap_err();
-        assert!(open.to_string().contains("升级"), "{open}");
+        assert!(
+            open.contains_key(crate::i18n::keys::errors::repository_lock::MAINTENANCE_BUSY),
+            "{open}"
+        );
 
         drop(lease);
         ensure_no_maintenance(root).unwrap();
@@ -2550,7 +2566,10 @@ mod tests {
         write_stale_maintenance(root, "crashed-batch");
 
         let error = ensure_no_maintenance(root).unwrap_err();
-        assert!(error.to_string().contains("中断"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::repository_lock::MAINTENANCE_STALE),
+            "{error}"
+        );
         let error = MaintenanceLease::acquire(root, "upgrade", "new-batch", false).unwrap_err();
         assert!(matches!(error, OwnerLockError::MaintenanceStale(_)));
 

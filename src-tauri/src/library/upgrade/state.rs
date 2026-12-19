@@ -161,7 +161,7 @@ pub(crate) fn staging_dir(root: &Path, batch_id: &str) -> PathBuf {
 pub(crate) fn create_staging(root: &Path, batch_id: &str) -> Result<PathBuf, AppError> {
     let directory = staging_dir(root, batch_id);
     fs::create_dir_all(directory.join("artworks")).map_err(|error| {
-        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_3)
+        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::CREATE_UPGRADE_COPY_FOLDER_FAILED)
             .with_param("error", error)
     })?;
     Ok(directory)
@@ -191,13 +191,13 @@ pub(crate) fn staging_directories(root: &Path) -> Result<Vec<PathBuf>, AppError>
     })?;
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::library::upgrade::state::staging_directories::MSG_2)
+            AppError::io(keys::errors::library::upgrade::state::staging_directories::READ_UPGRADE_COPY_FOLDER_FAILED)
                 .with_param("error", error)
         })?;
         if entry
             .file_type()
             .map_err(|error| {
-                AppError::io(keys::errors::library::upgrade::state::staging_directories::MSG_3)
+                AppError::io(keys::errors::library::upgrade::state::staging_directories::READ_UPGRADE_COPY_ENTRY_TYPE_FAILED)
                     .with_param("error", error)
             })?
             .is_dir()
@@ -234,13 +234,15 @@ pub(crate) fn read_state(directory: &Path) -> Result<Option<UpgradeState>, AppEr
     }
     let text = fs::read_to_string(&path).map_err(|error| {
         AppError::io(keys::errors::library::upgrade::state::READ_STATE)
-            .with_param("value", path.display())
+            .with_param("path", path.display())
             .with_param("error", error)
     })?;
     serde_json::from_str(&text).map(Some).map_err(|error| {
-        AppError::internal(keys::errors::library::upgrade::state::read_state::MSG_2)
-            .with_param("value", path.display())
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::library::upgrade::state::read_state::PARSE_UPGRADE_STATE_FILE_FAILED,
+        )
+        .with_param("path", path.display())
+        .with_param("error", error)
     })
 }
 
@@ -255,12 +257,12 @@ pub(crate) fn read_done(directory: &Path) -> Result<Option<DoneMarker>, AppError
     }
     let text = fs::read_to_string(&path).map_err(|error| {
         AppError::io(keys::errors::library::upgrade::state::READ_DONE)
-            .with_param("value", path.display())
+            .with_param("path", path.display())
             .with_param("error", error)
     })?;
     serde_json::from_str(&text).map(Some).map_err(|error| {
-        AppError::internal(keys::errors::library::upgrade::state::read_done::MSG_2)
-            .with_param("value", path.display())
+        AppError::internal(keys::errors::library::upgrade::state::read_done::PARSE_UPGRADE_COMPLETION_MARKER_FAILED)
+            .with_param("path", path.display())
             .with_param("error", error)
     })
 }
@@ -276,22 +278,22 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppErro
     })?;
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, bytes).map_err(|error| {
-        AppError::io(keys::errors::library::upgrade::state::write_json_atomic::MSG_2)
-            .with_param("value", temporary.display())
+        AppError::io(keys::errors::library::upgrade::state::write_json_atomic::WRITE_UPGRADE_STATE_FILE_FAILED)
+            .with_param("path", temporary.display())
             .with_param("error", error)
     })?;
     if let Err(error) = fs::remove_file(path) {
         if error.kind() != std::io::ErrorKind::NotFound {
             return Err(AppError::internal(
-                keys::errors::library::upgrade::state::write_json_atomic::MSG_3,
+                keys::errors::library::upgrade::state::write_json_atomic::REPLACE_UPGRADE_STATE_FILE_FAILED,
             )
-            .with_param("value", path.display())
+            .with_param("path", path.display())
             .with_param("error", error));
         }
     }
     fs::rename(&temporary, path).map_err(|error| {
-        AppError::internal(keys::errors::library::upgrade::state::write_json_atomic::MSG_4)
-            .with_param("value", path.display())
+        AppError::internal(keys::errors::library::upgrade::state::write_json_atomic::SAVE_UPGRADE_STATE_FILE_FAILED)
+            .with_param("path", path.display())
             .with_param("error", error)
     })
 }
@@ -303,7 +305,7 @@ pub(crate) fn remove_staging(directory: &Path) -> Result<(), AppError> {
         Err(error) => {
             return Err(
                 AppError::internal(keys::errors::library::upgrade::state::REMOVE_STAGING)
-                    .with_param("value", directory.display())
+                    .with_param("path", directory.display())
                     .with_param("error", error),
             )
         }

@@ -159,17 +159,17 @@ pub(crate) fn parse_background(value: &str) -> AuthenticityResult<Rgb<u8>> {
     Ok(Rgb([
         channel(0).map_err(|_| {
             AuthenticityError::InvalidInput(UiText::keyed(
-                keys::errors::authenticity::rendition::parse_background::MSG_2,
+                keys::errors::authenticity::rendition::parse_background::BACKGROUND_COLOR_INVALID,
             ))
         })?,
         channel(2).map_err(|_| {
             AuthenticityError::InvalidInput(UiText::keyed(
-                keys::errors::authenticity::rendition::parse_background::MSG_2,
+                keys::errors::authenticity::rendition::parse_background::BACKGROUND_COLOR_INVALID,
             ))
         })?,
         channel(4).map_err(|_| {
             AuthenticityError::InvalidInput(UiText::keyed(
-                keys::errors::authenticity::rendition::parse_background::MSG_2,
+                keys::errors::authenticity::rendition::parse_background::BACKGROUND_COLOR_INVALID,
             ))
         })?,
     ]))
@@ -324,7 +324,7 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(error) if error.to_string().contains("已取消")
+            Err(error) if error.contains_key(crate::i18n::keys::errors::authenticity::CANCELLED)
         ));
         // 取消可能已创建会话目录，但不得写出任何缓存文件。
         for entry in fs::read_dir(directory.path().join("temp")).unwrap() {

@@ -61,6 +61,8 @@ struct TrayMenuState {
     show: MenuItem<tauri::Wry>,
     automatic_backups: CheckMenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
+    /// 上次成功写入托盘的语言；读取设置时只在解析语言变化后才刷新托盘。
+    locale: std::sync::Mutex<crate::i18n::Locale>,
 }
 
 /// 托盘三项文案的当前语言渲染结果。
@@ -84,7 +86,8 @@ pub(crate) fn refresh_tray_menu(app: &AppHandle) -> Result<(), AppError> {
         return Ok(());
     };
     let state = app.state::<app::AppState>();
-    let [show, automatic_backups, quit] = tray_labels(state.resolved_locale());
+    let locale = state.resolved_locale();
+    let [show, automatic_backups, quit] = tray_labels(locale);
     let describe = |error: tauri::Error| {
         AppError::internal(keys::errors::lib::REFRESH_TRAY_MENU).with_param("error", error)
     };
@@ -95,7 +98,29 @@ pub(crate) fn refresh_tray_menu(app: &AppHandle) -> Result<(), AppError> {
     menu.quit.set_text(quit).map_err(describe)?;
     menu.automatic_backups
         .set_checked(!state.automatic_backups_paused())
-        .map_err(describe)
+        .map_err(describe)?;
+    *menu
+        .locale
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = locale;
+    Ok(())
+}
+
+/// 只有解析出的界面语言变化时才刷新托盘；读取设置走这条轻量路径，避免每次都碰
+/// 托盘菜单，也避免托盘刷新失败拖累设置读取。无托盘环境静默跳过。
+pub(crate) fn refresh_tray_locale_if_changed(app: &AppHandle) -> Result<(), AppError> {
+    let Some(menu) = app.try_state::<TrayMenuState>() else {
+        return Ok(());
+    };
+    let locale = app.state::<app::AppState>().resolved_locale();
+    let current = *menu
+        .locale
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if current == locale {
+        return Ok(());
+    }
+    refresh_tray_menu(app)
 }
 
 /// 读取随包的 `icon.ico`：窗口图标用整份文件，托盘图标按当前显示缩放挑最接近目标
@@ -105,10 +130,12 @@ fn load_runtime_icons(icon_path: &Path, tray_target_size: u32) -> Result<Runtime
         AppError::io(keys::errors::lib::LOAD_RUNTIME_ICONS).with_param("error", error)
     })?;
     let window = Image::from_bytes(&bytes).map_err(|error| {
-        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_2).with_param("error", error)
+        AppError::internal(keys::errors::lib::load_runtime_icons::DECODE_APP_ICON_FAILED)
+            .with_param("error", error)
     })?;
     let icon_dir = ico::IconDir::read(std::io::Cursor::new(&bytes)).map_err(|error| {
-        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_3).with_param("error", error)
+        AppError::internal(keys::errors::lib::load_runtime_icons::PARSE_APP_ICON_FAILED)
+            .with_param("error", error)
     })?;
     let entry = icon_dir
         .entries()
@@ -120,11 +147,13 @@ fn load_runtime_icons(icon_path: &Path, tray_target_size: u32) -> Result<Runtime
                 std::cmp::Reverse(entry.width()),
             )
         })
-        .ok_or_else(|| AppError::internal(keys::errors::lib::load_runtime_icons::MSG_4))?;
+        .ok_or_else(|| {
+            AppError::internal(keys::errors::lib::load_runtime_icons::APP_ICON_NO_SQUARE_SIZE)
+        })?;
     let decoded = entry.decode().map_err(|error| {
-        AppError::internal(keys::errors::lib::load_runtime_icons::MSG_5)
-            .with_param("value", entry.width())
-            .with_param("value2", entry.height())
+        AppError::internal(keys::errors::lib::load_runtime_icons::DECODE_ICON_FRAME_FAILED)
+            .with_param("width", entry.width())
+            .with_param("height", entry.height())
             .with_param("error", error)
     })?;
     Ok(RuntimeIcons {
@@ -331,6 +360,7 @@ fn build_tray(application: &tauri::App, runtime_icon: Option<Image<'static>>) ->
         show: show.clone(),
         automatic_backups: automatic_backups.clone(),
         quit: quit.clone(),
+        locale: std::sync::Mutex::new(locale),
     });
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Lilith Artworks")
@@ -443,7 +473,8 @@ pub fn run() {
             })?;
             let settings_path: PathBuf = config_directory.join("settings.json");
             let log_directory = application.path().app_log_dir().map_err(|error| {
-                AppError::internal(keys::errors::lib::run::MSG_2).with_param("error", error)
+                AppError::internal(keys::errors::lib::run::LOCATE_LOG_FOLDER_FAILED)
+                    .with_param("error", error)
             })?;
             let (settings, warning) = app::load_settings(&settings_path);
             let app_state = app::AppState::new(settings, settings_path, log_directory, warning);
@@ -487,11 +518,14 @@ pub fn run() {
             application.manage(authenticity::AuthenticityState::new(models_dir));
             app::restore_window_settings(application.handle())?;
             let executable = std::env::current_exe().map_err(|error| {
-                AppError::internal(keys::errors::lib::run::MSG_3).with_param("error", error)
+                AppError::internal(keys::errors::lib::run::EXECUTABLE_PATH_FAILED)
+                    .with_param("error", error)
             })?;
             let icon_path = executable
                 .parent()
-                .ok_or_else(|| AppError::invalid_input(keys::errors::lib::run::MSG_4))?
+                .ok_or_else(|| {
+                    AppError::invalid_input(keys::errors::lib::run::EXECUTABLE_FOLDER_INVALID)
+                })?
                 .join("resources")
                 .join("icon.ico");
             // 图标缺失或损坏不该拦住启动：退回二进制里编译期嵌入的默认图标，

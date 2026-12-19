@@ -26,7 +26,7 @@ pub(crate) fn initialize(root: &Path) -> Result<(), AppError> {
     let existed = root.exists();
     if existed && !root.is_dir() {
         return Err(AppError::internal(
-            keys::errors::app::settings::model::validate_settings::MSG_11,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_FOLDER,
         ));
     }
     if !existed {
@@ -44,9 +44,11 @@ pub(crate) fn initialize(root: &Path) -> Result<(), AppError> {
             .unwrap_or(false);
 
     let mut connection = Connection::open(&database).map_err(|error| {
-        AppError::io(keys::errors::library::repository::discovery::initialize::MSG_2)
-            .with_param("value", display_path(&database))
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::library::repository::discovery::initialize::OPEN_ARTWORK_DATABASE_FAILED,
+        )
+        .with_param("path", display_path(&database))
+        .with_param("error", error)
     })?;
     storage::configure(&connection)?;
     if create {
@@ -71,7 +73,7 @@ pub(crate) fn initialize_v7(root: &Path) -> Result<(), AppError> {
     validate_repository_root(root)?;
     if root.exists() && !root.is_dir() {
         return Err(AppError::internal(
-            keys::errors::app::settings::model::validate_settings::MSG_11,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_FOLDER,
         ));
     }
     if !root.exists() {
@@ -92,18 +94,18 @@ pub(crate) fn initialize_v7(root: &Path) -> Result<(), AppError> {
         ));
     }
     for entry in fs::read_dir(root).map_err(|error| {
-        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
             .with_param("error", error)
     })? {
         let path = entry
             .map_err(|error| {
-                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
                     .with_param("error", error)
             })?
             .path();
         if !is_runtime_artifact(root, &path) {
             return Err(AppError::internal(
-                keys::errors::library::repository::discovery::initialize_v7::MSG_3,
+                keys::errors::library::repository::discovery::initialize_v7::FOLDER_NOT_EMPTY,
             ));
         }
     }
@@ -172,12 +174,12 @@ pub(crate) fn inspect_path(root: &Path) -> Result<RepositoryPathState, AppError>
         return Ok(RepositoryPathState::Repository);
     }
     for entry in fs::read_dir(root).map_err(|error| {
-        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
             .with_param("error", error)
     })? {
         let path = entry
             .map_err(|error| {
-                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
                     .with_param("error", error)
             })?
             .path();
@@ -196,12 +198,12 @@ fn has_repository_database(root: &Path) -> Result<bool, AppError> {
         return Ok(true);
     }
     for entry in fs::read_dir(root).map_err(|error| {
-        AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+        AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
             .with_param("error", error)
     })? {
         let path = entry
             .map_err(|error| {
-                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
                     .with_param("error", error)
             })?
             .path();
@@ -240,7 +242,7 @@ fn validate_existing_root(root: &Path) -> Result<(), AppError> {
     }
     if !root.is_dir() {
         return Err(AppError::internal(
-            keys::errors::app::settings::model::validate_settings::MSG_11,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_FOLDER,
         ));
     }
     Ok(())
@@ -256,7 +258,7 @@ fn require_database_file(database: &Path) -> Result<(), AppError> {
         return Err(AppError::internal(
             keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE,
         )
-        .with_param("value", display_path(database)));
+        .with_param("path", display_path(database)));
     }
     Ok(())
 }
@@ -279,7 +281,7 @@ fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
     })? {
         let path = entry
             .map_err(|error| {
-                AppError::io(keys::errors::library::repository::discovery::initialize_v7::MSG_2)
+                AppError::io(keys::errors::library::repository::discovery::initialize_v7::READ_REPOSITORY_ENTRY_FAILED)
                     .with_param("error", error)
             })?
             .path();
@@ -316,16 +318,16 @@ fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
                     .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
                     .map_err(|error| {
                         AppError::internal(
-                            keys::errors::library::repository::discovery::locate_database::MSG_2,
+                            keys::errors::library::repository::discovery::locate_database::MERGE_SIDECAR_FILES_FAILED,
                         )
-                        .with_param("value", display_path(&candidate))
+                        .with_param("path", display_path(&candidate))
                         .with_param("error", error)
                     })?;
                 if busy != 0 {
                     return Err(AppError::internal(
-                        keys::errors::library::repository::discovery::locate_database::MSG_3,
+                        keys::errors::library::repository::discovery::locate_database::FALLBACK_DATABASE_IN_USE,
                     )
-                    .with_param("value", display_path(&candidate)));
+                    .with_param("path", display_path(&candidate)));
                 }
             }
             matches
@@ -340,7 +342,7 @@ fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
             {
                 fs::remove_file(&preferred).map_err(|error| {
                     AppError::internal(
-                        keys::errors::library::repository::discovery::locate_database::MSG_4,
+                        keys::errors::library::repository::discovery::locate_database::REMOVE_EMPTY_DATABASE_PLACEHOLDER_FAILED,
                     )
                     .with_param("error", error)
                 })?;
@@ -348,9 +350,9 @@ fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
             }
             fs::rename(&candidate, &preferred).map_err(|error| {
                 AppError::internal(
-                    keys::errors::library::repository::discovery::locate_database::MSG_5,
+                    keys::errors::library::repository::discovery::locate_database::MIGRATE_DISCOVERED_DATABASE_FAILED,
                 )
-                .with_param("value", display_path(&candidate))
+                .with_param("path", display_path(&candidate))
                 .with_param("error", error)
             })?;
             return Ok(preferred);
@@ -376,7 +378,7 @@ fn locate_database(root: &Path) -> Result<PathBuf, AppError> {
         }
         if has_repository_content {
             Err(AppError::internal(
-                keys::errors::library::repository::discovery::locate_database::MSG_6,
+                keys::errors::library::repository::discovery::locate_database::FOLDER_NO_READABLE_DATABASE,
             ))
         } else {
             Ok(preferred)
@@ -401,7 +403,7 @@ fn remove_sqlite_sidecars(database: &Path) -> Result<(), AppError> {
                 return Err(AppError::internal(
                     keys::errors::library::repository::discovery::REMOVE_SQLITE_SIDECARS,
                 )
-                .with_param("value", display_path(&sidecar))
+                .with_param("path", display_path(&sidecar))
                 .with_param("error", error))
             }
         }
@@ -419,12 +421,12 @@ fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {
 fn validate_repository_root(root: &Path) -> Result<(), AppError> {
     if !root.is_absolute() {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_9,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_ABSOLUTE,
         ));
     }
     if root.parent().is_none() || root.file_name().is_none() {
         return Err(AppError::internal(
-            keys::errors::app::settings::model::validate_settings::MSG_10,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_DISK_ROOT,
         ));
     }
     Ok(())
@@ -456,7 +458,9 @@ mod tests {
 
         let error = open_existing(&root).unwrap_err();
 
-        assert!(error.to_string().contains("缺少数据库"));
+        assert!(error.contains_key(
+            crate::i18n::keys::errors::library::repository::discovery::REQUIRE_DATABASE_FILE
+        ));
         assert!(!database.exists());
     }
 
@@ -475,7 +479,10 @@ mod tests {
         drop(connection);
 
         let id_error = open_existing(&fixture.root).unwrap_err();
-        assert!(id_error.to_string().contains("不是有效 UUID"), "{id_error}");
+        assert!(
+            id_error.contains_key(crate::i18n::keys::errors::storage::VALIDATE_UUID),
+            "{id_error}"
+        );
 
         let connection = open(&fixture.root).unwrap();
         connection
@@ -488,7 +495,7 @@ mod tests {
 
         let path_error = open_existing(&fixture.root).unwrap_err();
         assert!(
-            path_error.to_string().contains("仓库存储路径无效"),
+            path_error.contains_key(crate::i18n::keys::errors::library::schema::validate::validate_repository_semantics::INVALID_VALUE),
             "{path_error}"
         );
     }
@@ -557,7 +564,7 @@ mod tests {
 
         let error = open_existing(&fixture.root).unwrap_err();
         assert!(
-            error.to_string().contains("history_edges.delta_path 无效"),
+            error.contains_key(crate::i18n::keys::errors::library::schema::validate::validate_repository_semantics::INVALID_VALUE),
             "{error}"
         );
     }
@@ -577,7 +584,8 @@ mod tests {
         drop(connection);
         let device_error = open_existing(&fixture.root).unwrap_err();
         assert!(
-            device_error.to_string().contains("系统设备路径"),
+            device_error
+                .contains_key(crate::i18n::keys::errors::platform::path::ENSURE_NOT_DEVICE_PATH),
             "{device_error}"
         );
 
@@ -593,7 +601,7 @@ mod tests {
         drop(connection);
         let inside_error = open_existing(&fixture.root).unwrap_err();
         assert!(
-            inside_error.to_string().contains("作品仓库内部"),
+            inside_error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{inside_error}"
         );
 

@@ -40,13 +40,13 @@ describe("useIdentificationController", () => {
   });
 
   it("reports staging failures without changing the current preview", async () => {
-    api.stageDroppedImage.mockRejectedValue(new Error("拖入的图片数据无效"));
+    api.stageDroppedImage.mockRejectedValue(new Error("invalid dropped image"));
     const onError = vi.fn();
     const { result } = renderHook(() => useIdentificationController({ onError }));
 
     await act(async () => { await result.current.importDropped("dropped.png", "!!"); });
 
-    expect(onError).toHaveBeenCalledWith("拖入的图片数据无效");
+    expect(onError).toHaveBeenCalledWith("invalid dropped image");
     expect(result.current.preview).toBeNull();
     expect(result.current.busy).toBe(false);
   });

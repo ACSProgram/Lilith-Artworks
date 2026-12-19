@@ -26,7 +26,12 @@ use std::{
 
 use crate::cancel::CancelToken;
 use crate::error::keys;
-use crate::i18n::UiText;
+use crate::i18n::{UiKey, UiText};
+
+/// 诊断文案构造：key 来自 errors.backup.chunk-file，参数由调用方补齐。
+pub(super) fn msg(key: UiKey) -> UiText {
+    UiText::keyed(key)
+}
 
 mod chunking;
 mod delta;
@@ -124,6 +129,11 @@ impl ChunkFileError {
     }
 
     /// 整条错误的可本地化文本：前缀（I/O 错误、格式无效…）与具体原因合成一条。
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: crate::i18n::UiKey) -> bool {
+        self.text().contains_key(key)
+    }
+
     pub(crate) fn text(&self) -> UiText {
         match self {
             Self::Io(error) => {
@@ -206,7 +216,10 @@ pub(crate) fn stored_format_label(path: &Path) -> ChunkFileResult<&'static str> 
     let mut header = [0_u8; 10];
     read_stored_format_header(&mut file, &mut header)?;
     if header[..8] != SNAPSHOT_MAGIC && header[..8] != DELTA_MAGIC {
-        return Err(invalid_format(ErrorDimension::File, "不是受管理的历史文件"));
+        return Err(invalid_format(
+            ErrorDimension::File,
+            msg(keys::errors::backup::chunk_file::NOT_MANAGED_HISTORY_FILE),
+        ));
     }
     match FormatVersion::from_number(u16::from_le_bytes([header[8], header[9]]))? {
         FormatVersion::V1 => Ok("v1"),
@@ -225,7 +238,11 @@ fn read_stored_format_header(file: &mut File, header: &mut [u8; 10]) -> ChunkFil
     }
     file.seek(SeekFrom::Start(0))?;
     let decompress_error = |error: io::Error| {
-        invalid_format(ErrorDimension::Format, format!("无法解压 delta：{error}"))
+        invalid_format(
+            ErrorDimension::Format,
+            msg(keys::errors::backup::chunk_file::DELTA_DECOMPRESS_FAILED)
+                .with_param("error", error),
+        )
     };
     let mut decoder = zstd::stream::read::Decoder::new(&mut *file).map_err(decompress_error)?;
     decoder.read_exact(header).map_err(decompress_error)?;
@@ -246,7 +263,8 @@ impl FormatVersion {
             FORMAT_VERSION_V2 => Ok(Self::V2),
             other => Err(incompatible(
                 ErrorDimension::Format,
-                format!("不支持格式版本 {other}"),
+                msg(keys::errors::backup::chunk_file::UNSUPPORTED_FORMAT_VERSION)
+                    .with_param("version", other),
             )),
         }
     }
@@ -387,24 +405,30 @@ impl Default for ChunkingConfig {
 impl ChunkingConfig {
     pub(crate) fn validate(self) -> ChunkFileResult<Self> {
         if self.min_size == 0 {
-            return Err(ChunkFileError::invalid_config("最小块大小必须大于 0"));
-        }
-        if !self.avg_size.is_power_of_two() {
-            return Err(ChunkFileError::invalid_config("平均块大小必须是 2 的幂"));
-        }
-        if self.min_size > self.avg_size || self.avg_size > self.max_size {
-            return Err(ChunkFileError::invalid_config(
-                "块大小必须满足 min <= avg <= max",
-            ));
-        }
-        if self.max_size > MAX_ALLOWED_CHUNK_SIZE {
-            return Err(ChunkFileError::invalid_config(format!(
-                "最大块大小不能超过 {} MiB",
-                MAX_ALLOWED_CHUNK_SIZE / (1024 * 1024)
+            return Err(ChunkFileError::invalid_config(msg(
+                keys::errors::backup::chunk_file::MIN_CHUNK_SIZE_ZERO,
             )));
         }
+        if !self.avg_size.is_power_of_two() {
+            return Err(ChunkFileError::invalid_config(msg(
+                keys::errors::backup::chunk_file::AVG_CHUNK_SIZE_NOT_POWER_OF_TWO,
+            )));
+        }
+        if self.min_size > self.avg_size || self.avg_size > self.max_size {
+            return Err(ChunkFileError::invalid_config(msg(
+                keys::errors::backup::chunk_file::CHUNK_SIZE_ORDER_INVALID,
+            )));
+        }
+        if self.max_size > MAX_ALLOWED_CHUNK_SIZE {
+            return Err(ChunkFileError::invalid_config(
+                msg(keys::errors::backup::chunk_file::MAX_CHUNK_SIZE_EXCEEDS_LIMIT)
+                    .with_param("limit", MAX_ALLOWED_CHUNK_SIZE / (1024 * 1024)),
+            ));
+        }
         if self.max_size > u32::MAX as usize {
-            return Err(ChunkFileError::invalid_config("最大块大小超过格式允许范围"));
+            return Err(ChunkFileError::invalid_config(msg(
+                keys::errors::backup::chunk_file::MAX_CHUNK_SIZE_OUT_OF_FORMAT_RANGE,
+            )));
         }
         Ok(self)
     }

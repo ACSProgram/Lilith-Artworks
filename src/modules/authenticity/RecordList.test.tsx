@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RecordList } from "./RecordList";
@@ -31,7 +32,7 @@ describe("RecordList", () => {
       />,
     );
 
-    expect(screen.getByText("作品在回收站")).toBeTruthy();
+    expect(screen.getByText(t("authenticity.record-list.artwork-trashed"))).toBeTruthy();
   });
 
   it("does not mark records from an active artwork", () => {
@@ -43,6 +44,6 @@ describe("RecordList", () => {
       />,
     );
 
-    expect(screen.queryByText("作品在回收站")).toBeNull();
+    expect(screen.queryByText(t("authenticity.record-list.artwork-trashed"))).toBeNull();
   });
 });

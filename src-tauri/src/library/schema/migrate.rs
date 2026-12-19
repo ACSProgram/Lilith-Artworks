@@ -44,8 +44,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), App
                  COMMIT;"
             ))
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
-                    .with_param("error", error)
+                AppError::internal(
+                    keys::errors::library::schema::migrate::migrate::MIGRATE_SCHEMA_FAILED,
+                )
+                .with_param("error", error)
             })?;
     }
     if version < 3 {
@@ -60,8 +62,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), App
                  COMMIT;",
             )
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
-                    .with_param("error", error)
+                AppError::internal(
+                    keys::errors::library::schema::migrate::migrate::MIGRATE_SCHEMA_FAILED,
+                )
+                .with_param("error", error)
             })?;
     }
     if version < 4 {
@@ -75,8 +79,10 @@ pub(in crate::library) fn migrate(connection: &mut Connection) -> Result<(), App
                  COMMIT;",
             )
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate::MSG_2)
-                    .with_param("error", error)
+                AppError::internal(
+                    keys::errors::library::schema::migrate::migrate::MIGRATE_SCHEMA_FAILED,
+                )
+                .with_param("error", error)
             })?;
     }
     if version < 5 {
@@ -166,19 +172,19 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), AppError> {
                  ALTER TABLE branches DROP COLUMN verify_error;",
             )
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_2)
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::REBUILD_PIN_BOARD_SCHEMA_FAILED)
                     .with_param("error", error)
             })?;
         transaction
             .execute_batch(PATH_INDEXES_SQL)
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_3)
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::CREATE_PATH_INDEX_FAILED)
                     .with_param("error", error)
             })?;
         transaction
             .execute_batch(REPOSITORY_BACKUP_RUNS_SQL)
             .map_err(|error| {
-                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_4)
+                AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::CREATE_REPOSITORY_BACKUP_TABLE_FAILED)
                     .with_param("error", error)
             })?;
         {
@@ -187,7 +193,7 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), AppError> {
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
                 return Err(AppError::internal(
-                    keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_5,
+                    keys::errors::library::schema::migrate::migrate_v4_to_v5::RECORD_ASSOCIATION_CHECK_FAILED,
                 ));
             }
         }
@@ -202,7 +208,7 @@ fn migrate_v4_to_v5(connection: &mut Connection) -> Result<(), AppError> {
     let restored = connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| {
-            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_6)
+            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::RE_ENABLE_RECORD_ASSOCIATION_CHECK_FAILED)
                 .with_param("error", error)
         });
     migration.and(restored)
@@ -328,7 +334,7 @@ fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), AppError> {
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
                 return Err(AppError::internal(
-                    keys::errors::library::schema::migrate::migrate_v5_to_v6::MSG_2,
+                    keys::errors::library::schema::migrate::migrate_v5_to_v6::RECORD_ASSOCIATION_CHECK_FAILED,
                 ));
             }
         }
@@ -343,7 +349,7 @@ fn migrate_v5_to_v6(connection: &mut Connection) -> Result<(), AppError> {
     let restored = connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| {
-            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::MSG_6)
+            AppError::internal(keys::errors::library::schema::migrate::migrate_v4_to_v5::RE_ENABLE_RECORD_ASSOCIATION_CHECK_FAILED)
                 .with_param("error", error)
         });
     migration.and(restored)
@@ -922,7 +928,7 @@ pub(crate) mod migration_tests {
 
         let error = crate::library::open_existing(&root).unwrap_err();
         assert!(
-            error.to_string().contains("记录关联完整性检查失败"),
+            error.contains_key(crate::i18n::keys::errors::library::schema::migrate::migrate_v4_to_v5::RECORD_ASSOCIATION_CHECK_FAILED),
             "{error}"
         );
 
@@ -1144,7 +1150,7 @@ pub(crate) mod migration_tests {
 
         let error = crate::library::open_existing(&root).unwrap_err();
         assert!(
-            error.to_string().contains("记录关联完整性检查失败"),
+            error.contains_key(crate::i18n::keys::errors::library::schema::migrate::migrate_v5_to_v6::RECORD_ASSOCIATION_CHECK_FAILED),
             "{error}"
         );
 
@@ -1187,7 +1193,10 @@ pub(crate) mod migration_tests {
         }
 
         let error = crate::library::open_existing(&root).unwrap_err();
-        assert!(error.to_string().contains("更新版本"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::library::schema::r#mod::NEWER_VERSION),
+            "{error}"
+        );
         let connection = crate::storage::open_repository(&root).unwrap();
         let version: String = connection
             .query_row(

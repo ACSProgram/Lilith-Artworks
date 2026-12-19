@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dragSlideToEnd } from "../../shared/slideToConfirmTesting";
@@ -66,10 +67,10 @@ describe("ConfirmDialog views", () => {
       onConfirm={onConfirm}
     />);
 
-    expect(screen.getByRole("slider", { name: "拖动到底删除分支" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "确认删除分支" })).toBeNull();
+    expect(screen.getByRole("slider", { name: t("history.confirm.delete-branch-action") })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("history.confirm.delete-branch-action") })).toBeNull();
 
-    dragSlideToEnd("拖动到底删除分支");
+    dragSlideToEnd(t("history.confirm.delete-branch-action"));
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
@@ -83,9 +84,9 @@ describe("ConfirmDialog views", () => {
     />);
 
     // 第一道是普通确认：只说规模与后果，本身不执行删除。
-    expect(screen.getByText("2 条分支 · 7 个历史节点")).toBeTruthy();
+    expect(screen.getByText(t("history.confirm.reset-artwork-subject", { branches: 2, nodes: 7 }))).toBeTruthy();
     expect(screen.queryByRole("slider")).toBeNull();
-    expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("history.confirm.continue") })).toBeTruthy();
 
     view.rerender(<ConfirmDialog
       request={{ kind: "reset-artwork-final", branchCount: 2, nodeCount: 7 }}
@@ -95,11 +96,11 @@ describe("ConfirmDialog views", () => {
     />);
 
     // 第二道不给可点击的确认按钮：必须把滑块拖到底。
-    expect(screen.getByText("2 条分支 · 7 个历史节点会永久删除")).toBeTruthy();
-    expect(screen.getByRole("slider", { name: "拖动到底重置历史" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /重置/ })).toBeNull();
+    expect(screen.getByText(t("history.confirm.reset-final-subject", { branches: 2, nodes: 7 }))).toBeTruthy();
+    expect(screen.getByRole("slider", { name: t("history.confirm.reset-final-action") })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("history.confirm.reset-final-action") })).toBeNull();
 
-    dragSlideToEnd("拖动到底重置历史");
+    dragSlideToEnd(t("history.confirm.reset-final-action"));
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
@@ -112,7 +113,7 @@ describe("ConfirmDialog views", () => {
     />);
 
     expect(screen.queryByRole("slider")).toBeNull();
-    expect(screen.getByRole("button", { name: "确认删除" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: t("history.confirm.compact-action") })).toBeTruthy();
   });
 
   it("routes the running-state cancel to the operation instead of closing", () => {
@@ -126,7 +127,7 @@ describe("ConfirmDialog views", () => {
       onConfirm={vi.fn()}
     />);
 
-    fireEvent.click(screen.getByRole("button", { name: "取消操作" }));
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.cancel-operation") }));
     expect(onCancelOperation).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -144,11 +145,11 @@ describe("BranchSettings", () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const view = render(<BranchSettings branch={branch(true)} disabled={false} saveLocked={false} onSave={onSave} />);
 
-    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Draft title" } });
+    fireEvent.change(screen.getByLabelText(t("history.branch-settings.name-aria-label")), { target: { value: "Draft title" } });
     view.rerender(<BranchSettings branch={branch(false)} disabled={false} saveLocked={false} onSave={onSave} />);
 
-    expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe("Draft title");
-    expect((screen.getByRole("checkbox", { name: "自动备份" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText(t("history.branch-settings.name-aria-label")) as HTMLInputElement).value).toBe("Draft title");
+    expect((screen.getByRole("checkbox", { name: t("common.label.auto-backup-title") }) as HTMLInputElement).checked).toBe(false);
 
     await act(async () => {
       vi.advanceTimersByTime(650);
@@ -169,8 +170,8 @@ describe("BranchSettings", () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<BranchSettings branch={branch(true)} disabled={false} saveLocked={false} onSave={onSave} onRevealPath={revealPathInFolder} />);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "快速检查" }));
-    fireEvent.click(screen.getByTitle("打开所在文件夹"));
+    fireEvent.click(screen.getByRole("checkbox", { name: t("history.branch-settings.quick-check") }));
+    fireEvent.click(screen.getByTitle(t("history.branch-settings.reveal-folder")));
 
     await act(async () => {
       vi.advanceTimersByTime(650);
@@ -189,7 +190,7 @@ describe("BranchSettings", () => {
     dialog.open.mockResolvedValue("C:\\work\\replacement.psd");
     render(<BranchSettings branch={branch(true)} disabled={false} saveLocked={false} onSave={onSave} />);
 
-    await act(async () => { fireEvent.click(screen.getByTitle("修改工作文件")); await Promise.resolve(); });
+    await act(async () => { fireEvent.click(screen.getByTitle(t("history.branch-settings.change-work-file"))); await Promise.resolve(); });
     await act(async () => {
       vi.advanceTimersByTime(650);
       await Promise.resolve();
@@ -199,7 +200,7 @@ describe("BranchSettings", () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
       sourcePath: "C:\\work\\replacement.psd",
     }));
-    expect(screen.getByLabelText("工作文件").textContent)
+    expect(screen.getByLabelText(t("history.branch-settings.work-file")).textContent)
       .toBe("C:\\work\\artwork.psd");
   });
 
@@ -214,13 +215,13 @@ describe("BranchSettings", () => {
     />;
     const view = render(settings(true));
 
-    fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Later" } });
+    fireEvent.change(screen.getByLabelText(t("history.branch-settings.name-aria-label")), { target: { value: "Later" } });
     await act(async () => {
       vi.advanceTimersByTime(650);
       await Promise.resolve();
     });
     expect(onSave).not.toHaveBeenCalled();
-    expect(screen.getByText("未保存")).toBeTruthy();
+    expect(screen.getByText(t("history.branch-settings.save-state.dirty"))).toBeTruthy();
 
     view.rerender(settings(false));
     await act(async () => {
@@ -241,13 +242,13 @@ describe("BranchSettings", () => {
       onSave={onSave}
     />);
 
-    const toggle = screen.getByRole("checkbox", { name: "自动备份" }) as HTMLInputElement;
+    const toggle = screen.getByRole("checkbox", { name: t("common.label.auto-backup-title") }) as HTMLInputElement;
     expect(toggle.disabled).toBe(true);
     expect(toggle.checked).toBe(false);
-    expect((screen.getByRole("checkbox", { name: "快速检查" }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("checkbox", { name: t("history.branch-settings.quick-check") }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("spinbutton") as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByLabelText("工作文件").textContent).toBe("未选择工作文件");
-    expect(screen.getByRole("button", { name: "选择文件" })).toBeTruthy();
+    expect(screen.getByLabelText(t("history.branch-settings.work-file")).textContent).toBe(t("history.branch-settings.no-work-file"));
+    expect(screen.getByRole("button", { name: t("history.branch-settings.choose-file") })).toBeTruthy();
 
     await act(async () => {
       vi.advanceTimersByTime(650);
@@ -263,9 +264,9 @@ describe("BranchSettings", () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<BranchSettings branch={branch(true)} disabled={false} saveLocked={false} onSave={onSave} />);
 
-    fireEvent.click(screen.getByTitle("清除工作文件路径"));
-    expect(screen.getByLabelText("工作文件").textContent).toBe("未选择工作文件");
-    expect((screen.getByRole("checkbox", { name: "自动备份" }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByTitle(t("history.branch-settings.clear-work-file")));
+    expect(screen.getByLabelText(t("history.branch-settings.work-file")).textContent).toBe(t("history.branch-settings.no-work-file"));
+    expect((screen.getByRole("checkbox", { name: t("common.label.auto-backup-title") }) as HTMLInputElement).checked).toBe(false);
 
     await act(async () => {
       vi.advanceTimersByTime(650);
@@ -295,22 +296,23 @@ describe("BranchScheduleStatus", () => {
 
     render(<BranchScheduleStatus branch={failedBranch} />);
 
-    expect(screen.getByText("备份失败，会按策略重试")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "查看备份失败详情" }));
+    expect(screen.getByText(t("history.schedule.state.backup-failed-retrying"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("history.schedule.view-error-details") }));
     expect(screen.getByText(failedBranch.lastError)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "复制备份失败详情" }));
+    fireEvent.click(screen.getByRole("button", { name: t("history.schedule.copy-error-details") }));
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(failedBranch.lastError));
-    expect(await screen.findByTitle("已复制")).toBeTruthy();
+    expect(await screen.findByTitle(t("common.action.copied"))).toBeTruthy();
   });
 
   it("leaves the interval and the quick-check toggle out of the status line", () => {
     render(<BranchScheduleStatus branch={{ ...branch(true), backupQuickEnabled: true }} />);
 
-    expect(screen.getByText("自动备份正常")).toBeTruthy();
+    expect(screen.getByText(t("history.schedule.state.backup-ok"))).toBeTruthy();
     // 间隔与检查方式已经在上方控件里，状态行不再复述一遍。
-    expect(screen.queryByText(/分钟自动备份/)).toBeNull();
-    expect(screen.queryByText(/快速检查/)).toBeNull();
+    const status = screen.getByText(t("history.schedule.state.backup-ok")).closest(".branch-schedule");
+    expect(status?.textContent).not.toContain(t("history.branch-settings.minutes-suffix"));
+    expect(status?.textContent).not.toContain(t("history.branch-settings.quick-check"));
   });
 
   it("puts the check time and the check mode in one aligned column", () => {
@@ -325,15 +327,16 @@ describe("BranchScheduleStatus", () => {
     // 时间与方式各占一行，标签带冒号、值成列对齐，不再是「最近成功 … · 上次自动检查：…」一句话。
     expect(document.querySelector(".branch-status-value")?.textContent)
       .toBe(formatClockTime(lastSuccessMs));
-    expect(screen.getByText("快速检查命中：")).toBeTruthy();
+    expect(screen.getByText(t("history.schedule.check-mode-prefix", { mode: t("history.check-mode.quick-hit") }))).toBeTruthy();
     expect(screen.getByText("12 ms")).toBeTruthy();
-    expect(screen.queryByText(/最近成功|上次自动检查/)).toBeNull();
+    expect(screen.queryByText(t("history.schedule.last-success-title", { time: "" }), { exact: false })).toBeNull();
+    expect(screen.queryByText(t("history.schedule.last-check-title", { checkRun: "" }), { exact: false })).toBeNull();
   });
 
   it("shows the chain verification time when no node failed", () => {
     render(<BranchScheduleStatus branch={{ ...branch(true), verifiedMs: Date.UTC(2026, 9, 19, 8, 0, 0) }} />);
 
-    expect(screen.getByText("历史节点正常")).toBeTruthy();
+    expect(screen.getByText(t("history.schedule.verify-ok"))).toBeTruthy();
   });
 
   it("describes unreadable nodes in plain words and re-queues them", async () => {
@@ -355,20 +358,20 @@ describe("BranchScheduleStatus", () => {
     render(<BranchScheduleStatus branch={verifyFailedBranch} onReverify={onReverify} />);
 
     // 备份状态正常时仍独立显示节点问题，并且只说「有几个节点出了问题」。
-    expect(screen.getByText("自动备份正常")).toBeTruthy();
-    expect(screen.getByText("2 个历史节点文件丢失或损坏")).toBeTruthy();
+    expect(screen.getByText(t("history.schedule.state.backup-ok"))).toBeTruthy();
+    expect(screen.getByText(t("history.schedule.verify-failed-summary", { count: 2 }))).toBeTruthy();
     // 链上有文件丢失时整行转红，和节点卡片同一个意思。
-    expect(screen.getByText("2 个历史节点文件丢失或损坏").closest(".branch-schedule")?.classList.contains("missing")).toBe(true);
+    expect(screen.getByText(t("history.schedule.verify-failed-summary", { count: 2 })).closest(".branch-schedule")?.classList.contains("missing")).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "查看历史节点问题" }));
+    fireEvent.click(screen.getByRole("button", { name: t("history.schedule.view-verify-issues") }));
     // 详情直接展开：默认折叠会让人以为「没有更多信息」。
-    const details = screen.getByText("详情信息").closest("details");
+    const details = screen.getByText(t("history.schedule.details-summary")).closest("details");
     expect(details?.hasAttribute("open")).toBe(true);
     expect(screen.getByText(verifyFailedBranch.verifyError)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "复制历史节点问题详情" }));
+    fireEvent.click(screen.getByRole("button", { name: t("history.schedule.copy-verify-details") }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(verifyFailedBranch.verifyError));
 
-    fireEvent.click(screen.getByRole("button", { name: "重新检查该分支" }));
+    fireEvent.click(screen.getByRole("button", { name: t("history.schedule.reverify-button") }));
     expect(onReverify).toHaveBeenCalledWith("branch-1");
   });
 
@@ -386,9 +389,9 @@ describe("BranchScheduleStatus", () => {
 
     render(<BranchScheduleStatus branch={blockedBranch} />);
 
-    expect(screen.getByText("1 个历史节点文件丢失或损坏 · 2 个无法检查")).toBeTruthy();
+    expect(screen.getByText(`${t("history.schedule.verify-failed-summary", { count: 1 })} · ${t("history.schedule.verify-unverifiable-summary", { count: 2 })}`)).toBeTruthy();
     // 有确认损坏时仍按最严重的一类上色，不会被灰色拉平。
-    const row = screen.getByText("1 个历史节点文件丢失或损坏 · 2 个无法检查").closest(".branch-schedule");
+    const row = screen.getByText(`${t("history.schedule.verify-failed-summary", { count: 1 })} · ${t("history.schedule.verify-unverifiable-summary", { count: 2 })}`).closest(".branch-schedule");
     expect(row?.classList.contains("missing")).toBe(true);
   });
 
@@ -404,7 +407,7 @@ describe("BranchScheduleStatus", () => {
 
     render(<BranchScheduleStatus branch={unverifiableBranch} />);
 
-    const row = screen.getByText("2 个无法检查").closest(".branch-schedule");
+    const row = screen.getByText(t("history.schedule.verify-unverifiable-summary", { count: 2 })).closest(".branch-schedule");
     expect(row?.classList.contains("unverifiable")).toBe(true);
   });
 });

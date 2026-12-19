@@ -100,6 +100,7 @@
   "app.startup.new-repository-description": "确认后会在该位置新建一个 v7 仓库（每个作品一个数据库）。只创建数据库与 artworks、temp 文件夹。",
   "app.startup.no-address-description": "选择一个文件夹保存作品树、分支历史、素材板与认证记录。已有的旧版本仓库会先显示升级说明。",
   "app.startup.non-repository-description": "所选文件夹非空，且没有可读取的作品数据库。不会在这里就地新建，避免把作品写进无关文件夹。",
+  "app.startup.old-version-title": "数据库结构 v{version} → v{targetVersion}",
   "app.startup.old-version-description": "升级会在临时副本里构建新数据库，提交前旧仓库始终可用。升级成功后，旧版软件不能再打开该仓库。旧根库会保留到首次打开自检通过。",
   "app.startup.path-not-directory-description": "请选择一个文件夹，或换一个位置。",
   "app.startup.pending-before-commit": "提交前",

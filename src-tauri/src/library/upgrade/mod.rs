@@ -77,7 +77,7 @@ impl UpgradeAction {
             other => Err(AppError::invalid_input(
                 keys::errors::library::upgrade::r#mod::INVALID_ACTION,
             )
-            .with_param("other", format!("{other:?}"))),
+            .with_param("decision", format!("{other:?}"))),
         }
     }
 }
@@ -650,7 +650,7 @@ fn discard_staging(
     } else {
         Err(
             AppError::internal(keys::errors::library::upgrade::r#mod::DISCARD_RESIDUE)
-                .with_param("problems", problems.join("；")),
+                .with_param("problems", problems.join("\n")),
         )
     }
 }
@@ -769,7 +769,7 @@ fn commit(
     if source_root != current.source_root {
         let residue = discard_staging(root, &staging, &current, lease)
             .err()
-            .map(|error| format!("；{error}"))
+            .map(|error| format!("\n{error}"))
             .unwrap_or_default();
         return Err(
             AppError::conflict(keys::errors::library::upgrade::r#mod::SOURCE_MODIFIED)
@@ -784,11 +784,11 @@ fn commit(
     if !changed.is_empty() {
         let residue = discard_staging(root, &staging, &current, lease)
             .err()
-            .map(|error| format!("；{error}"))
+            .map(|error| format!("\n{error}"))
             .unwrap_or_default();
         return Err(
             AppError::conflict(keys::errors::library::upgrade::r#mod::PAYLOAD_CHANGED)
-                .with_param("changed", changed.join("、"))
+                .with_param("changed", changed.join(", "))
                 .with_param("residue", residue),
         );
     }
@@ -856,6 +856,8 @@ fn commit(
                 .with_param("error", error),
         );
     }
+    // 根库已换成 v7：清掉按仓库缓存的版本与作品根，后续句柄才能走每作品一库路径。
+    storage::reset_artwork_root_cache();
     progress(keys::progress::upgrade::REPLACING_ROOT, 1, 1);
     fault::hit(fault::AFTER_REPLACE)?;
 

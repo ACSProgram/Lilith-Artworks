@@ -8,11 +8,12 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::error::keys;
 use crate::format::container::{self, ContainerError, StructuralUnit};
 
 use super::{
-    invalid_format, ChunkFileError, ChunkFileResult, ChunkTask, ChunkingConfig, ErrorDimension,
-    STREAM_BUFFER_SIZE,
+    invalid_format, msg, ChunkFileError, ChunkFileResult, ChunkTask, ChunkingConfig,
+    ErrorDimension, STREAM_BUFFER_SIZE,
 };
 
 /// Returns the structural units of a recognised container, or `None` when the
@@ -70,7 +71,7 @@ where
             if remaining.is_some_and(|value| value > 0) {
                 return Err(invalid_format(
                     ErrorDimension::Chunk,
-                    "结构单元在读取过程中提前结束",
+                    msg(keys::errors::backup::chunk_file::STRUCTURAL_UNIT_TRUNCATED),
                 ));
             }
             break;

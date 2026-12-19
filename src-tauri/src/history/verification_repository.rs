@@ -506,7 +506,7 @@ impl VerificationWriter {
                 return Err(AppError::not_found(
                     keys::errors::history::verification_repository::COMMIT_PENDING,
                 )
-                .with_param("value", &entry.history_id));
+                .with_param("historyId", &entry.history_id));
             }
         }
         transaction.commit().map_err(storage::database_error)?;

@@ -72,20 +72,20 @@ pub(crate) fn collect_candidate_files(
         Err(error) => {
             return Err(
                 AppError::io(keys::errors::contracts::reference::COLLECT_CANDIDATE_FILES)
-                    .with_param("value", directory.display())
+                    .with_param("path", directory.display())
                     .with_param("error", error),
             )
         }
     };
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::contracts::reference::collect_candidate_files::MSG_2)
+            AppError::io(keys::errors::contracts::reference::collect_candidate_files::READ_FOLDER_ENTRY_FAILED)
                 .with_param("error", error)
         })?;
         let is_file = entry
             .file_type()
             .map_err(|error| {
-                AppError::io(keys::errors::contracts::reference::collect_candidate_files::MSG_3)
+                AppError::io(keys::errors::contracts::reference::collect_candidate_files::READ_FOLDER_ENTRY_TYPE_FAILED)
                     .with_param("error", error)
             })?
             .is_file();

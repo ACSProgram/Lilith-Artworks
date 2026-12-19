@@ -19,6 +19,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::error::keys;
 use crate::{cancel::CancelToken, format::container::StructuralUnit};
 
 use super::{
@@ -29,10 +30,10 @@ use super::{
         validate_record_length, validate_v2_codec, write_chunk_key, write_delta_header,
         write_snapshot_header, write_u8, write_v2_record_header,
     },
-    integrity, invalid_format, ChunkDigest, ChunkFileError, ChunkFileResult, ChunkKey, ChunkRecord,
-    ChunkTask, ChunkWriteOptions, ChunkingConfig, ChunkingStrategy, ErrorDimension, FormatVersion,
-    CANCEL_CHECK_INTERVAL, CODEC_NONE, DIGEST_SIZE, RECIPE_NONE, V2_ADAPTER_CLIP, V2_ADAPTER_NONE,
-    V2_CHUNKER_CDC, V2_CHUNKER_CLIP, V2_RECORD_FLAG_STRUCTURAL,
+    integrity, invalid_format, msg, ChunkDigest, ChunkFileError, ChunkFileResult, ChunkKey,
+    ChunkRecord, ChunkTask, ChunkWriteOptions, ChunkingConfig, ChunkingStrategy, ErrorDimension,
+    FormatVersion, CANCEL_CHECK_INTERVAL, CODEC_NONE, DIGEST_SIZE, RECIPE_NONE, V2_ADAPTER_CLIP,
+    V2_ADAPTER_NONE, V2_CHUNKER_CDC, V2_CHUNKER_CLIP, V2_RECORD_FLAG_STRUCTURAL,
 };
 
 use super::delta::{DeltaOp, DeltaOpKind};
@@ -147,7 +148,7 @@ where
     W: Write + Seek,
 {
     let config = config.validate()?;
-    require_empty_output(snapshot, "snapshot")?;
+    require_empty_output(snapshot, keys::errors::backup::chunk_file::LABEL_SNAPSHOT)?;
     let structural_units = if options.format == FormatVersion::V2
         && options.chunking == ChunkingStrategy::ContainerAware
     {
@@ -219,7 +220,10 @@ where
                     )?;
                 } else {
                     let length = usize::try_from(length).map_err(|_| {
-                        invalid_format(ErrorDimension::Chunk, "结构单元长度超出平台范围")
+                        invalid_format(
+                        ErrorDimension::Chunk,
+                        msg(keys::errors::backup::chunk_file::STRUCTURAL_UNIT_LENGTH_OUT_OF_PLATFORM_RANGE),
+                    )
                     })?;
                     if unit_buffer.len() < length {
                         unit_buffer.resize(length, 0);
@@ -442,7 +446,9 @@ impl ChunkFile {
             task.check()?;
             return Err(integrity(
                 ErrorDimension::Chunk,
-                format!("快照块数量不一致：写入 {written}，读取 {produced}"),
+                msg(keys::errors::backup::chunk_file::SNAPSHOT_CHUNK_COUNT_MISMATCH)
+                    .with_param("written", written)
+                    .with_param("produced", produced),
             ));
         }
         writer.finish_file(config, options, chunker, adapter)
@@ -455,7 +461,10 @@ impl ChunkFile {
         let file_length = stream_length(snapshot)?;
         snapshot.seek(SeekFrom::Start(0))?;
         let header = read_snapshot_header(snapshot)?;
-        let chunk_count = u64_to_usize(header.chunk_count, "块数量")?;
+        let chunk_count = u64_to_usize(
+            header.chunk_count,
+            keys::errors::backup::chunk_file::LABEL_CHUNK_COUNT,
+        )?;
         let minimum_record_bytes = header.version.record_header_size() as u64;
         let possible_records = file_length
             .saturating_sub(snapshot.stream_position()?)
@@ -464,7 +473,7 @@ impl ChunkFile {
         if header.chunk_count > possible_records {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                "块数量超过文件能够容纳的范围",
+                msg(keys::errors::backup::chunk_file::CHUNK_COUNT_EXCEEDS_FILE),
             ));
         }
 
@@ -481,13 +490,20 @@ impl ChunkFile {
                     let key = read_chunk_key(snapshot)?;
                     validate_record_length(key.length, header.config, index + 1 == chunk_count)?;
                     let data_offset = snapshot.stream_position()?;
-                    let data_end = data_offset
-                        .checked_add(u64::from(key.length))
-                        .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "块偏移溢出"))?;
+                    let data_end =
+                        data_offset
+                            .checked_add(u64::from(key.length))
+                            .ok_or_else(|| {
+                                invalid_format(
+                                    ErrorDimension::Chunk,
+                                    msg(keys::errors::backup::chunk_file::CHUNK_OFFSET_OVERFLOW),
+                                )
+                            })?;
                     if data_end > file_length {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!("第 {} 个块超出文件边界", index + 1),
+                            msg(keys::errors::backup::chunk_file::CHUNK_OUT_OF_BOUNDS)
+                                .with_param("index", index + 1),
                         ));
                     }
                     snapshot.seek(SeekFrom::Start(data_end))?;
@@ -503,12 +519,10 @@ impl ChunkFile {
                     if record_header.logical_len != key.length {
                         return Err(invalid_format(
                             ErrorDimension::Chunk,
-                            format!(
-                                "第 {} 个块记录的逻辑长度 {} 与块长度 {} 不一致",
-                                index + 1,
-                                record_header.logical_len,
-                                key.length
-                            ),
+                            msg(keys::errors::backup::chunk_file::CHUNK_LOGICAL_LENGTH_MISMATCH)
+                                .with_param("index", index + 1)
+                                .with_param("logical", record_header.logical_len)
+                                .with_param("stored", key.length),
                         ));
                     }
                     validate_record_length(
@@ -521,7 +535,9 @@ impl ChunkFile {
                         let data_offset = stored_payloads.get(&key).copied().ok_or_else(|| {
                             invalid_format(
                                 ErrorDimension::Chunk,
-                                format!("第 {} 个块引用了未存储的重复块 {}", index + 1, key.digest),
+                                msg(keys::errors::backup::chunk_file::CHUNK_REFERENCES_MISSING_DEDUP)
+                                    .with_param("index", index + 1)
+                                    .with_param("digest", key.digest),
                             )
                         })?;
                         ChunkRecord {
@@ -533,22 +549,26 @@ impl ChunkFile {
                         if record_header.stored_len != key.length {
                             return Err(integrity(
                                 ErrorDimension::Codec,
-                                format!(
-                                    "第 {} 个块的存储长度 {} 与逻辑长度 {} 不一致",
-                                    index + 1,
-                                    record_header.stored_len,
-                                    key.length
-                                ),
+                                msg(keys::errors::backup::chunk_file::CHUNK_STORED_LENGTH_MISMATCH)
+                                    .with_param("index", index + 1)
+                                    .with_param("stored", record_header.stored_len)
+                                    .with_param("logical", key.length),
                             ));
                         }
                         let data_offset = snapshot.stream_position()?;
                         let data_end = data_offset
                             .checked_add(u64::from(record_header.stored_len))
-                            .ok_or_else(|| invalid_format(ErrorDimension::Chunk, "块偏移溢出"))?;
+                            .ok_or_else(|| {
+                                invalid_format(
+                                    ErrorDimension::Chunk,
+                                    msg(keys::errors::backup::chunk_file::CHUNK_OFFSET_OVERFLOW),
+                                )
+                            })?;
                         if data_end > file_length {
                             return Err(invalid_format(
                                 ErrorDimension::Chunk,
-                                format!("第 {} 个块超出文件边界", index + 1),
+                                msg(keys::errors::backup::chunk_file::CHUNK_OUT_OF_BOUNDS)
+                                    .with_param("index", index + 1),
                             ));
                         }
                         snapshot.seek(SeekFrom::Start(data_end))?;
@@ -563,23 +583,27 @@ impl ChunkFile {
             };
             logical_size = logical_size
                 .checked_add(u64::from(record.key.length))
-                .ok_or_else(|| invalid_format(ErrorDimension::File, "逻辑文件大小溢出"))?;
+                .ok_or_else(|| {
+                    invalid_format(
+                        ErrorDimension::File,
+                        msg(keys::errors::backup::chunk_file::LOGICAL_SIZE_OVERFLOW),
+                    )
+                })?;
             chunks.push(record);
         }
 
         if snapshot.stream_position()? != file_length {
             return Err(invalid_format(
                 ErrorDimension::Chunk,
-                "snapshot 末尾存在未识别数据",
+                msg(keys::errors::backup::chunk_file::SNAPSHOT_TRAILING_DATA),
             ));
         }
         if logical_size != header.logical_size {
             return Err(invalid_format(
                 ErrorDimension::File,
-                format!(
-                    "逻辑大小不匹配：头部为 {}，块合计为 {logical_size}",
-                    header.logical_size
-                ),
+                msg(keys::errors::backup::chunk_file::SNAPSHOT_LOGICAL_SIZE_MISMATCH)
+                    .with_param("expected", header.logical_size)
+                    .with_param("actual", logical_size),
             ));
         }
 
@@ -642,7 +666,12 @@ impl ChunkFile {
             file_hasher.update(&buffer);
             copied = copied
                 .checked_add(u64::from(record.key.length))
-                .ok_or_else(|| integrity(ErrorDimension::File, "还原大小溢出"))?;
+                .ok_or_else(|| {
+                    integrity(
+                        ErrorDimension::File,
+                        msg(keys::errors::backup::chunk_file::RESTORE_SIZE_OVERFLOW),
+                    )
+                })?;
             task.report(u64::from(record.key.length));
         }
         output.flush()?;
@@ -732,11 +761,10 @@ impl ChunkFile {
                         stop.store(true, Ordering::Relaxed);
                         Err(integrity(
                             ErrorDimension::Chunk,
-                            format!(
-                                "第 {} 个块哈希不匹配：预期 {}，实际 {digest}",
-                                job.index + 1,
-                                job.expected
-                            ),
+                            msg(keys::errors::backup::chunk_file::CHUNK_HASH_MISMATCH)
+                                .with_param("index", job.index + 1)
+                                .with_param("expected", job.expected)
+                                .with_param("digest", digest),
                         ))
                     };
                     if sender.send(result).is_err() {
@@ -766,7 +794,7 @@ impl ChunkFile {
                                 file_hasher.update(&data);
                                 copied =
                                     copied.checked_add(data.len() as u64).ok_or_else(|| {
-                                        integrity(ErrorDimension::File, "还原大小溢出")
+                                        integrity(ErrorDimension::File, msg(keys::errors::backup::chunk_file::RESTORE_SIZE_OVERFLOW))
                                     })?;
                                 Ok(())
                             });
@@ -806,10 +834,9 @@ impl ChunkFile {
             task.check()?;
             return Err(integrity(
                 ErrorDimension::File,
-                format!(
-                    "恢复块数量不一致：写入 {written}，布局为 {}",
-                    self.chunks.len()
-                ),
+                msg(keys::errors::backup::chunk_file::RESTORE_CHUNK_COUNT_MISMATCH)
+                    .with_param("written", written)
+                    .with_param("layout", self.chunks.len()),
             ));
         }
         let digest = ChunkDigest::from(finalize_sha256(file_hasher));
@@ -821,13 +848,17 @@ impl ChunkFile {
         if copied != self.logical_size {
             return Err(integrity(
                 ErrorDimension::File,
-                format!("还原大小不匹配：预期 {}，实际 {copied}", self.logical_size),
+                msg(keys::errors::backup::chunk_file::RESTORE_SIZE_MISMATCH)
+                    .with_param("expected", self.logical_size)
+                    .with_param("actual", copied),
             ));
         }
         if digest != self.file_digest {
             return Err(integrity(
                 ErrorDimension::File,
-                format!("整文件哈希不匹配：预期 {}，实际 {digest}", self.file_digest),
+                msg(keys::errors::backup::chunk_file::FILE_HASH_MISMATCH)
+                    .with_param("expected", self.file_digest)
+                    .with_param("actual", digest),
             ));
         }
         Ok(())
@@ -847,7 +878,10 @@ impl ChunkFile {
         R: Read + Seek,
         W: Write + Seek,
     {
-        require_empty_output(output, "目标 snapshot")?;
+        require_empty_output(
+            output,
+            keys::errors::backup::chunk_file::LABEL_TARGET_SNAPSHOT,
+        )?;
         let (chunker, adapter) = match options.format {
             FormatVersion::V1 => (V2_CHUNKER_CDC, V2_ADAPTER_NONE),
             FormatVersion::V2 => (self.chunker, self.adapter),
@@ -859,7 +893,10 @@ impl ChunkFile {
             adapter,
             self.config,
             self.logical_size,
-            usize_to_u64(self.chunks.len(), "目标块数量")?,
+            usize_to_u64(
+                self.chunks.len(),
+                keys::errors::backup::chunk_file::LABEL_TARGET_CHUNK_COUNT,
+            )?,
             self.file_digest,
         )?;
         let mut writer = SnapshotWriter::new(output, options.format);
@@ -875,7 +912,7 @@ impl ChunkFile {
         if logical_size != self.logical_size || file_digest != self.file_digest {
             return Err(integrity(
                 ErrorDimension::File,
-                "物化 snapshot 的整文件摘要与布局不一致",
+                msg(keys::errors::backup::chunk_file::SNAPSHOT_MATERIALIZED_DIGEST_MISMATCH),
             ));
         }
         output.seek(SeekFrom::Start(0))?;
@@ -886,7 +923,10 @@ impl ChunkFile {
             adapter,
             self.config,
             self.logical_size,
-            usize_to_u64(chunks.len(), "目标块数量")?,
+            usize_to_u64(
+                chunks.len(),
+                keys::errors::backup::chunk_file::LABEL_TARGET_CHUNK_COUNT,
+            )?,
             self.file_digest,
         )?;
         output.seek(SeekFrom::Start(end))?;
@@ -940,7 +980,7 @@ impl ChunkFile {
         R: Read + Seek,
         W: Write + Seek,
     {
-        require_empty_output(delta_output, "delta")?;
+        require_empty_output(delta_output, keys::errors::backup::chunk_file::LABEL_DELTA)?;
         let mut data_keys = Vec::new();
         let mut seen_data = HashSet::new();
         let mut ops = Vec::with_capacity(parent.chunks.len());
@@ -981,8 +1021,14 @@ impl ChunkFile {
             self.file_digest,
             parent.file_digest,
             parent.logical_size,
-            usize_to_u64(parent.chunks.len(), "目标块数量")?,
-            usize_to_u64(data_keys.len(), "delta 数据块数量")?,
+            usize_to_u64(
+                parent.chunks.len(),
+                keys::errors::backup::chunk_file::LABEL_TARGET_CHUNK_COUNT,
+            )?,
+            usize_to_u64(
+                data_keys.len(),
+                keys::errors::backup::chunk_file::LABEL_DELTA_DATA_CHUNK_COUNT,
+            )?,
         )?;
 
         let mut buffer = Vec::new();
@@ -991,7 +1037,8 @@ impl ChunkFile {
             let parent_index = parent.chunk_index.get(key).ok_or_else(|| {
                 integrity(
                     ErrorDimension::Chunk,
-                    format!("父版本缺少声明的块 {}", key.digest),
+                    msg(keys::errors::backup::chunk_file::PARENT_MISSING_DECLARED_CHUNK)
+                        .with_param("digest", key.digest),
                 )
             })?;
             let record = parent.chunks[*parent_index];
@@ -1074,10 +1121,16 @@ impl<'a, W: Write + Seek> SnapshotWriter<'a, W> {
     /// 只负责保证这一点，写入顺序与整文件摘要仍在这里按序推进。
     fn emit_hashed(&mut self, data: &[u8], digest: ChunkDigest, flags: u16) -> ChunkFileResult<()> {
         if data.is_empty() {
-            return Err(invalid_format(ErrorDimension::Chunk, "不能写入空数据块"));
+            return Err(invalid_format(
+                ErrorDimension::Chunk,
+                msg(keys::errors::backup::chunk_file::CANNOT_WRITE_EMPTY_CHUNK),
+            ));
         }
-        let length = u32::try_from(data.len())
-            .map_err(|_| ChunkFileError::invalid_config("单块大小超过 u32"))?;
+        let length = u32::try_from(data.len()).map_err(|_| {
+            ChunkFileError::invalid_config(msg(
+                keys::errors::backup::chunk_file::CHUNK_SIZE_EXCEEDS_U32,
+            ))
+        })?;
         let key = ChunkKey { digest, length };
         let record = match self.version {
             FormatVersion::V1 => {
@@ -1124,7 +1177,11 @@ impl<'a, W: Write + Seek> SnapshotWriter<'a, W> {
         self.logical_size = self
             .logical_size
             .checked_add(u64::from(length))
-            .ok_or_else(|| ChunkFileError::invalid_config("逻辑文件大小溢出"))?;
+            .ok_or_else(|| {
+                ChunkFileError::invalid_config(msg(
+                    keys::errors::backup::chunk_file::LOGICAL_SIZE_OVERFLOW,
+                ))
+            })?;
         self.chunks.push(record);
         Ok(())
     }
@@ -1162,7 +1219,10 @@ impl<'a, W: Write + Seek> SnapshotWriter<'a, W> {
             adapter,
             config,
             logical_size,
-            usize_to_u64(chunks.len(), "块数量")?,
+            usize_to_u64(
+                chunks.len(),
+                keys::errors::backup::chunk_file::LABEL_CHUNK_COUNT,
+            )?,
             file_digest,
         )?;
         self.output.seek(SeekFrom::Start(end))?;
@@ -1213,11 +1273,10 @@ pub(super) fn load_verified_chunk<R: Read + Seek + ?Sized>(
     if digest != record.key.digest {
         return Err(integrity(
             ErrorDimension::Chunk,
-            format!(
-                "第 {} 个块哈希不匹配：预期 {}，实际 {digest}",
-                index + 1,
-                record.key.digest
-            ),
+            msg(keys::errors::backup::chunk_file::CHUNK_HASH_MISMATCH)
+                .with_param("index", index + 1)
+                .with_param("expected", record.key.digest)
+                .with_param("digest", digest),
         ));
     }
     Ok(())

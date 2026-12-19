@@ -35,25 +35,27 @@ fn export_record_inner(root: &Path, source: &Path, output_path: &str) -> Authent
         .is_none_or(|value| !is_jpeg_extension(&value.to_ascii_lowercase()))
     {
         return Err(AuthenticityError::message(UiText::keyed(
-            keys::errors::authenticity::export::export_record::MSG_2,
+            keys::errors::authenticity::export::export_record::CERTIFIED_IMAGE_REQUIRES_JPEG,
         )));
     }
     if destination.exists() {
         return Err(AuthenticityError::message(UiText::keyed(
-            keys::errors::authenticity::export::export_record::MSG_3,
+            keys::errors::authenticity::export::export_record::EXPORT_TARGET_EXISTS,
         )));
     }
     storage::ensure_outside_repository(root, &destination, keys::common::label::REEXPORT_PATH)
         .map_err(AuthenticityError::message)?;
     let directory = destination.parent().ok_or_else(|| {
         AuthenticityError::message(UiText::keyed(
-            keys::errors::authenticity::export::export_record::MSG_4,
+            keys::errors::authenticity::export::export_record::EXPORT_LOCATION_INVALID,
         ))
     })?;
     fs::create_dir_all(directory).map_err(|error| {
         AuthenticityError::message(
-            UiText::keyed(keys::errors::authenticity::export::export_record::MSG_5)
-                .with_param("error", error),
+            UiText::keyed(
+                keys::errors::authenticity::export::export_record::CREATE_EXPORT_FOLDER_FAILED,
+            )
+            .with_param("error", error),
         )
     })?;
     copy_noclobber(source, &destination)

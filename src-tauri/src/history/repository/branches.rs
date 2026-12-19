@@ -273,7 +273,7 @@ pub(crate) fn update_branch(
             .map_err(storage::database_error)?;
         if conflicting {
             return Err(AppError::internal(
-                keys::errors::history::repository::branches::update_branch::MSG_2,
+                keys::errors::history::repository::branches::update_branch::MULTIPLE_BRANCHES_WITHOUT_WORK_FILE,
             ));
         }
     }
@@ -520,7 +520,10 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("数据库操作失败"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::DATABASE_ERROR),
+            "{error}"
+        );
         let connection = storage::open_repository(&fixture.root).unwrap();
         let branch_count: i64 = connection
             .query_row(

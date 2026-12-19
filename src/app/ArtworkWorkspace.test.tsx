@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtworkWorkspace } from "./ArtworkWorkspace";
@@ -75,11 +76,11 @@ describe("ArtworkWorkspace", () => {
     expect(screen.queryByTestId("publish-module")).toBeNull();
     expect(screen.queryByTestId("identify-module")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "发布与认证" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.workspace.tab-publish") }));
     expect(screen.queryByTestId("history-module")).toBeNull();
     expect(screen.getByTestId("publish-module")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "识别与溯源" }));
+    fireEvent.click(screen.getByRole("button", { name: t("app.workspace.tab-identify") }));
     expect(screen.queryByTestId("publish-module")).toBeNull();
     expect(screen.getByTestId("identify-module")).toBeTruthy();
     unmount();
@@ -88,9 +89,9 @@ describe("ArtworkWorkspace", () => {
   it("lists the pin-board tab before the history tab", () => {
     const view = renderWorkspace();
 
-    const tabs = view.getByRole("navigation", { name: "作品工作区" });
+    const tabs = view.getByRole("navigation", { name: t("app.workspace.aria-label") });
     const labels = Array.from(tabs.querySelectorAll("button")).map((button) => button.textContent);
-    expect(labels.indexOf("素材板")).toBeLessThan(labels.indexOf("版本历史"));
+    expect(labels.indexOf(t("app.workspace.tab-pin-board"))).toBeLessThan(labels.indexOf(t("app.workspace.tab-history")));
   });
 
   it("leaves the branch data to the history view while it is active", () => {
@@ -165,13 +166,13 @@ describe("ArtworkWorkspace", () => {
   });
 
   it("reports the summary failure so the publish view can retry", async () => {
-    historyApi.get.mockRejectedValue(new Error("无法读取作品历史"));
+    historyApi.get.mockRejectedValue(new Error("history load failed"));
     const view = renderWorkspace({ initialView: "publish" });
 
-    await waitFor(() => expect((captured.latest as { branchesError: string | null }).branchesError).toBe("无法读取作品历史"));
+    await waitFor(() => expect((captured.latest as { branchesError: string | null }).branchesError).toBe("history load failed"));
     historyApi.get.mockResolvedValue(history);
-    fireEvent.click(view.getByRole("button", { name: "版本历史" }));
-    fireEvent.click(view.getByRole("button", { name: "发布与认证" }));
+    fireEvent.click(view.getByRole("button", { name: t("app.workspace.tab-history") }));
+    fireEvent.click(view.getByRole("button", { name: t("app.workspace.tab-publish") }));
 
     await waitFor(() => expect((captured.latest as { branches: unknown[] }).branches).toHaveLength(1));
   });

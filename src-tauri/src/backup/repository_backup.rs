@@ -185,8 +185,10 @@ impl FileDigests {
         loop {
             ensure_not_cancelled(cancel)?;
             let read = file.read(&mut buffer).map_err(|error| {
-                AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
-                    .with_param("error", error)
+                AppError::internal(
+                    keys::errors::backup::repository_backup::compute::VERIFY_BACKUP_FILE_FAILED,
+                )
+                .with_param("error", error)
             })?;
             if read == 0 {
                 break;
@@ -353,9 +355,9 @@ fn resolve_external_selection(
         };
         if let Some(reason) = work.unavailable_reason.as_ref() {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::resolve_external_selection::MSG_3,
+                keys::errors::backup::repository_backup::resolve_external_selection::EXTERNAL_ARTWORK_UNAVAILABLE,
             )
-            .with_param("value", &work.title)
+            .with_param("artwork", &work.title)
             .with_text_param("reason", reason));
         }
     }
@@ -456,7 +458,7 @@ pub(crate) fn create_repository_backup(
         .checked_add(external_bytes)
         .ok_or_else(|| {
             AppError::invalid_input(
-                keys::errors::backup::repository_backup::create_repository_backup::MSG_2,
+                keys::errors::backup::repository_backup::create_repository_backup::BACKUP_TOTAL_SIZE_LIMIT_EXCEEDED,
             )
         })?;
     progress(keys::progress::backup::FILES_SCANNED, 0, 1000);
@@ -471,11 +473,11 @@ pub(crate) fn create_repository_backup(
     ));
     if staging_path.exists() || final_path.exists() {
         return Err(AppError::conflict(
-            keys::errors::backup::repository_backup::create_repository_backup::MSG_3,
+            keys::errors::backup::repository_backup::create_repository_backup::OUTPUT_FOLDER_EXISTS,
         ));
     }
     fs::create_dir(&staging_path).map_err(|error| {
-        AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_4)
+        AppError::io(keys::errors::backup::repository_backup::create_repository_backup::CREATE_BACKUP_TEMP_FOLDER_FAILED)
             .with_param("error", error)
     })?;
     let mut staging = StagingDirectory {
@@ -486,14 +488,14 @@ pub(crate) fn create_repository_backup(
     let result: Result<RepositoryBackupReport, AppError> = (|| {
         let repository_copy = staging_path.join(REPOSITORY_DIRECTORY);
         fs::create_dir(&repository_copy).map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_5)
+            AppError::io(keys::errors::backup::repository_backup::create_repository_backup::CREATE_BACKUP_REPOSITORY_FOLDER_FAILED)
                 .with_param("error", error)
         })?;
         let external_copy_root = staging_path.join(EXTERNAL_DIRECTORY);
         if !included_external.is_empty() {
             fs::create_dir(&external_copy_root).map_err(|error| {
                 AppError::io(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_6,
+                    keys::errors::backup::repository_backup::create_repository_backup::CREATE_EXTERNAL_ARTWORK_FOLDER_FAILED,
                 )
                 .with_param("error", error)
             })?;
@@ -506,14 +508,14 @@ pub(crate) fn create_repository_backup(
             ensure_not_cancelled(cancel)?;
             let relative = source.strip_prefix(root).map_err(|_| {
                 AppError::internal(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_7,
+                    keys::errors::backup::repository_backup::create_repository_backup::REPOSITORY_FILE_RELATIVE_PATH_FAILED,
                 )
             })?;
             let target = repository_copy.join(relative);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|error| {
                     AppError::io(
-                        keys::errors::backup::repository_backup::create_repository_backup::MSG_8,
+                        keys::errors::backup::repository_backup::create_repository_backup::CREATE_BACKUP_SUBFOLDER_FAILED,
                     )
                     .with_param("error", error)
                 })?;
@@ -550,10 +552,10 @@ pub(crate) fn create_repository_backup(
             .map_err(|error| {
                 let lock_error = error.into_app_error();
                 AppError::internal(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_9,
+                    keys::errors::backup::repository_backup::create_repository_backup::EXTERNAL_ARTWORK_CANNOT_INCLUDE,
                 )
-                .with_param("value", &work.title)
-                .with_text_param("value2", lock_error.text())
+                .with_param("artwork", &work.title)
+                .with_text_param("reason", lock_error.text())
             })?;
             checkpoint_external_artwork(artwork_root, &work.artwork_id)?;
             // 扫描到取锁之间没有本仓库写者，但另一个仓库可能刚写过这个作品：
@@ -568,7 +570,7 @@ pub(crate) fn create_repository_backup(
             let artwork_copy = external_copy_root.join(&work.artwork_id);
             fs::create_dir(&artwork_copy).map_err(|error| {
                 AppError::io(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_6,
+                    keys::errors::backup::repository_backup::create_repository_backup::CREATE_EXTERNAL_ARTWORK_FOLDER_FAILED,
                 )
                 .with_param("error", error)
             })?;
@@ -577,14 +579,14 @@ pub(crate) fn create_repository_backup(
                 ensure_not_cancelled(cancel)?;
                 let relative = source.strip_prefix(artwork_root).map_err(|_| {
                     AppError::internal(
-                        keys::errors::backup::repository_backup::create_repository_backup::MSG_10,
+                        keys::errors::backup::repository_backup::create_repository_backup::EXTERNAL_ARTWORK_RELATIVE_PATH_FAILED,
                     )
-                    .with_param("value", &work.artwork_id)
+                    .with_param("artworkId", &work.artwork_id)
                 })?;
                 let target = artwork_copy.join(relative);
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)
-                        .map_err(|error| AppError::io(keys::errors::backup::repository_backup::create_repository_backup::MSG_11).with_param("error", error))?;
+                        .map_err(|error| AppError::io(keys::errors::backup::repository_backup::create_repository_backup::CREATE_EXTERNAL_ARTWORK_SUBFOLDER_FAILED).with_param("error", error))?;
                 }
                 let digests = copy_file_stable(source, &target, cancel, |bytes| {
                     external_copied_bytes = external_copied_bytes.saturating_add(bytes);
@@ -672,14 +674,14 @@ pub(crate) fn create_repository_backup(
                 .metadata()
                 .map_err(|error| {
                     AppError::io(
-                        keys::errors::backup::repository_backup::create_repository_backup::MSG_12,
+                        keys::errors::backup::repository_backup::create_repository_backup::READ_BACKUP_FILE_SIZE_FAILED,
                     )
                     .with_param("error", error)
                 })?
                 .len();
             repository_copy_bytes = repository_copy_bytes.checked_add(bytes).ok_or_else(|| {
                 AppError::invalid_input(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                    keys::errors::backup::repository_backup::create_repository_backup::BACKUP_FILE_SIZE_LIMIT_EXCEEDED,
                 )
             })?;
             // 复制摘要可直接复用；只有副本校验与 checkpoint 会改写数据库主文件，
@@ -704,7 +706,7 @@ pub(crate) fn create_repository_backup(
             .checked_add(external_actual_bytes)
             .ok_or_else(|| {
                 AppError::invalid_input(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                    keys::errors::backup::repository_backup::create_repository_backup::BACKUP_FILE_SIZE_LIMIT_EXCEEDED,
                 )
             })?;
         let manifest = RepositoryBackupManifest {
@@ -767,17 +769,17 @@ pub(crate) fn create_repository_backup(
             if preserve_staging {
                 staging.published = true;
                 return Err(AppError::internal(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_14,
+                    keys::errors::backup::repository_backup::create_repository_backup::BACKUP_TEMPORARY_COPY_KEPT,
                 )
                 .with_text_param("error", error.text())
-                .with_param("value", display_path(&staging_path)));
+                .with_param("path", display_path(&staging_path)));
             }
             progress(keys::progress::backup::CLEANING_TEMP, 990, 1000);
             match staging.cleanup() {
                 Ok(()) => {
                     progress(keys::progress::backup::TEMP_CLEANED, 1000, 1000);
                     Err(AppError::internal(
-                        keys::errors::backup::repository_backup::create_repository_backup::MSG_15,
+                        keys::errors::backup::repository_backup::create_repository_backup::TEMPORARY_BACKUP_CLEANED_UP,
                     )
                     .with_text_param("error", error.text()))
                 }
@@ -809,10 +811,10 @@ pub(crate) fn record_repository_backup_run(
                 report.backup_path,
                 report.repository_path,
                 i64::try_from(report.file_count).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::RECORD_REPOSITORY_BACKUP_RUN))?,
-                i64::try_from(report.total_bytes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_2))?,
-                i64::try_from(report.history_nodes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_3))?,
-                i64::try_from(report.final_artifacts).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_4))?,
-                i64::try_from(report.certification_records).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::MSG_5))?,
+                i64::try_from(report.total_bytes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::BACKUP_TOTAL_BYTES_LIMIT_EXCEEDED))?,
+                i64::try_from(report.history_nodes).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::HISTORY_NODE_LIMIT_EXCEEDED))?,
+                i64::try_from(report.final_artifacts).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::FINAL_ARTIFACT_LIMIT_EXCEEDED))?,
+                i64::try_from(report.certification_records).map_err(|_| AppError::invalid_input(keys::errors::backup::repository_backup::record_repository_backup_run::CERTIFICATION_RECORD_LIMIT_EXCEEDED))?,
                 created_ms,
             ],
         )
@@ -857,7 +859,7 @@ fn validate_destination(root: &Path, destination_parent: &Path) -> Result<(), Ap
     }
     if !destination_parent.is_dir() {
         return Err(AppError::not_found(
-            keys::errors::backup::repository_backup::validate_destination::MSG_2,
+            keys::errors::backup::repository_backup::validate_destination::BACKUP_DESTINATION_INVALID,
         ));
     }
     storage::ensure_outside_repository(
@@ -927,14 +929,14 @@ fn verify_external_artwork_copy(
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(|error| {
             AppError::internal(
-                keys::errors::backup::repository_backup::verify_external_artwork_copy::MSG_2,
+                keys::errors::backup::repository_backup::verify_external_artwork_copy::BACKUP_ARTWORK_DATABASE_VERIFY_FAILED,
             )
             .with_param("artworkId", artwork_id)
             .with_param("error", error)
         })?;
     if check != "ok" {
         return Err(AppError::internal(
-            keys::errors::backup::repository_backup::verify_external_artwork_copy::MSG_3,
+            keys::errors::backup::repository_backup::verify_external_artwork_copy::BACKUP_ARTWORK_DATABASE_CHECK_FAILED,
         )
         .with_param("artworkId", artwork_id)
         .with_param("check", check));
@@ -970,7 +972,7 @@ fn total_file_bytes(files: &[PathBuf], label: impl Into<UiText>) -> Result<u64, 
             .len();
         total.checked_add(bytes).ok_or_else(|| {
             AppError::invalid_input(
-                keys::errors::backup::repository_backup::total_file_bytes::MSG_2,
+                keys::errors::backup::repository_backup::total_file_bytes::TOTAL_FILE_SIZE_LIMIT_EXCEEDED,
             )
             .with_text_param("label", &label)
         })
@@ -1081,8 +1083,8 @@ fn publish_staging_directory_with(
                     return Err(AppError::internal(
                         keys::errors::backup::repository_backup::PUBLISH_STAGING_DIRECTORY_WITH,
                     )
-                    .with_param("value", display_path(staging))
-                    .with_param("value2", display_path(final_path))
+                    .with_param("staging", display_path(staging))
+                    .with_param("final", display_path(final_path))
                     .with_param("error", error));
                 }
                 std::thread::sleep(retry_delay);
@@ -1100,14 +1102,16 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
         })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_2)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::repository_backup::collect_files::READ_FOLDER_ENTRY_FAILED,
+            )
+            .with_param("error", error)
         })?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path).map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::collect_files::MSG_3)
+            AppError::io(keys::errors::backup::repository_backup::collect_files::READ_FOLDER_ENTRY_ATTRIBUTES_FAILED)
                 .with_param("error", error)
         })?;
         // 符号链接（含 junction：`symlink_metadata` 对它同样报 `is_symlink`）都不
@@ -1115,9 +1119,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
         // 的内容收进备份包。
         if metadata.file_type().is_symlink() {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::collect_files::MSG_4,
+                keys::errors::backup::repository_backup::collect_files::UNSUPPORTED_SYMBOLIC_LINK,
             )
-            .with_param("value", display_path(&path)));
+            .with_param("path", display_path(&path)));
         }
         if metadata.is_dir() {
             let directory_name = path.file_name().and_then(|name| name.to_str());
@@ -1134,7 +1138,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
             collect_files(root, &path, files)?;
         } else if metadata.is_file() {
             let relative = path.strip_prefix(root).map_err(|_| {
-                AppError::internal(keys::errors::backup::repository_backup::collect_files::MSG_5)
+                AppError::internal(
+                    keys::errors::backup::repository_backup::collect_files::RELATIVE_PATH_FAILED,
+                )
             })?;
             // 锁库、锁日志与 owner 元数据是进程级运行时文件，不属于仓库数据；
             // 灾备副本不应携带它们（心跳也会让副本在复制期间不稳定）。
@@ -1151,9 +1157,9 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> Res
             }
         } else {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::collect_files::MSG_6,
+                keys::errors::backup::repository_backup::collect_files::UNSUPPORTED_FILE_TYPE,
             )
-            .with_param("value", display_path(&path)));
+            .with_param("path", display_path(&path)));
         }
     }
     Ok(())
@@ -1193,7 +1199,7 @@ fn collect_artwork_copy_stray_entries(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
             AppError::io(
-                keys::errors::backup::repository_backup::collect_artwork_copy_stray_entries::MSG_2,
+                keys::errors::backup::repository_backup::collect_artwork_copy_stray_entries::READ_EXTERNAL_COPY_ENTRY_FAILED,
             )
             .with_param("error", error)
         })?;
@@ -1263,15 +1269,17 @@ fn copy_file_stable(
             .with_param("error", error)
     })?;
     let mut input = File::open(source).map_err(|error| {
-        AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::backup::repository_backup::copy_file_stable::READ_REPOSITORY_FILE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
         .map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_3)
+            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::CREATE_BACKUP_FILE_FAILED)
                 .with_param("error", error)
         })?;
     let mut buffer = vec![0_u8; copy_buffer_size()];
@@ -1280,26 +1288,30 @@ fn copy_file_stable(
     loop {
         ensure_not_cancelled(cancel)?;
         let read = input.read(&mut buffer).map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_2)
+            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::READ_REPOSITORY_FILE_FAILED)
                 .with_param("error", error)
         })?;
         if read == 0 {
             break;
         }
         output.write_all(&buffer[..read]).map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::copy_file_stable::MSG_4)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::repository_backup::copy_file_stable::WRITE_BACKUP_FILE_FAILED,
+            )
+            .with_param("error", error)
         })?;
         digests.update(&buffer[..read]);
         copied = copied.saturating_add(read as u64);
         on_progress(read as u64);
     }
     output.sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::repository_backup::copy_file_stable::MSG_5)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::backup::repository_backup::copy_file_stable::FLUSH_BACKUP_FILE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let after = source.metadata().map_err(|error| {
-        AppError::internal(keys::errors::backup::repository_backup::copy_file_stable::MSG_6)
+        AppError::internal(keys::errors::backup::repository_backup::copy_file_stable::RECHECK_REPOSITORY_FILE_ATTRIBUTES_FAILED)
             .with_param("error", error)
     })?;
     if before.len() != copied
@@ -1307,7 +1319,7 @@ fn copy_file_stable(
         || before.modified().ok() != after.modified().ok()
     {
         return Err(AppError::cancelled(
-            keys::errors::backup::repository_backup::copy_file_stable::MSG_7,
+            keys::errors::backup::repository_backup::copy_file_stable::REPOSITORY_FILE_CHANGED_DURING_BACKUP,
         ));
     }
     let (sha256, sample_sha256) = digests.finish(copied);
@@ -1348,10 +1360,10 @@ fn sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, AppError> {
         AppError::io(keys::errors::backup::repository_backup::COMPUTE).with_param("error", error)
     })?;
     digest::sha256_reader(&mut file, || cancel.is_cancelled()).map_err(|error| match error {
-        digest::DigestError::Io(error) => {
-            AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
-                .with_param("error", error)
-        }
+        digest::DigestError::Io(error) => AppError::internal(
+            keys::errors::backup::repository_backup::compute::VERIFY_BACKUP_FILE_FAILED,
+        )
+        .with_param("error", error),
         digest::DigestError::Cancelled => {
             AppError::cancelled(keys::errors::common::OPERATION_CANCELLED)
         }
@@ -1372,8 +1384,10 @@ fn sample_sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, AppEr
         AppError::io(keys::errors::backup::repository_backup::COMPUTE).with_param("error", error)
     })?;
     let (head, tail) = digest::read_sample(&mut file, bytes).map_err(|error| {
-        AppError::internal(keys::errors::backup::repository_backup::compute::MSG_2)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::backup::repository_backup::compute::VERIFY_BACKUP_FILE_FAILED,
+        )
+        .with_param("error", error)
     })?;
     ensure_not_cancelled(cancel)?;
     Ok(digest::sample_sha256(&head, &tail))
@@ -1389,16 +1403,20 @@ fn write_manifest(bundle: &Path, manifest: &RepositoryBackupManifest) -> Result<
         .create_new(true)
         .open(bundle.join(MANIFEST_NAME))
         .map_err(|error| {
-            AppError::io(keys::errors::backup::repository_backup::write_manifest::MSG_2)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::repository_backup::write_manifest::CREATE_MANIFEST_FAILED,
+            )
+            .with_param("error", error)
         })?;
     file.write_all(&bytes).map_err(|error| {
-        AppError::io(keys::errors::backup::repository_backup::write_manifest::MSG_3)
+        AppError::io(keys::errors::backup::repository_backup::write_manifest::WRITE_MANIFEST_FAILED)
             .with_param("error", error)
     })?;
     file.sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::repository_backup::write_manifest::MSG_4)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::backup::repository_backup::write_manifest::FLUSH_MANIFEST_FAILED,
+        )
+        .with_param("error", error)
     })
 }
 
@@ -1414,7 +1432,7 @@ fn verify_backup_bundle(
                 .with_param("error", error)
         })?)
         .map_err(|error| {
-            AppError::internal(keys::errors::backup::repository_backup::verify_backup_bundle::MSG_2)
+            AppError::internal(keys::errors::backup::repository_backup::verify_backup_bundle::PARSE_BACKUP_MANIFEST_FAILED)
                 .with_param("error", error)
         })?;
     if manifest.format != BACKUP_FORMAT
@@ -1425,7 +1443,7 @@ fn verify_backup_bundle(
         || manifest.repository_directory != REPOSITORY_DIRECTORY
     {
         return Err(AppError::internal(
-            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_3,
+            keys::errors::backup::repository_backup::verify_backup_bundle::UNSUPPORTED_MANIFEST_FORMAT,
         ));
     }
     let repository = bundle.join(REPOSITORY_DIRECTORY);
@@ -1441,7 +1459,7 @@ fn verify_backup_bundle(
         .collect::<HashSet<_>>();
     if actual_paths != expected_paths {
         return Err(AppError::conflict(
-            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_4,
+            keys::errors::backup::repository_backup::verify_backup_bundle::BACKUP_FILE_SET_MISMATCH,
         ));
     }
     let mut total_bytes = 0_u64;
@@ -1462,19 +1480,19 @@ fn verify_backup_bundle(
             .count() as u64;
         if excluded != manifest.excluded_external_artwork_count {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_5,
+                keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_COUNT_MISMATCH,
             ));
         }
     } else if !manifest.external_artworks.is_empty() {
         return Err(AppError::internal(
-            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_3,
+            keys::errors::backup::repository_backup::verify_backup_bundle::UNSUPPORTED_MANIFEST_FORMAT,
         ));
     }
     // 清单记的总文件数必须与逐文件统计一致：只判“不小于”会让被篡改或损坏的
     // 偏大计数通过校验，界面随后显示错误的文件数。
     if manifest.file_count != total_files {
         return Err(AppError::internal(
-            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_6,
+            keys::errors::backup::repository_backup::verify_backup_bundle::FILE_COUNT_MISMATCH,
         ));
     }
     progress(0, total_files);
@@ -1498,13 +1516,13 @@ fn verify_backup_bundle(
         };
         if bytes != entry.bytes || !digest_matches {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_7,
+                keys::errors::backup::repository_backup::verify_backup_bundle::BACKUP_FILE_VERIFICATION_FAILED,
             )
-            .with_param("value", &entry.path));
+            .with_param("path", &entry.path));
         }
         total_bytes = total_bytes.checked_add(bytes).ok_or_else(|| {
             AppError::invalid_input(
-                keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                keys::errors::backup::repository_backup::create_repository_backup::BACKUP_FILE_SIZE_LIMIT_EXCEEDED,
             )
         })?;
         progress(index as u64 + 1, total_files);
@@ -1520,23 +1538,23 @@ fn verify_backup_bundle(
         if !external.included {
             if external.backup_directory.is_some() || !external.files.is_empty() {
                 return Err(AppError::internal(
-                    keys::errors::backup::repository_backup::verify_backup_bundle::MSG_8,
+                    keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_RECORDS_INCONSISTENT,
                 ));
             }
             continue;
         }
         let Some(directory) = external.backup_directory.as_deref() else {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_9,
+                keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_FOLDER_RECORD_MISSING,
             )
-            .with_param("value", &external.artwork_id));
+            .with_param("artworkId", &external.artwork_id));
         };
         let artwork_copy = storage::resolve_path(bundle, directory)?;
         if !artwork_copy.is_dir() {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_10,
+                keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_COPY_MISSING,
             )
-            .with_param("value", &external.artwork_id));
+            .with_param("artworkId", &external.artwork_id));
         }
         // 作品根走自己的受管白名单（与复制阶段同一份），不套仓库目录那套全量遍历；
         // 清单之外的条目由下面的白名单兜底单独复核。
@@ -1554,16 +1572,16 @@ fn verify_backup_bundle(
             .collect::<HashSet<_>>();
         if actual_paths != expected_paths || external.file_count != external.files.len() as u64 {
             return Err(AppError::conflict(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_11,
+                keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_FILE_SET_MISMATCH,
             )
-            .with_param("value", &external.artwork_id));
+            .with_param("artworkId", &external.artwork_id));
         }
         if let Some(stray) = collect_artwork_copy_strays(&artwork_copy)?.first() {
             return Err(AppError::internal(
-                keys::errors::backup::repository_backup::verify_backup_bundle::MSG_12,
+                keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_UNEXPECTED_ENTRIES,
             )
-            .with_param("value", &external.artwork_id)
-            .with_param("value2", display_path(stray)));
+            .with_param("artworkId", &external.artwork_id)
+            .with_param("path", display_path(stray)));
         }
         verify_external_artwork_copy(
             &artwork_copy,
@@ -1590,14 +1608,14 @@ fn verify_backup_bundle(
             };
             if bytes != entry.bytes || !digest_matches {
                 return Err(AppError::internal(
-                    keys::errors::backup::repository_backup::verify_backup_bundle::MSG_13,
+                    keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_VERIFICATION_FAILED,
                 )
-                .with_param("value", &external.artwork_id)
-                .with_param("value2", &entry.path));
+                .with_param("artworkId", &external.artwork_id)
+                .with_param("path", &entry.path));
             }
             total_bytes = total_bytes.checked_add(bytes).ok_or_else(|| {
                 AppError::invalid_input(
-                    keys::errors::backup::repository_backup::create_repository_backup::MSG_13,
+                    keys::errors::backup::repository_backup::create_repository_backup::BACKUP_FILE_SIZE_LIMIT_EXCEEDED,
                 )
             })?;
             verified = verified.saturating_add(1);
@@ -1606,7 +1624,7 @@ fn verify_backup_bundle(
     }
     if verified != total_files || total_bytes != manifest.total_bytes {
         return Err(AppError::conflict(
-            keys::errors::backup::repository_backup::verify_backup_bundle::MSG_14,
+            keys::errors::backup::repository_backup::verify_backup_bundle::TOTAL_BACKUP_SIZE_MISMATCH,
         ));
     }
     Ok(())
@@ -1688,7 +1706,7 @@ mod tests {
 
         let error = collect_repository_files(temp.path()).unwrap_err();
 
-        assert!(error.to_string().contains("符号链接"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::collect_files::UNSUPPORTED_SYMBOLIC_LINK), "{error}");
         assert!(
             error.to_string().contains("linked"),
             "拒绝时必须点名是哪个条目：{error}"
@@ -1747,8 +1765,9 @@ mod tests {
         .unwrap_err();
         assert_eq!(attempts, 5);
         assert!(staging.is_dir());
-        assert!(error.to_string().contains("临时副本"));
-        assert!(error.to_string().contains("最终文件"));
+        assert!(error.contains_key(
+            crate::i18n::keys::errors::backup::repository_backup::PUBLISH_STAGING_DIRECTORY_WITH
+        ));
     }
 
     use super::*;
@@ -1831,9 +1850,14 @@ mod tests {
         let options = RepositoryBackupOptions::with_external_artworks(Some(vec![artwork_id]));
         let error = resolve_external_selection(&fixture.root, &options).unwrap_err();
         // 不可用的原因要落到具体那一档，用户才知道该插盘还是该重新定位。
-        assert!(error.to_string().contains("作品文件夹不在"), "{error}");
         assert!(
-            error.to_string().contains("取消勾选"),
+            error.contains_key(
+                crate::i18n::keys::errors::storage::probe_external_artwork_root::MISSING_FOLDER
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::backup::repository_backup::resolve_external_selection::EXTERNAL_ARTWORK_UNAVAILABLE),
             "要给出可行动的选择：{error}"
         );
     }
@@ -1960,7 +1984,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.to_string().contains("清单之外的条目"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::verify_backup_bundle::EXTERNAL_ARTWORK_UNEXPECTED_ENTRIES), "{error}");
     }
 
     fn read_manifest(bundle: &Path) -> RepositoryBackupManifest {
@@ -2098,7 +2122,7 @@ mod tests {
         let error = backup_to(&root, &destination, &CancelToken::standalone()).unwrap_err();
 
         assert!(
-            error.to_string().contains("不能位于作品仓库内部"),
+            error.contains_key(crate::i18n::keys::errors::storage::validate_branch_source_path::PATH_INSIDE_REPOSITORY),
             "{error}"
         );
     }
@@ -2149,7 +2173,7 @@ mod tests {
         });
         let error = backup_to(&root, &destination, &cancel).unwrap_err();
 
-        assert!(error.to_string().contains("已取消"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::create_repository_backup::TEMPORARY_BACKUP_CLEANED_UP), "{error}");
         assert!(
             error
                 .to_string()
@@ -2184,7 +2208,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("校验失败"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::verify_backup_bundle::BACKUP_FILE_VERIFICATION_FAILED), "{error}");
     }
 
     /// 清单记的文件总数是界面显示的值；只判“不小于”会让偏大的损坏或被篡改计数
@@ -2217,7 +2241,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("文件总数不一致"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::verify_backup_bundle::FILE_COUNT_MISMATCH), "{error}");
     }
 
     fn staging_directory(parent: &Path) -> PathBuf {
@@ -2361,7 +2385,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.to_string().contains("校验失败"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::verify_backup_bundle::BACKUP_FILE_VERIFICATION_FAILED), "{error}");
 
         // 改首字节：抽样复核必须发现。
         bytes[0] ^= 0xff;
@@ -2373,7 +2397,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap_err();
-        assert!(error.to_string().contains("校验失败"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::repository_backup::verify_backup_bundle::BACKUP_FILE_VERIFICATION_FAILED), "{error}");
     }
 
     struct MockIntegrityProvider;

@@ -109,7 +109,7 @@ pub(super) fn load_cached_rendition(
                 .eq_ignore_ascii_case(&metadata.jpeg_sha256)
         {
             return Err(AuthenticityError::Task(UiText::keyed(
-                keys::errors::authenticity::preview::tile::preview_tile::MSG_4,
+                keys::errors::authenticity::preview::tile::preview_tile::PREVIEW_CACHE_VERIFICATION_FAILED,
             )));
         }
         let dimensions = image::ImageReader::open(&jpeg_path)?

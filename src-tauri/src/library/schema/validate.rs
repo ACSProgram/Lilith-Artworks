@@ -32,10 +32,10 @@ pub(in crate::library) fn validate(connection: &Connection) -> Result<(), AppErr
                 .with_param("error", error)
         })?;
     if integrity != "ok" {
-        return Err(
-            AppError::internal(keys::errors::library::schema::validate::validate::MSG_2)
-                .with_param("integrity", integrity),
-        );
+        return Err(AppError::internal(
+            keys::errors::library::schema::validate::validate::DATABASE_INTEGRITY_CHECK_FAILED,
+        )
+        .with_param("integrity", integrity));
     }
     validate_current_version(repository_version(connection)?)
 }
@@ -112,7 +112,7 @@ pub(in crate::library) fn validate_repository_semantics(
         let (label, path) = row.map_err(storage::database_error)?;
         storage::validate_repository_relative_path(&path).map_err(|error| {
             AppError::invalid_input(
-                keys::errors::library::schema::validate::validate_repository_semantics::MSG_2,
+                keys::errors::library::schema::validate::validate_repository_semantics::INVALID_VALUE,
             )
             .with_param("label", label)
             .with_param("error", error)
@@ -160,7 +160,7 @@ pub(in crate::library) fn validate_repository_semantics(
         let (label, hash) = row.map_err(storage::database_error)?;
         storage::validate_sha256(&hash).map_err(|error| {
             AppError::invalid_input(
-                keys::errors::library::schema::validate::validate_repository_semantics::MSG_2,
+                keys::errors::library::schema::validate::validate_repository_semantics::INVALID_VALUE,
             )
             .with_param("label", label)
             .with_param("error", error)

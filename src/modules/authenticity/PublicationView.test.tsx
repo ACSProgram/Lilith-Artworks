@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dragSlideToEnd } from "../../shared/slideToConfirmTesting";
@@ -63,22 +64,22 @@ describe("PublicationView", () => {
 
   it("keeps cancellation reachable when the stored artifact preview is damaged", async () => {
     api.getPublication.mockResolvedValue(brokenPreviewPublication);
-    api.previewArtifact.mockRejectedValue(new Error("成品文件已损坏"));
+    api.previewArtifact.mockRejectedValue(new Error("damaged artifact"));
     api.estimate.mockResolvedValue({ jpegBytes: 7 });
     api.cancelPublication.mockResolvedValue({ failures: [] });
     renderPublication();
 
-    await screen.findByText("分支已进入发布状态，成品预览暂不可用");
-    fireEvent.click(screen.getByTitle("更多发布操作"));
-    fireEvent.click(screen.getByRole("button", { name: "取消发布并删除本地数据" }));
-    expect(screen.getByRole("alertdialog", { name: "删除本地发布数据" })).toBeTruthy();
+    await screen.findByText(t("authenticity.publication.artifact-preview-unavailable-title"));
+    fireEvent.click(screen.getByTitle(t("authenticity.publication.more-actions")));
+    fireEvent.click(screen.getByRole("button", { name: t("authenticity.publication.cancel-publish-and-delete") }));
+    expect(screen.getByRole("alertdialog", { name: t("authenticity.publication.delete-confirm.title") })).toBeTruthy();
 
     // 删除本地发布数据不可撤销：确认按钮换成滑动控件，必须拖到底。
-    const slider = screen.getByRole("slider", { name: "拖动到底删除本地数据" });
+    const slider = screen.getByRole("slider", { name: t("authenticity.publication.delete-confirm.action") });
     fireEvent.click(slider);
     expect(api.cancelPublication).not.toHaveBeenCalled();
 
-    dragSlideToEnd("拖动到底删除本地数据");
+    dragSlideToEnd(t("authenticity.publication.delete-confirm.action"));
     await waitFor(() => expect(api.cancelPublication).toHaveBeenCalledWith("artwork-1", "branch-1"));
   });
 
@@ -94,18 +95,18 @@ describe("PublicationView", () => {
     api.previewPublication.mockReturnValue(pending.promise);
     renderPublication({ onError });
 
-    fireEvent.change(await screen.findByPlaceholderText("输入后仅在本次发布使用"), {
+    fireEvent.change(await screen.findByPlaceholderText(t("authenticity.publication.private-key-placeholder")), {
       target: { value: "private-key" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "生成质量预览" }));
+    fireEvent.click(screen.getByRole("button", { name: t("authenticity.publication.generate-preview") }));
 
-    expect(await screen.findByText("正在生成质量预览")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(await screen.findByText(t("authenticity.publication.generating-preview"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.cancel") }));
     await waitFor(() => expect(api.cancelOperation).toHaveBeenCalledOnce());
-    expect(screen.getByText("正在取消质量预览")).toBeTruthy();
+    expect(screen.getByText(t("authenticity.publication.cancelling-preview"))).toBeTruthy();
 
-    await act(async () => { pending.reject(new Error("认证任务已取消")); });
-    await waitFor(() => expect(onError).toHaveBeenCalledWith("质量预览已取消。", "info"));
+    await act(async () => { pending.reject(new Error("cancel fixture")); });
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(t("authenticity.operation.preview-cancelled"), "info"));
   });
 
   it("deletes a record from the read-only view through a confirm dialog", async () => {
@@ -143,19 +144,19 @@ describe("PublicationView", () => {
     renderPublication();
 
     fireEvent.click(await screen.findByRole("button", { name: /Certified artwork/ }));
-    expect(await screen.findByText("发布记录 · 只读")).toBeTruthy();
+    expect(await screen.findByText(t("authenticity.record-view.eyebrow"))).toBeTruthy();
 
-    fireEvent.click(screen.getByTitle("更多记录操作"));
-    fireEvent.click(screen.getByRole("button", { name: "删除本记录" }));
-    expect(screen.getByRole("alertdialog", { name: "删除发布记录" })).toBeTruthy();
-    expect(screen.getByText(/认证 JPG 副本/)).toBeTruthy();
+    fireEvent.click(screen.getByTitle(t("authenticity.record-view.more-actions")));
+    fireEvent.click(screen.getByRole("button", { name: t("authenticity.record-view.delete-record-button") }));
+    expect(screen.getByRole("alertdialog", { name: t("authenticity.record-view.confirm.title") })).toBeTruthy();
+    expect(screen.getByText(t("authenticity.record-view.confirm.description"))).toBeTruthy();
 
-    const slider = screen.getByRole("slider", { name: "拖动到底删除记录" });
+    const slider = screen.getByRole("slider", { name: t("authenticity.record-view.confirm.action") });
     fireEvent.click(slider);
     expect(api.deleteRecord).not.toHaveBeenCalled();
-    dragSlideToEnd("拖动到底删除记录");
+    dragSlideToEnd(t("authenticity.record-view.confirm.action"));
     await waitFor(() => expect(api.deleteRecord).toHaveBeenCalledWith("artwork-1", "record-1"));
-    await waitFor(() => expect(screen.queryByText("发布记录 · 只读")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(t("authenticity.record-view.eyebrow"))).toBeNull());
   });
 
   it("distinguishes loading, error and empty branch states on the publish view", async () => {
@@ -172,18 +173,18 @@ describe("PublicationView", () => {
     const { rerender } = render(<PublicationView {...base} branches={[]} branchesLoading />);
 
     // 加载中：不再误报「尚无分支」，并且分支选择被禁用。
-    expect(screen.getByText("读取分支历史…")).toBeTruthy();
-    expect(screen.queryByText("该作品尚无分支。")).toBeNull();
+    expect(screen.getByText(t("authenticity.publication.loading-branches"))).toBeTruthy();
+    expect(screen.queryByText(t("authenticity.publication.no-branches"))).toBeNull();
     expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(true);
 
-    rerender(<PublicationView {...base} branches={[]} branchesError="无法读取作品历史" onRetryBranches={onRetryBranches} />);
-    expect(screen.getByText("无法读取作品历史")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    rerender(<PublicationView {...base} branches={[]} branchesError="history load failed" onRetryBranches={onRetryBranches} />);
+    expect(screen.getByText("history load failed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("app.action.retry") }));
     expect(onRetryBranches).toHaveBeenCalledOnce();
 
     // 加载完成且确实没有分支：保留原文案。
     rerender(<PublicationView {...base} branches={[]} />);
-    expect(screen.getByText("该作品尚无分支。")).toBeTruthy();
+    expect(screen.getByText(t("authenticity.publication.no-branches"))).toBeTruthy();
 
     api.getPublication.mockResolvedValue({ ...brokenPreviewPublication, artifact: null });
     rerender(<PublicationView
@@ -191,7 +192,7 @@ describe("PublicationView", () => {
       branches={mainBranch}
       selectedBranchId="branch-1"
     />);
-    expect(await screen.findByText(/进入发布状态/)).toBeTruthy();
+    expect(await screen.findByText(t("authenticity.publication.gate-title", { title: "Main" }))).toBeTruthy();
   });
 
   it("warns in place while framing a selection too small for pixel-domain readback", async () => {
@@ -210,7 +211,10 @@ describe("PublicationView", () => {
     renderPublication();
 
     // 1200x800 源图上的 0.1x0.1 选区只有 120x80 px，任一边小于 256：框选时就地提示。
-    expect(await screen.findByText(/小于 256 像素/)).toBeTruthy();
+    expect(await screen.findByText(t("authenticity.region-editor.size-warning", {
+      regions: t("authenticity.region-editor.region-label", { index: 1 }),
+      edge: 256,
+    }))).toBeTruthy();
   });
 
   it("keeps the publication preview dialog wired to the controller", async () => {
@@ -223,10 +227,10 @@ describe("PublicationView", () => {
     api.previewPublication.mockResolvedValue(publicationPreview);
     renderPublication();
 
-    fireEvent.change(await screen.findByPlaceholderText("输入后仅在本次发布使用"), {
+    fireEvent.change(await screen.findByPlaceholderText(t("authenticity.publication.private-key-placeholder")), {
       target: { value: "private-key" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "生成质量预览" }));
-    expect(await screen.findByRole("dialog", { name: "导出预览" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("authenticity.publication.generate-preview") }));
+    expect(await screen.findByRole("dialog", { name: t("authenticity.preview.export-title") })).toBeTruthy();
   });
 });

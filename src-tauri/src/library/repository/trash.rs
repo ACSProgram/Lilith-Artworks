@@ -456,7 +456,12 @@ mod tests {
         let group = create_group_id(&fixture.root, None, "Discard").unwrap();
         let error =
             permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap_err();
-        assert!(error.to_string().contains("找不到回收站项目"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::trash::TRASHED_ROOT_ARTWORKS
+            ),
+            "{error}"
+        );
         trash_nodes(&fixture.root, std::slice::from_ref(&group)).unwrap();
         permanently_delete_trash(&fixture.root, std::slice::from_ref(&group), &[]).unwrap();
         assert!(list_trash(&fixture.root).unwrap().is_empty());
@@ -668,7 +673,10 @@ mod tests {
             &[],
         )
         .unwrap_err();
-        assert!(error.to_string().contains("数据库操作失败"), "{error}");
+        assert!(
+            error.contains_key(crate::i18n::keys::errors::storage::DATABASE_ERROR),
+            "{error}"
+        );
 
         let connection = open(&fixture.root).unwrap();
         let remains: (bool, Option<String>) = connection
@@ -929,11 +937,15 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            error.to_string().contains("可清理的应用管理的数据"),
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::trash::ENQUEUE_ARTWORK_CLEANUP
+            ),
             "{error}"
         );
         assert!(
-            error.to_string().contains("本次没有删除任何作品"),
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::trash::ENQUEUE_ARTWORK_CLEANUP
+            ),
             "{error}"
         );
         let still_trashed: bool = fixture
@@ -972,7 +984,7 @@ mod tests {
         let failed = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();
         assert_eq!(failed.failures.len(), 1, "{failed:?}");
         assert!(
-            failed.failures[0].error.to_string().contains("不可达"),
+            failed.failures[0].error.contains_key(crate::i18n::keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_UNAVAILABLE),
             "{failed:?}"
         );
         let pending = crate::cleanup::list_pending(&fixture.root).unwrap();
@@ -980,7 +992,7 @@ mod tests {
         assert!(pending[0]
             .last_error
             .as_ref()
-            .is_some_and(|error| error.to_string().contains("不可达")));
+            .is_some_and(|error| error.contains_key(crate::i18n::keys::errors::cleanup::remove_external_artwork_directory::EXTERNAL_ARTWORK_FOLDER_UNAVAILABLE)));
 
         fs::rename(&unplugged, &directory).unwrap();
         let retried = crate::cleanup::run(&fixture.root, &cleanup_ids).unwrap();

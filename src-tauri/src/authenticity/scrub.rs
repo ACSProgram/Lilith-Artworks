@@ -111,9 +111,9 @@ fn scrub_controlled_files_scoped(
         let verified = manifest.validation_accepted || manifest.legacy_format();
         if !manifest.present || !verified {
             return Err(AppError::internal(
-                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::MSG_2,
+                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::CERTIFICATION_MANIFEST_INTEGRITY_FAILED,
             )
-            .with_param("value", &record.id));
+            .with_param("recordId", &record.id));
         }
         let expected = c2pa::ClaimExpectation {
             record_id: &record.id,
@@ -125,9 +125,9 @@ fn scrub_controlled_files_scoped(
         };
         if !c2pa::matches_expectation(&manifest, &expected) {
             return Err(AppError::conflict(
-                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::MSG_3,
+                keys::errors::authenticity::scrub::scrub_controlled_files_scoped::CERTIFICATION_CLAIM_MISMATCH,
             )
-            .with_param("value", &record.id));
+            .with_param("recordId", &record.id));
         }
         checked += 1;
         progress(checked, total);
@@ -265,7 +265,12 @@ mod tests {
         fs::write(&path, b"replacement").unwrap();
 
         let error = scrub_controlled_files(&root, || false, |_, _| {}).unwrap_err();
-        assert!(error.to_string().contains("已损坏或被替换"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::storage::verify_file_sha256::FILE_SHA256_MISMATCH
+            ),
+            "{error}"
+        );
     }
 
     /// 旧格式清单无法验签，但仓库副本摘要与数据库一致、声明也一致时应通过扫描；

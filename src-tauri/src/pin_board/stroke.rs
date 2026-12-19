@@ -99,42 +99,42 @@ pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, AppErro
         ));
     }
     if geometry.len() > MAX_STROKE_GEOMETRY_BYTES {
-        return Err(
-            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_2)
-                .with_param("value", MAX_STROKE_GEOMETRY_BYTES),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_GEOMETRY_LIMIT_EXCEEDED,
+        )
+        .with_param("limit", MAX_STROKE_GEOMETRY_BYTES));
     }
     let version = geometry[0];
     if version != STROKE_GEOMETRY_VERSION {
         return Err(AppError::repository_invalid(
-            keys::errors::pin_board::stroke::validate_geometry::MSG_3,
+            keys::errors::pin_board::stroke::validate_geometry::UNSUPPORTED_GEOMETRY_VERSION,
         )
         .with_param("version", version));
     }
     let tool = geometry[1];
     if tool >= TOOL_COUNT {
-        return Err(
-            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_4)
-                .with_param("tool", tool),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::validate_geometry::UNKNOWN_STROKE_TOOL,
+        )
+        .with_param("tool", tool));
     }
     let flags = geometry[2];
     if flags & FLAG_RESERVED_MASK != 0 {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::stroke::validate_geometry::MSG_5,
+            keys::errors::pin_board::stroke::validate_geometry::GEOMETRY_FLAGS_INVALID,
         ));
     }
     if geometry[3] != 0 {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::stroke::validate_geometry::MSG_6,
+            keys::errors::pin_board::stroke::validate_geometry::GEOMETRY_RESERVED_BYTES_NONZERO,
         ));
     }
     let point_count = u32::from_le_bytes([geometry[4], geometry[5], geometry[6], geometry[7]]);
     if point_count as usize > MAX_STROKE_POINTS {
-        return Err(
-            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_7)
-                .with_param("value", MAX_STROKE_POINTS),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_POINT_LIMIT_EXCEEDED,
+        )
+        .with_param("limit", MAX_STROKE_POINTS));
     }
     let header = StrokeHeader {
         tool,
@@ -144,17 +144,17 @@ pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, AppErro
     if header.is_shape() {
         if point_count != 0 {
             return Err(AppError::internal(
-                keys::errors::pin_board::stroke::validate_geometry::MSG_8,
+                keys::errors::pin_board::stroke::validate_geometry::SHAPE_STROKE_POINTS_PRESENT,
             ));
         }
         if geometry.len() != STROKE_HEADER_BYTES {
             return Err(AppError::invalid_input(
-                keys::errors::pin_board::stroke::validate_geometry::MSG_9,
+                keys::errors::pin_board::stroke::validate_geometry::SHAPE_STROKE_LENGTH_INVALID,
             ));
         }
         if header.has_pressure() {
             return Err(AppError::internal(
-                keys::errors::pin_board::stroke::validate_geometry::MSG_10,
+                keys::errors::pin_board::stroke::validate_geometry::SHAPE_STROKE_PRESSURE_FLAG,
             ));
         }
         return Ok(header);
@@ -162,17 +162,17 @@ pub(crate) fn validate_geometry(geometry: &[u8]) -> Result<StrokeHeader, AppErro
     // 自由笔：点一下抬笔（单点）是合法笔迹，画出来的就是一个圆点。
     if point_count == 0 {
         return Err(AppError::internal(
-            keys::errors::pin_board::stroke::validate_geometry::MSG_11,
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_EMPTY,
         ));
     }
     let expected = STROKE_HEADER_BYTES + point_count as usize * STROKE_POINT_BYTES;
     if geometry.len() != expected {
-        return Err(
-            AppError::internal(keys::errors::pin_board::stroke::validate_geometry::MSG_12)
-                .with_param("value", point_count)
-                .with_param("expected", expected)
-                .with_param("value2", geometry.len()),
-        );
+        return Err(AppError::internal(
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_POINT_BYTE_LENGTH_MISMATCH,
+        )
+        .with_param("points", point_count)
+        .with_param("expected", expected)
+        .with_param("actual", geometry.len()));
     }
     Ok(header)
 }
@@ -192,7 +192,7 @@ pub(crate) fn validate_extent(width: f64, height: f64, stroke_width: f64) -> Res
     }
     if !stroke_width.is_finite() || stroke_width <= 0.0 || stroke_width > MAX_STROKE_WIDTH {
         return Err(AppError::invalid_input(
-            keys::errors::pin_board::stroke::validate_extent::MSG_2,
+            keys::errors::pin_board::stroke::validate_extent::STROKE_LINE_WIDTH_INVALID,
         )
         .with_param("MAX_STROKE_WIDTH", MAX_STROKE_WIDTH));
     }
@@ -259,15 +259,21 @@ pub(crate) fn encode_batch(records: &[StrokeRecord]) -> Result<Vec<u8>, AppError
     buffer.extend_from_slice(&count.to_le_bytes());
     for record in records {
         let item_id = u32::try_from(record.item_id).map_err(|_| {
-            AppError::internal(keys::errors::pin_board::stroke::encode_batch::MSG_2)
+            AppError::internal(
+                keys::errors::pin_board::stroke::encode_batch::STROKE_ITEM_INDEX_LIMIT_EXCEEDED,
+            )
         })?;
         let color = color_rgb(&record.color).ok_or_else(|| {
-            AppError::invalid_input(keys::errors::pin_board::stroke::encode_batch::MSG_3)
-                .with_param("value", record.item_id)
+            AppError::invalid_input(
+                keys::errors::pin_board::stroke::encode_batch::STROKE_COLOR_INVALID,
+            )
+            .with_param("itemId", record.item_id)
         })?;
         let geometry_len = u32::try_from(record.geometry.len()).map_err(|_| {
-            AppError::internal(keys::errors::pin_board::stroke::encode_batch::MSG_4)
-                .with_param("value", record.item_id)
+            AppError::internal(
+                keys::errors::pin_board::stroke::encode_batch::STROKE_GEOMETRY_LIMIT_EXCEEDED,
+            )
+            .with_param("itemId", record.item_id)
         })?;
         buffer.extend_from_slice(&item_id.to_le_bytes());
         buffer.push(record.tool);
@@ -328,74 +334,67 @@ mod tests {
     fn rejects_malformed_geometry() {
         assert!(validate_geometry(&[])
             .unwrap_err()
-            .to_string()
-            .contains("不完整"));
+            .contains_key(keys::errors::pin_board::stroke::VALIDATE_GEOMETRY));
         assert!(validate_geometry(&pen(0, 1)[..7])
             .unwrap_err()
-            .to_string()
-            .contains("不完整"));
+            .contains_key(keys::errors::pin_board::stroke::VALIDATE_GEOMETRY));
 
         // 空点（自由笔没有点）
         assert!(validate_geometry(&pen(0, 0))
             .unwrap_err()
-            .to_string()
-            .contains("至少需要一个点"));
+            .contains_key(keys::errors::pin_board::stroke::validate_geometry::STROKE_EMPTY));
 
         // 超上限
         let mut oversized = pen(0, 1);
         oversized[4..8].copy_from_slice(&((MAX_STROKE_POINTS as u32) + 1).to_le_bytes());
-        assert!(validate_geometry(&oversized)
-            .unwrap_err()
-            .to_string()
-            .contains("点数超过上限"));
+        assert!(validate_geometry(&oversized).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_POINT_LIMIT_EXCEEDED
+        ));
 
         // 长度与点数不符
         let mut truncated = pen(0, 2);
         truncated.pop();
-        assert!(validate_geometry(&truncated)
-            .unwrap_err()
-            .to_string()
-            .contains("长度与点数不符"));
+        assert!(validate_geometry(&truncated).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::validate_geometry::STROKE_POINT_BYTE_LENGTH_MISMATCH
+        ));
 
         // 未知版本 / 未知工具
         let mut bad_version = pen(0, 1);
         bad_version[0] = 2;
-        assert!(validate_geometry(&bad_version)
-            .unwrap_err()
-            .to_string()
-            .contains("版本不受支持"));
+        assert!(validate_geometry(&bad_version).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::validate_geometry::UNSUPPORTED_GEOMETRY_VERSION
+        ));
         let mut bad_tool = pen(0, 1);
         bad_tool[1] = 9;
         assert!(validate_geometry(&bad_tool)
             .unwrap_err()
-            .to_string()
-            .contains("未知的笔迹工具"));
+            .contains_key(keys::errors::pin_board::stroke::validate_geometry::UNKNOWN_STROKE_TOOL));
 
         // 保留位与保留字节
         let mut bad_flags = pen(0, 1);
         bad_flags[2] = 0b1000_0000;
-        assert!(validate_geometry(&bad_flags)
-            .unwrap_err()
-            .to_string()
-            .contains("标志位无效"));
+        assert!(validate_geometry(&bad_flags).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::validate_geometry::GEOMETRY_FLAGS_INVALID
+        ));
         let mut bad_reserved = pen(0, 1);
         bad_reserved[3] = 1;
-        assert!(validate_geometry(&bad_reserved)
-            .unwrap_err()
-            .to_string()
-            .contains("保留字节"));
+        assert!(validate_geometry(&bad_reserved).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::validate_geometry::GEOMETRY_RESERVED_BYTES_NONZERO
+        ));
 
         // 形状带点数据 / 形状带压感
         let mut shape_with_points = shape(TOOL_RECT, 0);
         shape_with_points[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert!(validate_geometry(&shape_with_points)
             .unwrap_err()
-            .to_string()
-            .contains("不应包含点数据"));
+            .contains_key(
+                keys::errors::pin_board::stroke::validate_geometry::SHAPE_STROKE_POINTS_PRESENT
+            ));
         assert!(validate_geometry(&shape(TOOL_RECT, 0b0000_0100))
             .unwrap_err()
-            .to_string()
-            .contains("不应带压感"));
+            .contains_key(
+                keys::errors::pin_board::stroke::validate_geometry::SHAPE_STROKE_PRESSURE_FLAG
+            ));
     }
 
     #[test]
@@ -510,13 +509,11 @@ mod tests {
             geometry: pen(0, 1),
         };
         let out_of_range = record(i64::from(u32::MAX) + 1, "#000000");
-        assert!(encode_batch(&[out_of_range])
-            .unwrap_err()
-            .to_string()
-            .contains("编号超过上限"));
+        assert!(encode_batch(&[out_of_range]).unwrap_err().contains_key(
+            keys::errors::pin_board::stroke::encode_batch::STROKE_ITEM_INDEX_LIMIT_EXCEEDED
+        ));
         assert!(encode_batch(&[record(1, "#zzzzzz")])
             .unwrap_err()
-            .to_string()
-            .contains("颜色无效"));
+            .contains_key(keys::errors::pin_board::stroke::encode_batch::STROKE_COLOR_INVALID));
     }
 }

@@ -92,11 +92,13 @@ impl ReferenceInventory for PinBoardReferenceInventory {
         };
         for entry in entries {
             let entry = entry.map_err(|error| {
-                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_2)
-                    .with_param("error", error)
+                AppError::io(
+                    keys::errors::pin_board::contracts::scan_candidates::READ_BOARD_ENTRY_FAILED,
+                )
+                .with_param("error", error)
             })?;
             let file_type = entry.file_type().map_err(|error| {
-                AppError::io(keys::errors::pin_board::contracts::scan_candidates::MSG_3)
+                AppError::io(keys::errors::pin_board::contracts::scan_candidates::READ_BOARD_ENTRY_TYPE_FAILED)
                     .with_param("error", error)
             })?;
             if !file_type.is_dir() {

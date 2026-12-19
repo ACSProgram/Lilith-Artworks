@@ -29,7 +29,7 @@ export function NodeOverview({ node, selectedCount }: { node: LibraryNode; selec
           {node.kind === "group" ? <FolderPlus aria-hidden="true" size={22} /> : <FileImage aria-hidden="true" size={22} />}
         </div>
         <div>
-          <span>{node.kind === "group" ? t("library.overview.kind-group") : "Artwork"}</span>
+          <span>{node.kind === "group" ? t("library.overview.kind-group") : t("library.overview.kind-artwork")}</span>
           <h1>{node.title}</h1>
         </div>
       </header>

@@ -4,6 +4,12 @@
 见 `docs/guides/i18n.md` 的「加一门语言」；本文件只定**用词与措辞**，避免同一条中文在不同
 批次里被翻成两种日文。
 
+> **既定用词冻结（写入用户数据）**：`common.label.auto-backup-title`（自動バックアップ）、
+> `common.label.manual-commit-title`（手動確定）与 `common.label.default-branch-title`
+> （メイン分岐）会在写入备份 / 历史重置 / 就地导入时落进用户数据库，是持久化标题。不要
+> 单独润色这三条日文值；确需改名须先设计迁移或旧标题别名方案（见 `i18n-zh.md` 顶部与
+> `i18n.md` 的「机器生成数据的语言」）。
+
 参照优先级：Clip Studio Paint 日文版（下称 CSP）→ Photoshop 日文版（下称 PS）→
 Windows 日文版界面惯例（下称 Win）→ 本软件自造概念按判断定（下称 判）。
 

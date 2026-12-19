@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { describe, expect, it } from "vitest";
 import type { CertificationConfig, NormalizedRegion } from "./types";
 import {
@@ -24,7 +25,7 @@ const config = (overrides: Partial<CertificationConfig> = {}): CertificationConf
 
 describe("publicationPreviewError", () => {
   it("requires the private key before generating pixels", () => {
-    expect(publicationPreviewError(config(), "   ")).toContain("PEM 私钥");
+    expect(publicationPreviewError(config(), "   ")).toBe(t("authenticity.validation.private-key-required"));
   });
 
   it("accepts complete publication inputs", () => {

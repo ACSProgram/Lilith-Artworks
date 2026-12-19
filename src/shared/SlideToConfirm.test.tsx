@@ -1,9 +1,10 @@
+import { t } from "./i18n";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SlideToConfirm } from "./SlideToConfirm";
 import { dragSlideToEnd, slidePointer, slideThumb } from "./slideToConfirmTesting";
 
-const thumb = () => slideThumb("拖动到底确认删除");
+const thumb = () => slideThumb(t("history.confirm.compact-warning-action"));
 
 describe("SlideToConfirm", () => {
   afterEach(() => cleanup());

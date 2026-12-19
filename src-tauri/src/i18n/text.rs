@@ -33,7 +33,8 @@ impl UiText {
         }
     }
 
-    #[cfg(any(test, feature = "headless"))] // 测试构造旧持久值；无头入口转发旧版中文错误。
+    // 测试构造旧持久值。
+    #[cfg(test)]
     pub(crate) fn legacy(raw: impl Into<String>) -> Self {
         Self::Legacy(raw.into())
     }
@@ -54,6 +55,19 @@ impl UiText {
         self.key() == Some(key.as_str())
     }
 
+    /// 测试断言用：自身或嵌套参数中的 `UiText` 命中指定 key。
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: UiKey) -> bool {
+        if self.has_key(key) {
+            return true;
+        }
+        self.params().is_some_and(|params| {
+            params
+                .values()
+                .any(|value| decode_stored(value).contains_key(key))
+        })
+    }
+
     pub(crate) fn params(&self) -> Option<&BTreeMap<String, String>> {
         match self {
             Self::Keyed { params, .. } => Some(params),
@@ -64,16 +78,18 @@ impl UiText {
     /// 给 keyed 文本追加一个参数（值一律字符串化）；`Legacy` 不变。
     pub(crate) fn with_param(mut self, name: &str, value: impl ToString) -> Self {
         if let Self::Keyed { params, .. } = &mut self {
-            params.insert(name.to_owned(), value.to_string());
+            params.insert(name.to_owned(), escape_param(value.to_string()));
         }
         self
     }
 
     /// 追加一个「本身就是可本地化文本」的参数：值存成 `i18n:v1:` 编码，
     /// 渲染时按当前语言展开（见 [`catalog`] 的嵌套参数规则）。
-    pub(crate) fn with_text_param(self, name: &str, value: &Self) -> Self {
-        let encoded = encode_stored(value);
-        self.with_param(name, encoded)
+    pub(crate) fn with_text_param(mut self, name: &str, value: &Self) -> Self {
+        if let Self::Keyed { params, .. } = &mut self {
+            params.insert(name.to_owned(), encode_stored(value));
+        }
+        self
     }
 
     pub(crate) fn render(&self, locale: Locale) -> String {
@@ -113,6 +129,27 @@ struct StoredKeyed {
     key: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     params: BTreeMap<String, String>,
+}
+
+/// 普通参数值若恰好以 `i18n:v1:` 开头（或前置若干反斜杠后以它开头），会在渲染时被
+/// 误当作嵌套 `UiText`。普通参数入库前统一在开头补一个反斜杠；嵌套文本走
+/// [`UiText::with_text_param`] 不经这一步。解码端剥掉一个反斜杠还原字面值。
+fn escape_param(raw: String) -> String {
+    let leading = raw.bytes().take_while(|byte| *byte == b'\\').count();
+    if raw[leading..].starts_with(STORED_PREFIX) {
+        format!("\\{raw}")
+    } else {
+        raw
+    }
+}
+
+/// 解码端：返回 `Some(字面值)` 表示这是一个被转义过的普通参数，应按普通文本渲染。
+pub(crate) fn unescape_param(raw: &str) -> Option<&str> {
+    if !raw.starts_with('\\') {
+        return None;
+    }
+    let leading = raw.bytes().take_while(|byte| *byte == b'\\').count();
+    raw[leading..].starts_with(STORED_PREFIX).then(|| &raw[1..])
 }
 
 /// 把 `UiText` 编码成可持久化的字符串：keyed 值写 `i18n:v1:` + 紧凑 JSON（字段与参数
@@ -230,5 +267,32 @@ mod tests {
             encode_stored(&UiText::Legacy("保持原样".to_owned())),
             "保持原样"
         );
+    }
+    #[test]
+    fn plain_params_with_the_stored_prefix_are_escaped_and_round_trip() {
+        let title = "i18n:v1:{\"key\":\"x\"}";
+        let text = UiText::keyed(keys::errors::common::UNKNOWN).with_param("detail", title);
+        let params = text.params().unwrap();
+        let stored = params.get("detail").unwrap();
+        assert_eq!(unescape_param(stored), Some(title));
+        assert_eq!(&escape_param(title.to_owned()), stored);
+        // 前置反斜杠的字面值同样往返。
+        let tricky = "\\i18n:v1:{\"key\":\"x\"}";
+        assert_eq!(
+            unescape_param(&escape_param(tricky.to_owned())),
+            Some(tricky)
+        );
+
+        // 持久化再读回后渲染仍是字面值，不会被当作嵌套 key。
+        let decoded = decode_stored(&encode_stored(&text));
+        assert_eq!(decoded.render(Locale::EnUs), "An unknown error occurred");
+
+        // 嵌套文本不经普通参数转义，仍按 key 渲染。
+        let nested = UiText::keyed(keys::errors::common::UNKNOWN);
+        let wrapper =
+            UiText::keyed(keys::errors::common::UNKNOWN).with_text_param("detail", &nested);
+        let value = wrapper.params().unwrap().get("detail").unwrap();
+        assert!(value.starts_with("i18n:v1:"));
+        assert_eq!(unescape_param(value), None);
     }
 }

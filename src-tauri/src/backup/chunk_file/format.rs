@@ -9,8 +9,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use sha2::{Digest, Sha256};
 
+use crate::error::keys;
+use crate::i18n::{UiKey, UiText};
+
 use super::{
-    incompatible, invalid_format, ChunkDigest, ChunkFileError, ChunkFileResult, ChunkKey,
+    incompatible, invalid_format, msg, ChunkDigest, ChunkFileError, ChunkFileResult, ChunkKey,
     ChunkingConfig, ErrorDimension, FormatVersion, CODEC_NONE, DELTA_MAGIC, DIGEST_SIZE,
     HASH_SHA256, LEGACY_CHUNKER_SHIFT_ADD, RECIPE_NONE, SNAPSHOT_MAGIC, V2_ADAPTER_NONE,
     V2_ADAPTER_PSD, V2_CHUNKER_CDC, V2_CHUNKER_PSD, V2_FLAGS_CHUNK_RECORDS,
@@ -68,14 +71,16 @@ pub(super) fn write_snapshot_header<W: Write>(
         }
         FormatVersion::V2 => {
             if chunker > V2_CHUNKER_PSD {
-                return Err(ChunkFileError::invalid_config(format!(
-                    "不支持的分块策略 {chunker}"
-                )));
+                return Err(ChunkFileError::invalid_config(
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_CHUNKER)
+                        .with_param("chunker", chunker),
+                ));
             }
             if adapter > V2_ADAPTER_PSD {
-                return Err(ChunkFileError::invalid_config(format!(
-                    "不支持的容器适配器 {adapter}"
-                )));
+                return Err(ChunkFileError::invalid_config(
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_ADAPTER)
+                        .with_param("adapter", adapter),
+                ));
             }
             write_u16(output, V2_FLAGS_CHUNK_RECORDS)?;
             write_u16(output, chunker)?;
@@ -92,17 +97,27 @@ pub(super) fn write_snapshot_header<W: Write>(
 }
 
 pub(super) fn read_snapshot_header<R: Read>(input: &mut R) -> ChunkFileResult<SnapshotHeader> {
-    expect_magic(input, SNAPSHOT_MAGIC, "snapshot")?;
+    expect_magic(
+        input,
+        SNAPSHOT_MAGIC,
+        keys::errors::backup::chunk_file::LABEL_SNAPSHOT,
+    )?;
     let common = read_common_header(input)?;
     let config = read_config(input)?.validate()?;
     let logical_size = read_u64(input)?;
     let chunk_count = read_u64(input)?;
     let file_digest = ChunkDigest::from(read_array::<DIGEST_SIZE, _>(input)?);
     if logical_size == 0 && chunk_count != 0 {
-        return Err(invalid_format(ErrorDimension::File, "空文件不能包含数据块"));
+        return Err(invalid_format(
+            ErrorDimension::File,
+            msg(keys::errors::backup::chunk_file::SNAPSHOT_EMPTY_HAS_CHUNKS),
+        ));
     }
     if logical_size > 0 && chunk_count == 0 {
-        return Err(invalid_format(ErrorDimension::File, "非空文件缺少数据块"));
+        return Err(invalid_format(
+            ErrorDimension::File,
+            msg(keys::errors::backup::chunk_file::SNAPSHOT_NONEMPTY_NO_CHUNKS),
+        ));
     }
     Ok(SnapshotHeader {
         version: common.version,
@@ -138,14 +153,16 @@ pub(super) fn write_delta_header<W: Write>(
         }
         FormatVersion::V2 => {
             if chunker > V2_CHUNKER_PSD {
-                return Err(ChunkFileError::invalid_config(format!(
-                    "不支持的分块策略 {chunker}"
-                )));
+                return Err(ChunkFileError::invalid_config(
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_CHUNKER)
+                        .with_param("chunker", chunker),
+                ));
             }
             if adapter > V2_ADAPTER_PSD {
-                return Err(ChunkFileError::invalid_config(format!(
-                    "不支持的容器适配器 {adapter}"
-                )));
+                return Err(ChunkFileError::invalid_config(
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_ADAPTER)
+                        .with_param("adapter", adapter),
+                ));
             }
             write_u16(output, V2_FLAGS_CHUNK_RECORDS)?;
             write_u16(output, chunker)?;
@@ -164,7 +181,11 @@ pub(super) fn write_delta_header<W: Write>(
 }
 
 pub(super) fn read_delta_header<R: Read>(input: &mut R) -> ChunkFileResult<DeltaHeader> {
-    expect_magic(input, DELTA_MAGIC, "delta")?;
+    expect_magic(
+        input,
+        DELTA_MAGIC,
+        keys::errors::backup::chunk_file::LABEL_DELTA,
+    )?;
     let common = read_common_header(input)?;
     let target_config = read_config(input)?.validate()?;
     let base_digest = ChunkDigest::from(read_array::<DIGEST_SIZE, _>(input)?);
@@ -175,13 +196,13 @@ pub(super) fn read_delta_header<R: Read>(input: &mut R) -> ChunkFileResult<Delta
     if target_size == 0 && target_chunk_count != 0 {
         return Err(invalid_format(
             ErrorDimension::File,
-            "空目标不能包含 delta 操作",
+            msg(keys::errors::backup::chunk_file::DELTA_EMPTY_HAS_OPS),
         ));
     }
     if target_size > 0 && target_chunk_count == 0 {
         return Err(invalid_format(
             ErrorDimension::File,
-            "非空目标缺少 delta 操作",
+            msg(keys::errors::backup::chunk_file::DELTA_NONEMPTY_NO_OPS),
         ));
     }
     Ok(DeltaHeader {
@@ -207,19 +228,22 @@ fn read_common_header<R: Read>(input: &mut R) -> ChunkFileResult<CommonHeader> {
             if flags != 0 {
                 return Err(incompatible(
                     ErrorDimension::Format,
-                    format!("不支持格式标志 {flags:#06x}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_FORMAT_FLAGS)
+                        .with_param("flags", format!("{flags:#06x}")),
                 ));
             }
             if chunker != LEGACY_CHUNKER_SHIFT_ADD {
                 return Err(incompatible(
                     ErrorDimension::Chunker,
-                    format!("不支持分块算法 {chunker}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_CHUNKER_ALGORITHM)
+                        .with_param("chunker", chunker),
                 ));
             }
             if hash != HASH_SHA256 {
                 return Err(incompatible(
                     ErrorDimension::Hash,
-                    format!("不支持哈希算法 {hash}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_HASH_ALGORITHM)
+                        .with_param("hash", hash),
                 ));
             }
             Ok(CommonHeader {
@@ -232,33 +256,38 @@ fn read_common_header<R: Read>(input: &mut R) -> ChunkFileResult<CommonHeader> {
             if flags != V2_FLAGS_CHUNK_RECORDS {
                 return Err(incompatible(
                     ErrorDimension::Format,
-                    format!("不支持格式标志 {flags:#06x}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_FORMAT_FLAGS)
+                        .with_param("flags", format!("{flags:#06x}")),
                 ));
             }
             if chunker > V2_CHUNKER_PSD {
                 return Err(incompatible(
                     ErrorDimension::Chunker,
-                    format!("不支持分块算法 {chunker}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_CHUNKER_ALGORITHM)
+                        .with_param("chunker", chunker),
                 ));
             }
             if hash != HASH_SHA256 {
                 return Err(incompatible(
                     ErrorDimension::Hash,
-                    format!("不支持哈希算法 {hash}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_HASH_ALGORITHM)
+                        .with_param("hash", hash),
                 ));
             }
             let codec = read_u16(input)?;
             if codec != u16::from(CODEC_NONE) {
                 return Err(incompatible(
                     ErrorDimension::Codec,
-                    format!("不支持默认编解码 {codec}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_DEFAULT_CODEC)
+                        .with_param("codec", codec),
                 ));
             }
             let adapter = read_u16(input)?;
             if adapter > V2_ADAPTER_PSD {
                 return Err(incompatible(
                     ErrorDimension::Adapter,
-                    format!("不支持容器适配器 {adapter}"),
+                    msg(keys::errors::backup::chunk_file::UNSUPPORTED_ADAPTER)
+                        .with_param("adapter", adapter),
                 ));
             }
             Ok(CommonHeader {
@@ -274,22 +303,44 @@ pub(super) fn validate_v2_codec(codec: u8, recipe: u8, index: usize) -> ChunkFil
     if codec != CODEC_NONE {
         return Err(incompatible(
             ErrorDimension::Codec,
-            format!("第 {} 个块使用未知编解码 {codec}", index + 1),
+            msg(keys::errors::backup::chunk_file::UNKNOWN_CHUNK_CODEC)
+                .with_param("index", index + 1)
+                .with_param("codec", codec),
         ));
     }
     if recipe != RECIPE_NONE {
         return Err(incompatible(
             ErrorDimension::Recipe,
-            format!("第 {} 个块使用未知配方 {recipe}", index + 1),
+            msg(keys::errors::backup::chunk_file::UNKNOWN_CHUNK_RECIPE)
+                .with_param("index", index + 1)
+                .with_param("recipe", recipe),
         ));
     }
     Ok(())
 }
 
 fn write_config<W: Write>(output: &mut W, config: ChunkingConfig) -> ChunkFileResult<()> {
-    write_u32(output, usize_to_u32(config.min_size, "最小块大小")?)?;
-    write_u32(output, usize_to_u32(config.avg_size, "平均块大小")?)?;
-    write_u32(output, usize_to_u32(config.max_size, "最大块大小")?)?;
+    write_u32(
+        output,
+        usize_to_u32(
+            config.min_size,
+            keys::errors::backup::chunk_file::LABEL_MIN_CHUNK_SIZE,
+        )?,
+    )?;
+    write_u32(
+        output,
+        usize_to_u32(
+            config.avg_size,
+            keys::errors::backup::chunk_file::LABEL_AVG_CHUNK_SIZE,
+        )?,
+    )?;
+    write_u32(
+        output,
+        usize_to_u32(
+            config.max_size,
+            keys::errors::backup::chunk_file::LABEL_MAX_CHUNK_SIZE,
+        )?,
+    )?;
     Ok(())
 }
 
@@ -373,32 +424,37 @@ pub(super) fn validate_record_length(
 ) -> ChunkFileResult<()> {
     let length = length as usize;
     if length == 0 {
-        return Err(invalid_format(ErrorDimension::Chunk, "数据块长度不能为 0"));
+        return Err(invalid_format(
+            ErrorDimension::Chunk,
+            msg(keys::errors::backup::chunk_file::CHUNK_LENGTH_ZERO),
+        ));
     }
     if length > config.max_size {
         return Err(invalid_format(
             ErrorDimension::Chunk,
-            format!("数据块长度 {length} 超过最大块大小 {}", config.max_size),
+            msg(keys::errors::backup::chunk_file::CHUNK_LENGTH_EXCEEDS_MAX)
+                .with_param("length", length)
+                .with_param("max", config.max_size),
         ));
     }
     if !min_size_exempt && length < config.min_size {
         return Err(invalid_format(
             ErrorDimension::Chunk,
-            format!(
-                "非末尾数据块长度 {length} 小于最小块大小 {}",
-                config.min_size
-            ),
+            msg(keys::errors::backup::chunk_file::CHUNK_LENGTH_BELOW_MIN)
+                .with_param("length", length)
+                .with_param("min", config.min_size),
         ));
     }
     Ok(())
 }
 
-pub(super) fn require_empty_output<W: Seek>(output: &mut W, label: &str) -> ChunkFileResult<()> {
+pub(super) fn require_empty_output<W: Seek>(output: &mut W, label: UiKey) -> ChunkFileResult<()> {
     let length = output.seek(SeekFrom::End(0))?;
     if length != 0 {
-        return Err(ChunkFileError::output_conflict(format!(
-            "{label} 输出必须是空文件"
-        )));
+        return Err(ChunkFileError::output_conflict(
+            msg(keys::errors::backup::chunk_file::OUTPUT_MUST_BE_EMPTY)
+                .with_text_param("label", &UiText::keyed(label)),
+        ));
     }
     output.seek(SeekFrom::Start(0))?;
     Ok(())
@@ -411,12 +467,13 @@ pub(super) fn stream_length<R: Seek>(input: &mut R) -> ChunkFileResult<u64> {
     Ok(length)
 }
 
-fn expect_magic<R: Read>(input: &mut R, expected: [u8; 8], label: &str) -> ChunkFileResult<()> {
+fn expect_magic<R: Read>(input: &mut R, expected: [u8; 8], label: UiKey) -> ChunkFileResult<()> {
     let actual = read_array::<8, _>(input)?;
     if actual != expected {
         return Err(invalid_format(
             ErrorDimension::Container,
-            format!("{label} magic 不匹配"),
+            msg(keys::errors::backup::chunk_file::MAGIC_MISMATCH)
+                .with_text_param("label", &UiText::keyed(label)),
         ));
     }
     Ok(())
@@ -432,19 +489,32 @@ pub(super) fn finalize_sha256(hasher: Sha256) -> [u8; DIGEST_SIZE] {
     hasher.finalize().into()
 }
 
-fn usize_to_u32(value: usize, label: &str) -> ChunkFileResult<u32> {
-    u32::try_from(value)
-        .map_err(|_| ChunkFileError::invalid_config(format!("{label} 超过 u32 范围")))
+fn usize_to_u32(value: usize, label: UiKey) -> ChunkFileResult<u32> {
+    u32::try_from(value).map_err(|_| {
+        ChunkFileError::invalid_config(
+            msg(keys::errors::backup::chunk_file::LABEL_EXCEEDS_U32)
+                .with_text_param("label", &UiText::keyed(label)),
+        )
+    })
 }
 
-pub(super) fn usize_to_u64(value: usize, label: &str) -> ChunkFileResult<u64> {
-    u64::try_from(value)
-        .map_err(|_| ChunkFileError::invalid_config(format!("{label} 超过 u64 范围")))
+pub(super) fn usize_to_u64(value: usize, label: UiKey) -> ChunkFileResult<u64> {
+    u64::try_from(value).map_err(|_| {
+        ChunkFileError::invalid_config(
+            msg(keys::errors::backup::chunk_file::LABEL_EXCEEDS_U64)
+                .with_text_param("label", &UiText::keyed(label)),
+        )
+    })
 }
 
-pub(super) fn u64_to_usize(value: u64, label: &str) -> ChunkFileResult<usize> {
-    usize::try_from(value)
-        .map_err(|_| invalid_format(ErrorDimension::File, format!("{label} 超过平台范围")))
+pub(super) fn u64_to_usize(value: u64, label: UiKey) -> ChunkFileResult<usize> {
+    usize::try_from(value).map_err(|_| {
+        invalid_format(
+            ErrorDimension::File,
+            msg(keys::errors::backup::chunk_file::LABEL_EXCEEDS_PLATFORM)
+                .with_text_param("label", &UiText::keyed(label)),
+        )
+    })
 }
 
 fn read_array<const N: usize, R: Read>(input: &mut R) -> ChunkFileResult<[u8; N]> {

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -5,11 +6,11 @@ import type { ConfirmView } from "./ConfirmDialog";
 
 const view: ConfirmView = {
   icon: null,
-  eyebrow: "不可撤销",
-  title: "删除节点",
-  subject: "已选择 2 个中间节点",
-  description: "程序会逐个重建相邻节点的反向增量并重新连接历史链。",
-  action: "确认删除",
+  eyebrow: "irreversible",
+  title: "Delete nodes",
+  subject: "2 intermediate nodes selected",
+  description: "Adjacent nodes are reconnected automatically.",
+  action: "confirm-delete",
   danger: true,
 };
 
@@ -34,9 +35,9 @@ describe("ConfirmDialog busy semantics", () => {
     // 运行期间弹窗不能随手关掉：背景点击与头部关闭按钮都失效。
     fireEvent.mouseDown(backdrop());
     expect(onCancel).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "关闭" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: t("common.action.close") }).hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "取消操作" }));
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.cancel-operation") }));
     expect(onCancelOperation).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
   });
@@ -45,10 +46,10 @@ describe("ConfirmDialog busy semantics", () => {
     const onCancel = vi.fn();
     render(<ConfirmDialog view={view} busy onCancel={onCancel} onConfirm={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.cancel") }));
     fireEvent.mouseDown(backdrop());
     expect(onCancel).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("button", { name: "关闭" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: t("common.action.close") }).hasAttribute("disabled")).toBe(false);
   });
 
   it("confirms and dismisses normally while idle", () => {
@@ -56,9 +57,9 @@ describe("ConfirmDialog busy semantics", () => {
     const onConfirm = vi.fn();
     render(<ConfirmDialog view={view} busy={false} onCancel={onCancel} onConfirm={onConfirm} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    fireEvent.click(screen.getByRole("button", { name: view.action }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: t("common.action.cancel") }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

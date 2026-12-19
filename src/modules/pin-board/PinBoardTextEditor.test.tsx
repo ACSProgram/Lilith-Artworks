@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PinBoardTextEditor } from "./PinBoardTextEditor";
@@ -72,19 +73,19 @@ describe("pin-board text editor font bar", () => {
   it("toggles bold, italic and underline into the draft", () => {
     const renderer = editorWith(regularDraft());
 
-    fireEvent.click(screen.getByLabelText("粗体"));
+    fireEvent.click(screen.getByLabelText(t("pin-board.text.bold")));
     expect(renderer.updateTextEditDraft).toHaveBeenLastCalledWith(
       expect.objectContaining({ bold: true, italic: false, underline: false }),
     );
-    expect(screen.getByLabelText("粗体").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByLabelText(t("pin-board.text.bold")).getAttribute("aria-pressed")).toBe("true");
 
-    fireEvent.click(screen.getByLabelText("下划线"));
+    fireEvent.click(screen.getByLabelText(t("pin-board.text.underline")));
     expect(renderer.updateTextEditDraft).toHaveBeenLastCalledWith(
       expect.objectContaining({ bold: true, italic: false, underline: true }),
     );
 
     // 再点一次回到常规体：样式是开关，不是单向设置。
-    fireEvent.click(screen.getByLabelText("粗体"));
+    fireEvent.click(screen.getByLabelText(t("pin-board.text.bold")));
     expect(renderer.updateTextEditDraft).toHaveBeenLastCalledWith(
       expect.objectContaining({ bold: false, italic: false, underline: true }),
     );
@@ -93,7 +94,7 @@ describe("pin-board text editor font bar", () => {
   it("reflects the style on the edit box", () => {
     editorWith(regularDraft({ bold: true, italic: true, underline: true }));
 
-    const input = screen.getByLabelText("编辑文字") as HTMLTextAreaElement;
+    const input = screen.getByLabelText(t("pin-board.context.edit-text")) as HTMLTextAreaElement;
     expect(input.style.fontWeight).toBe("700");
     expect(input.style.fontStyle).toBe("italic");
     expect(input.style.textDecoration).toBe("underline");
@@ -106,7 +107,7 @@ describe("pin-board text editor font bar", () => {
   it("keeps the edit box plain for regular text", () => {
     editorWith(regularDraft());
 
-    const input = screen.getByLabelText("编辑文字") as HTMLTextAreaElement;
+    const input = screen.getByLabelText(t("pin-board.context.edit-text")) as HTMLTextAreaElement;
     expect(input.style.fontWeight).toBe("400");
     expect(input.style.fontStyle).toBe("normal");
     expect(input.style.textDecoration).toBe("none");

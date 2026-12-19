@@ -4,8 +4,10 @@ import { historyApi } from "./api";
 import type { HistoryCache } from "./historyCache";
 import type { ArtworkHistory } from "./types";
 
+import { errorMessage } from "../../shared/errors";
+
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 }
 
 export interface ArtworkSummaryState {

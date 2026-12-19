@@ -1,7 +1,7 @@
 //! 界面文案的最小运行时：语言枚举、`UiKey`/`UiText`、内嵌文案表与 key 索引。
 //!
-//! 文案的唯一来源是仓库根 `locales/<locale>/*.json`；Rust 用 `include_str!` 嵌入同一批
-//! JSON，按语言渲染 `UiText`。本模块不依赖应用层与命令执行底座。
+//! 文案的唯一来源是仓库根 `locales/<locale>/*.json`；Rust 用 `catalog` 的
+//! `locale_files!` 宏嵌入同一批 JSON，按语言渲染 `UiText`。本模块不依赖应用层与命令执行底座。
 
 pub(crate) mod catalog;
 #[rustfmt::skip]
@@ -12,10 +12,10 @@ pub(crate) use text::{decode_stored, encode_stored, UiText};
 
 /// 目前支持的语言。`ZhCn` 是源语言（文案表的基准）与最终兜底。
 ///
-/// 新增语言的唯一入口就是这个枚举：加一个变体、在 [`Locale::as_str`] 与
-/// [`catalog::table`] 各补一条分支（两处都是穷尽 `match`，漏了编译不过），
-/// 再建 `locales/<tag>/` 九文件目录。其余代码一律通过 [`Locale::ALL`] 与本模块
-/// 的辅助函数取语言，不再出现写死的语言字面量。
+/// 新增语言需要同步本枚举、[`Locale::ALL`]、[`Locale::ALL_TAGS`]、[`PLURAL_LOCALES`]、
+/// [`catalog::table`] 与 `locales/<tag>/` 九文件目录，以及前端、脚本与向量的登记；
+/// 完整清单见 `docs/guides/i18n.md` 的「加一门语言」。其余代码一律通过 [`Locale::ALL`]
+/// 与本模块的辅助函数取语言，不再出现写死的语言字面量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Locale {
     ZhCn,
@@ -28,6 +28,11 @@ impl Locale {
     /// 新增语言在这里加一条，并同步 `messages.ts` 的 `UI_LOCALES`、`check-i18n.mjs` 的
     /// `LANGUAGES`、`locales/<tag>/` 与 `locales/render-vectors.json`（守门比对这几处）。
     pub(crate) const ALL: [Locale; 3] = [Self::ZhCn, Self::EnUs, Self::JaJp];
+
+    /// [`Self::ALL`] 对应的 BCP-47 标签清单，测试与 [`Self::ALL`] 对拍，防止加变体
+    /// 却漏加进 `ALL`（枚举里有、设置里选不到）。
+    #[cfg(test)]
+    pub(crate) const ALL_TAGS: [&'static str; 3] = ["zh-CN", "en-US", "ja-JP"];
 
     /// 源语言：文案表的基准，也是任何语言都查不到时的兜底。
     pub(crate) const SOURCE: Locale = Locale::ZhCn;
@@ -53,9 +58,9 @@ impl Locale {
         }
     }
 
-    /// 该语言是否使用 `<key>_one` / `<key>_other` 复数变体。目前只有英文登记了复数形态，
-    /// 中日韩都没有；新增语言时这里与 `check-i18n.mjs` 的 `PLURAL_LANGUAGES`、
-    /// `messages.ts` 的 `PLURAL_LOCALES` 一起改，守门会比对三处。
+    /// 该语言是否使用 `<key>_one` / `<key>_other` 复数变体。登记表是 [`PLURAL_LOCALES`]；
+    /// 新增语言时这里与 `check-i18n.mjs` 的 `PLURAL_LANGUAGES`、`messages.ts` 的
+    /// `PLURAL_LOCALES` 一起改，守门会比对三处。
     pub(crate) const fn has_plural_variants(self) -> bool {
         matches!(self, Self::EnUs)
     }
@@ -85,6 +90,10 @@ impl Locale {
             .find(|locale| locale.subtag() == primary)
     }
 }
+
+/// 启用复数变体的语言登记表，与 [`Locale::has_plural_variants`] 对拍。
+#[cfg(test)]
+pub(crate) const PLURAL_LOCALES: &[Locale] = &[Locale::EnUs];
 
 /// 把设置里的语言偏好解析成实际语言。
 ///
@@ -203,6 +212,11 @@ mod tests {
     #[test]
     fn locale_list_is_source_first_with_unique_tags_and_subtags() {
         assert_eq!(Locale::ALL[0], Locale::SOURCE);
+        assert_eq!(
+            Locale::ALL.map(|locale| locale.as_str()),
+            Locale::ALL_TAGS,
+            "Locale::ALL 必须覆盖 as_str 能列出的全部标签且顺序一致"
+        );
         let mut tags = Locale::ALL.map(|locale| locale.as_str()).to_vec();
         tags.sort();
         assert_eq!(tags.len(), Locale::ALL.len());
@@ -211,8 +225,11 @@ mod tests {
         for locale in Locale::ALL {
             assert!(!locale.subtag().is_empty());
             assert_eq!(Locale::from_system_tag(locale.as_str()), Some(locale));
-            // 源语言之外都必须声明是否有复数变体（当前只有英文有）。
-            assert_eq!(locale.has_plural_variants(), matches!(locale, Locale::EnUs));
+            // 复数变体登记表与 `has_plural_variants` 必须一致。
+            assert_eq!(
+                locale.has_plural_variants(),
+                PLURAL_LOCALES.contains(&locale)
+            );
         }
     }
 

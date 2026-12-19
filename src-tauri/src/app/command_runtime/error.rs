@@ -60,6 +60,11 @@ pub(crate) struct CommandErrorSummary {
 }
 
 impl CommandError {
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: crate::i18n::UiKey) -> bool {
+        self.inner.text.contains_key(key)
+    }
+
     pub(crate) fn with_operation_id(mut self, operation_id: &str) -> Self {
         self.operation_id = Some(operation_id.to_owned());
         self
@@ -119,14 +124,15 @@ mod tests {
     use crate::i18n::keys;
 
     #[test]
-    fn from_app_error_keeps_code_kind_retryable_and_chinese_message() {
+    fn from_app_error_keeps_code_kind_retryable_and_source_message() {
         let app_error =
-            AppError::io(keys::errors::common::UNKNOWN).with_param("detail", "磁盘错误");
+            AppError::io(keys::errors::common::UNKNOWN).with_param("detail", "disk error");
         let error = CommandError::from(app_error);
         assert_eq!(error.code, "io_failed");
         assert_eq!(error.kind, CommandErrorKind::Io);
         assert!(error.retryable);
-        assert_eq!(error.message, "发生了未知错误");
+        assert_eq!(error.message, error.text.render(crate::i18n::Locale::ZhCn));
+        assert!(!error.message.is_empty());
         assert!(error.text.is_keyed());
         assert_eq!(error.operation_id, None);
         assert_eq!(error.data, None);
@@ -135,9 +141,9 @@ mod tests {
         assert_eq!(json["code"], "io_failed");
         assert_eq!(json["kind"], "io");
         assert_eq!(json["retryable"], true);
-        assert_eq!(json["message"], "发生了未知错误");
+        assert_eq!(json["message"], error.message);
         assert_eq!(json["text"]["key"], "errors.common.unknown");
-        assert_eq!(json["text"]["params"]["detail"], "磁盘错误");
+        assert_eq!(json["text"]["params"]["detail"], "disk error");
         assert!(json.get("operationId").is_none());
         assert!(json.get("data").is_none());
     }
@@ -149,7 +155,10 @@ mod tests {
         assert_eq!(shutting_down.code, "shutting_down");
         assert_eq!(shutting_down.kind, CommandErrorKind::Cancelled);
         assert!(!shutting_down.retryable);
-        assert_eq!(shutting_down.message, "应用正在退出，操作已取消");
+        assert_eq!(
+            shutting_down.message,
+            shutting_down.text.render(crate::i18n::Locale::ZhCn)
+        );
         assert_eq!(
             shutting_down.text.key(),
             Some("errors.common.shutting-down")
@@ -161,7 +170,10 @@ mod tests {
         assert_eq!(conflict.code, "settings_conflict");
         assert_eq!(conflict.kind, CommandErrorKind::Conflict);
         assert!(conflict.retryable);
-        assert_eq!(conflict.message, "设置已被其他入口修改，请重新加载后再保存");
+        assert_eq!(
+            conflict.message,
+            conflict.text.render(crate::i18n::Locale::ZhCn)
+        );
         assert_eq!(
             conflict.text.key(),
             Some("errors.app.settings.service.settings-conflict")

@@ -81,11 +81,11 @@ pub(crate) fn split_v6_repository_with_progress(
     }
     if storage::database_path(target) == source_database {
         return Err(AppError::internal(
-            keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_2,
+            keys::errors::library::schema::split::split_v6_repository_with_progress::DESTINATION_EQUALS_SOURCE,
         ));
     }
     fs::create_dir_all(target.join("artworks")).map_err(|error| {
-        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_3)
+        AppError::io(keys::errors::library::schema::split::split_v6_repository_with_progress::CREATE_UPGRADE_COPY_FOLDER_FAILED)
             .with_param("error", error)
     })?;
 
@@ -94,7 +94,7 @@ pub(crate) fn split_v6_repository_with_progress(
     let version = source_version(&root)?;
     if version != SCHEMA_VERSION {
         return Err(AppError::internal(
-            keys::errors::library::schema::split::split_v6_repository_with_progress::MSG_4,
+            keys::errors::library::schema::split::split_v6_repository_with_progress::SOURCE_VERSION_MISMATCH,
         )
         .with_param("SCHEMA_VERSION", SCHEMA_VERSION)
         .with_param("version", version));
@@ -181,7 +181,7 @@ pub(crate) fn validate_v7_repository(root: &Path) -> Result<(), AppError> {
         )?;
         if artwork_version(&artwork)? != V7_SCHEMA_VERSION {
             return Err(AppError::internal(
-                keys::errors::library::schema::split::validate_v7_repository::MSG_2,
+                keys::errors::library::schema::split::validate_v7_repository::ARTWORK_DATABASE_VERSION_MISMATCH,
             )
             .with_param("artworkId", artwork_id)
             .with_param("V7_SCHEMA_VERSION", V7_SCHEMA_VERSION));
@@ -256,8 +256,10 @@ fn source_version(root: &Connection) -> Result<i64, AppError> {
         |row| row.get(0),
     )
     .map_err(|error| {
-        AppError::io(keys::errors::library::schema::split::source_version::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::library::schema::split::source_version::READ_SOURCE_VERSION_FAILED,
+        )
+        .with_param("error", error)
     })
 }
 
@@ -310,7 +312,7 @@ fn copy_root_tables(root: &mut Connection) -> Result<(), AppError> {
                 .map_err(storage::database_error)?;
             if foreign_keys.exists([]).map_err(storage::database_error)? {
                 return Err(AppError::internal(
-                    keys::errors::library::schema::split::copy_root_tables::MSG_2,
+                    keys::errors::library::schema::split::copy_root_tables::RECORD_ASSOCIATION_CHECK_FAILED,
                 ));
             }
         }
@@ -492,7 +494,7 @@ fn insert_projections(root: &mut Connection, artwork_id: &str) -> Result<(), App
             [artwork_id],
         )
         .map_err(|error| {
-            AppError::internal(keys::errors::library::schema::split::insert_projections::MSG_2)
+            AppError::internal(keys::errors::library::schema::split::insert_projections::CREATE_CERTIFICATION_INDEX_FAILED)
                 .with_param("artworkId", artwork_id)
                 .with_param("error", error)
         })?;
@@ -667,11 +669,11 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
         })
         .map_err(storage::database_error)?;
     if branch_index != expected_branches {
-        return Err(
-            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_2)
-                .with_param("expectedBranches", expected_branches)
-                .with_param("branchIndex", branch_index),
-        );
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_root::BRANCH_INDEX_COUNT_MISMATCH,
+        )
+        .with_param("expectedBranches", expected_branches)
+        .with_param("branchIndex", branch_index));
     }
     let expected_certifications: i64 = report.migrated.iter().try_fold(0i64, |total, id| {
         let count = root
@@ -691,11 +693,11 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
         })
         .map_err(storage::database_error)?;
     if certification_index != expected_certifications {
-        return Err(
-            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_3)
-                .with_param("expectedCertifications", expected_certifications)
-                .with_param("certificationIndex", certification_index),
-        );
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_root::CERTIFICATION_INDEX_COUNT_MISMATCH,
+        )
+        .with_param("expectedCertifications", expected_certifications)
+        .with_param("certificationIndex", certification_index));
     }
 
     // 清理队列分流后总量必须守恒，且外部文件条目始终留在根库。
@@ -736,18 +738,18 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
             .map_err(storage::database_error)?;
     }
     if target_cleanup != source_cleanup {
-        return Err(
-            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_4)
-                .with_param("sourceCleanup", source_cleanup)
-                .with_param("targetCleanup", target_cleanup),
-        );
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_root::PENDING_CLEANUP_COUNT_MISMATCH,
+        )
+        .with_param("sourceCleanup", source_cleanup)
+        .with_param("targetCleanup", target_cleanup));
     }
     if root_external != source_external {
-        return Err(
-            AppError::internal(keys::errors::library::schema::split::validate_root::MSG_5)
-                .with_param("sourceExternal", source_external)
-                .with_param("rootExternal", root_external),
-        );
+        return Err(AppError::internal(
+            keys::errors::library::schema::split::validate_root::EXTERNAL_CLEANUP_COUNT_MISMATCH,
+        )
+        .with_param("sourceExternal", source_external)
+        .with_param("rootExternal", root_external));
     }
 
     for failure in &report.failed {
@@ -760,9 +762,9 @@ fn validate_root(root: &Connection, target: &Path, report: &SplitReport) -> Resu
             .map_err(storage::database_error)?;
         if marker.as_deref().map(decode_stored).as_ref() != Some(&failure.reason) {
             return Err(AppError::internal(
-                keys::errors::library::schema::split::validate_root::MSG_6,
+                keys::errors::library::schema::split::validate_root::MIGRATION_FAILURE_MARKER_MISSING,
             )
-            .with_param("value", &failure.artwork_id));
+            .with_param("artworkId", &failure.artwork_id));
         }
     }
     Ok(())
@@ -779,7 +781,7 @@ fn validate_database(connection: &Connection, label: impl Into<UiText>) -> Resul
         })?;
     if integrity != "ok" {
         return Err(AppError::internal(
-            keys::errors::library::schema::split::validate_database::MSG_2,
+            keys::errors::library::schema::split::validate_database::DATABASE_INTEGRITY_CHECK_FAILED,
         )
         .with_text_param("label", &label)
         .with_param("integrity", integrity));
@@ -789,7 +791,7 @@ fn validate_database(connection: &Connection, label: impl Into<UiText>) -> Resul
         .map_err(storage::database_error)?;
     if foreign_keys.exists([]).map_err(storage::database_error)? {
         return Err(AppError::internal(
-            keys::errors::library::schema::split::validate_database::MSG_3,
+            keys::errors::library::schema::split::validate_database::RECORD_ASSOCIATION_CHECK_FAILED,
         )
         .with_text_param("label", &label));
     }
@@ -1461,7 +1463,7 @@ mod tests {
         let target = seeded.directory.path().join("target");
         let error =
             split_v6_repository(&storage::database_path(&seeded.root), &target).unwrap_err();
-        assert!(error.to_string().contains("只接受 v6"), "{error}");
+        assert!(error.contains_key(keys::errors::library::schema::split::split_v6_repository_with_progress::SOURCE_VERSION_MISMATCH), "{error}");
     }
 
     #[test]
@@ -1483,7 +1485,7 @@ mod tests {
         let error =
             split_v6_repository(&storage::database_path(&seeded.root), &target).unwrap_err();
         assert!(
-            error.to_string().contains("记录关联完整性检查失败"),
+            error.contains_key(crate::i18n::keys::errors::library::schema::split::copy_root_tables::RECORD_ASSOCIATION_CHECK_FAILED),
             "{error}"
         );
     }

@@ -207,7 +207,7 @@ pub(crate) fn materialization_chain(
     }
     if chain.last().is_none_or(|node| node.id != history_id) {
         return Err(AppError::internal(
-            keys::errors::history::repository::graph::materialization_chain::MSG_2,
+            keys::errors::history::repository::graph::materialization_chain::SNAPSHOT_DESCENDANT_NOT_ON_CHAIN,
         ));
     }
     Ok(chain)
@@ -234,7 +234,7 @@ pub(crate) fn commit(
     }
     if !matches!(commit.commit_kind, "manual" | "automatic") {
         return Err(AppError::invalid_input(
-            keys::errors::history::repository::graph::commit::MSG_2,
+            keys::errors::history::repository::graph::commit::COMMIT_TYPE_INVALID,
         ));
     }
     storage::validate_sha256(commit.sha256)?;
@@ -255,7 +255,7 @@ pub(crate) fn commit(
     })?;
     if current_head.as_deref() != commit.parent_id {
         return Err(AppError::cancelled(
-            keys::errors::history::repository::graph::commit::MSG_3,
+            keys::errors::history::repository::graph::commit::BRANCH_HEAD_CHANGED,
         ));
     }
     let locked: bool = transaction
@@ -267,7 +267,7 @@ pub(crate) fn commit(
         .map_err(storage::database_error)?;
     if locked {
         return Err(AppError::internal(
-            keys::errors::history::repository::graph::commit::MSG_4,
+            keys::errors::history::repository::graph::commit::BRANCH_HAS_FINAL_ARTIFACT,
         ));
     }
     transaction
@@ -287,14 +287,14 @@ pub(crate) fn commit(
                 commit.commit_kind,
                 commit.created_ms,
                 i64::try_from(commit.logical_size).map_err(|_| AppError::invalid_input(
-                    keys::errors::history::repository::graph::commit::MSG_5
+                    keys::errors::history::repository::graph::commit::ORIGINAL_FILE_SIZE_OUT_OF_RANGE
                 ))?,
                 i64::try_from(commit.chunk_file_size).map_err(|_| AppError::invalid_input(
-                    keys::errors::history::repository::graph::commit::MSG_6
+                    keys::errors::history::repository::graph::commit::STORAGE_BLOCK_FILE_SIZE_OUT_OF_RANGE
                 ))?,
                 commit.sha256.to_ascii_uppercase(),
                 i64::try_from(commit.chunk_count).map_err(|_| AppError::invalid_input(
-                    keys::errors::history::repository::graph::commit::MSG_7
+                    keys::errors::history::repository::graph::commit::STORAGE_BLOCK_COUNT_OUT_OF_RANGE
                 ))?,
                 commit.snapshot_path,
                 Option::<String>::None,
@@ -313,7 +313,7 @@ pub(crate) fn commit(
                 transaction.execute(
                     "INSERT INTO history_edges (child_history_id, parent_history_id, delta_path, delta_size)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![commit.id, parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::commit::MSG_8))?]
+                    params![commit.id, parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::commit::DELTA_FILE_SIZE_OUT_OF_RANGE))?]
                 ).map_err(storage::database_error)?;
             }
             (None, None) if parent_holds_checkpoint => {
@@ -327,7 +327,7 @@ pub(crate) fn commit(
             }
             _ => {
                 return Err(AppError::internal(
-                    keys::errors::history::repository::graph::commit::MSG_9,
+                    keys::errors::history::repository::graph::commit::NON_ROOT_NODE_MISSING_REVERSE_DELTA,
                 ))
             }
         }
@@ -339,7 +339,9 @@ pub(crate) fn commit(
     let (baseline_size, baseline_fingerprint) = match commit.source_baseline {
         Some(baseline) => (
             Some(i64::try_from(baseline.size).map_err(|_| {
-                AppError::invalid_input(keys::errors::history::repository::graph::commit::MSG_10)
+                AppError::invalid_input(
+                    keys::errors::history::repository::graph::commit::WORK_FILE_SIZE_OUT_OF_RANGE,
+                )
             })?),
             baseline.fingerprint,
         ),
@@ -416,7 +418,7 @@ pub(crate) fn commit(
     #[cfg(feature = "headless")]
     if crate::headless::commit_marker() {
         return Err(AppError::cancelled(
-            keys::errors::history::repository::graph::commit::MSG_11,
+            keys::errors::history::repository::graph::commit::COMMIT_CANCELLED,
         ));
     }
     transaction.commit().map_err(storage::database_error)?;
@@ -571,7 +573,7 @@ fn ensure_checkpoint_releasable(connection: &Connection, history_id: &str) -> Re
         .map_err(storage::database_error)?;
     if !alternative {
         return Err(AppError::internal(
-            keys::errors::history::repository::graph::ensure_checkpoint_releasable::MSG_2,
+            keys::errors::history::repository::graph::ensure_checkpoint_releasable::CHECKPOINT_ONLY_ANCESTOR_SNAPSHOT,
         ));
     }
     Ok(())
@@ -685,7 +687,7 @@ pub(crate) fn unmark_checkpoint(
         .map_err(storage::database_error)?;
     if stored.is_none() {
         return Err(AppError::internal(
-            keys::errors::history::repository::graph::unmark_checkpoint::MSG_2,
+            keys::errors::history::repository::graph::unmark_checkpoint::REGISTER_DELTA_STORAGE_FAILED,
         ));
     }
     if let Some(relative) = snapshot_path {
@@ -735,7 +737,7 @@ pub(crate) fn compaction_target(
     })?;
     if parent_id.is_none() || checkpoint || count != 1 {
         return Err(AppError::internal(
-            keys::errors::history::repository::graph::compaction_target::MSG_2,
+            keys::errors::history::repository::graph::compaction_target::NOT_A_COMPACTABLE_NODE,
         ));
     }
     Ok(CompactionTarget {
@@ -809,7 +811,7 @@ pub(crate) fn apply_compaction(
         .map_err(storage::database_error)?;
     transaction.execute(
         "INSERT INTO history_edges (child_history_id, parent_history_id, delta_path, delta_size) VALUES (?1, ?2, ?3, ?4)",
-        params![target.child_id, target.parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::apply_compaction::MSG_2))?]
+        params![target.child_id, target.parent_id, delta_path, i64::try_from(delta_size).map_err(|_| AppError::invalid_input(keys::errors::history::repository::graph::apply_compaction::COMPACTION_DELTA_SIZE_OUT_OF_RANGE))?]
     ).map_err(storage::database_error)?;
     transaction
         .execute("DELETE FROM history_nodes WHERE id = ?1", [&target.node_id])
@@ -912,7 +914,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(rejected.to_string(), "非根历史节点缺少反向增量");
+        assert!(rejected.contains_key(keys::errors::history::repository::graph::commit::NON_ROOT_NODE_MISSING_REVERSE_DELTA), "{rejected}");
     }
 
     /// 提交事务只在调用方给出基线时覆盖工作文件两列：没给就保持原值，给出但读不到

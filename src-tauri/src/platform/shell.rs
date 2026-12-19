@@ -41,7 +41,9 @@ pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<(), AppError> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let directory = path.parent().ok_or_else(|| {
-            AppError::invalid_input(keys::errors::platform::shell::reveal_in_file_manager::MSG_2)
+            AppError::invalid_input(
+                keys::errors::platform::shell::reveal_in_file_manager::INVALID_FILE_PATH,
+            )
         })?;
         Command::new("xdg-open")
             .arg(directory)

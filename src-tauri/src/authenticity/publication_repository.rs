@@ -93,7 +93,7 @@ pub(crate) fn branch_head(
         artwork_id,
         history_id.ok_or_else(|| {
             AppError::internal(
-                keys::errors::authenticity::publication_repository::branch_head::MSG_2,
+                keys::errors::authenticity::publication_repository::branch_head::BRANCH_HAS_NO_HISTORY_NODES,
             )
         })?,
     ))
@@ -137,10 +137,10 @@ pub(crate) fn insert_final_artifact(
                 artifact.created_ms,
             ],
         )
-        .map_err(|error| AppError::internal(keys::errors::authenticity::publication_repository::insert_final_artifact::MSG_2).with_param("error", error))?;
+        .map_err(|error| AppError::internal(keys::errors::authenticity::publication_repository::insert_final_artifact::ENTER_PUBLISHED_STATE_FAILED).with_param("error", error))?;
     if inserted != 1 {
         return Err(AppError::internal(
-            keys::errors::authenticity::publication_repository::insert_final_artifact::MSG_3,
+            keys::errors::authenticity::publication_repository::insert_final_artifact::ASSOCIATE_FINAL_ARTIFACT_FAILED,
         ));
     }
     cleanup::complete(&transaction, &[cleanup_id.to_owned()])?;
@@ -428,7 +428,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM final_artifacts", [], |row| row.get(0))
             .unwrap();
         assert!(
-            error.to_string().contains("待清理文件登记已丢失"),
+            error.contains_key(crate::i18n::keys::errors::cleanup::COMPLETE),
             "{error}"
         );
         assert_eq!(count, 0);
@@ -571,7 +571,9 @@ mod tests {
             .expect("回收站中的作品不应有发布目标");
 
         assert!(
-            error.to_string().contains("分支尚未进入发布状态"),
+            error.contains_key(
+                crate::i18n::keys::errors::authenticity::publication_repository::PUBLICATION_TARGET
+            ),
             "{error}"
         );
     }

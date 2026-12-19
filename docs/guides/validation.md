@@ -21,12 +21,13 @@
   `node tools/ci/check-i18n.mjs` 与 `node tools/ci/check-i18n.mjs --self-test`；搬移中文文案到
   文案表时另跑 `node tools/ci/check-i18n.mjs --migration-audit <base-ref>`，核对旧源码
   （Rust 与前端 TS/TSX）的中文静态片段逐字保留在当前源码或 `zh-CN` 文案表中。
-  `check-i18n.mjs` 同时扫描前端生产源码 AST 中的硬编码中文（字符串、模板字符串、JSX 文本/属性），
+  `check-i18n.mjs`（实现拆在 `tools/ci/i18n/` 下）同时扫描前端生产源码 AST 中的硬编码中文
+  （字符串、模板字符串、JSX 文本/表达式子节点、属性与界面字段）以及未登记的组件内联英文，
   跳过 `console.*`、`diagnosticsLog` 诊断日志与 `throw new Error(...)` 参数；前端新增界面文案必须
   进入 `locales/zh-CN/<module>.json` 并经 `src/shared/i18n` 的 `t()` / `useT()` 引用；`en-US`
   自阶段四起必须与 `zh-CN` 一一对应（缺译文即失败，不再靠中文兜底），`_one` / `_other`
   复数变体只写在 `en-US` 且必须成对。文件级豁免
-  只能登记非界面文案并写明理由（当前见脚本顶部的 `FRONTEND_FILE_EXEMPTIONS`），不得为绕过扫描
+  只能登记非界面文案并写明理由（当前见 `tools/ci/i18n/shared.mjs` 的 `FRONTEND_FILE_EXEMPTIONS`），不得为绕过扫描
   登记界面字符串。`--migration-audit` 与前端 AST 扫描需要 `npm ci` 安装过的 `typescript`；
   `--self-test` 会验证改一个字、占位符错配与未成对复数变体即失败以及前端扫描样本。
 - **前端改动（含 `.test.ts(x)`）必须运行 `npx tsc --noEmit`**（全量约 15 秒）：vitest 用 esbuild
@@ -34,6 +35,15 @@
   错误一直拖到 `npm run build`（tauri 的 `beforeBuildCommand`）才暴露，堵住发布流程。前端测试
   setup（`src/testSetup.ts`）用 `setPreference("zh-CN")` 固定文案语言并在用例后复位，不在用例中
   伪造 `navigator.language`。
+- **多语言测试断言约定**：领域测试不把产品文案当成定位或断言依据。Rust 错误断言用
+  `ErrorCode` / `AppError` / `CommandError` / `UiText` 的 `has_key` / `contains_key`（`cfg(test)`
+  辅助，能递归检查嵌套 `UiText` 参数），确需验证机器生成标题时按语言取
+  `catalog::text_of(locale, key)` 而不是硬编码中文 / 英文 / 日文；只有 `i18n` 模块自身的渲染
+  测试与前端 `catalogSmoke.test.tsx` 保留精确译文快照。前端测试用角色、`t("key")`、
+  ASCII fixture 或 `data-testid` 定位，不写用户可见的产品中文文案（内部解析器异常断言与夹具数据可保留原样）；目标语言冒烟用例在用例内
+  `setPreference(locale)`，按 `UI_LOCALES` 遍历目标语言，断言 `messagesByLocale[locale]` 的表值
+  且不残留源语言，结束后复位；历史页有按 `UI_LOCALES` 遍历的 locale 冒烟，素材板在
+  `catalogSmoke.test.tsx` 里覆盖工具条与页提示的目标语言渲染。
 - 数据库变更使用临时目录与临时 SQLite 文件测试，不读取或修改用户真实仓库。如引入 schema 迁移，迁移 SQL 先在仓库数据库副本上用只读脚本核对效果，再进入 `library/schema/`。
 - 文件提交/恢复测试使用小型确定性样本，重点验证哈希、原子发布、不覆盖和取消边界。
 - `backup` 模块的单元测试含**确定性属性测试**（固定种子随机版本链与随机提交/恢复序列，

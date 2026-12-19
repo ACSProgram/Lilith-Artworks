@@ -44,18 +44,18 @@ pub(crate) fn encode_regions(
     }
     if additional_regions.len() > 8 {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::trustmark::encode_regions::MSG_2,
+            keys::errors::authenticity::trustmark::encode_regions::TOO_MANY_WATERMARK_REGIONS,
         )));
     }
     let (width, height) = image.dimensions();
     if width < 96 || height < 96 {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::trustmark::encode_regions::MSG_3,
+            keys::errors::authenticity::trustmark::encode_regions::IMAGE_TOO_SMALL_FOR_TRUSTMARK,
         )));
     }
     if additional_regions.is_empty() {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::trustmark::encode_regions::MSG_4,
+            keys::errors::authenticity::trustmark::encode_regions::WATERMARK_REGION_REQUIRED,
         )));
     }
     let bounds = region_bounds(width, height, additional_regions)?;
@@ -146,7 +146,7 @@ fn pixel_bounds(
     let height = y1.saturating_sub(y0);
     if width < minimum_size || height < minimum_size {
         return Err(AuthenticityError::InvalidInput(
-            UiText::keyed(keys::errors::authenticity::trustmark::pixel_bounds::MSG_2)
+            UiText::keyed(keys::errors::authenticity::trustmark::pixel_bounds::REGION_TOO_SMALL)
                 .with_param("minimumSize", minimum_size)
                 .with_param("minimumSize2", minimum_size),
         ));

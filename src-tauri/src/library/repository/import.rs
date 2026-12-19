@@ -46,7 +46,7 @@ pub(crate) fn import_artwork_with_locale(
 ) -> Result<String, AppError> {
     if storage::repository_schema_version(root)? != storage::SPLIT_SCHEMA_VERSION {
         return Err(AppError::repository_invalid(
-            keys::errors::library::repository::import::import_artwork::MSG_5,
+            keys::errors::library::repository::import::import_artwork::REPOSITORY_NOT_SPLIT_FORMAT,
         ));
     }
     let metadata = fs::metadata(directory).map_err(|error| {
@@ -59,11 +59,11 @@ pub(crate) fn import_artwork_with_locale(
         ));
     }
     let directory = directory.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::library::repository::import::import_artwork::MSG_2)
+        AppError::io(keys::errors::library::repository::import::import_artwork::ACCESS_SELECTED_FOLDER_FAILED)
             .with_param("error", error)
     })?;
     let directory_value = crate::platform::path::display_path(&directory);
-    storage::validate_storage_root_candidate(root, &directory_value, "导入")?;
+    storage::validate_storage_root_candidate(root, &directory_value, keys::common::label::IMPORT)?;
     ensure_not_repository(directory.as_path())?;
 
     let entries = read_entries(&directory)?;
@@ -85,11 +85,11 @@ pub(crate) fn import_artwork_with_locale(
     }
     if looks_like_legacy_artwork(&entries) {
         return Err(AppError::internal(
-            keys::errors::library::repository::import::import_artwork::MSG_3,
+            keys::errors::library::repository::import::import_artwork::FOLDER_FROM_OLDER_REPOSITORY,
         ));
     }
     Err(AppError::internal(
-        keys::errors::library::repository::import::import_artwork::MSG_4,
+        keys::errors::library::repository::import::import_artwork::FOLDER_NEITHER_EMPTY_NOR_DATABASE,
     ))
 }
 
@@ -152,8 +152,10 @@ fn artwork_title(directory: &Path) -> Result<String, AppError> {
             AppError::internal(keys::errors::library::repository::import::ARTWORK_TITLE)
         })?;
     storage::validate_title(name, keys::common::label::ARTWORK_TITLE).map_err(|error| {
-        AppError::internal(keys::errors::library::repository::import::artwork_title::MSG_2)
-            .with_text_param("error", error.text())
+        AppError::internal(
+            keys::errors::library::repository::import::artwork_title::FOLDER_NAME_INVALID_TITLE,
+        )
+        .with_text_param("error", error.text())
     })?;
     Ok(name.trim().to_owned())
 }
@@ -517,7 +519,7 @@ fn ensure_consistent_artwork(connection: &Connection, artwork_id: &str) -> Resul
         .map_err(storage::database_error)?;
     if statement.exists([]).map_err(storage::database_error)? {
         return Err(AppError::internal(
-            keys::errors::library::repository::import::ensure_consistent_artwork::MSG_2,
+            keys::errors::library::repository::import::ensure_consistent_artwork::RECORD_ASSOCIATION_VERIFY_FAILED,
         ));
     }
     Ok(())
@@ -559,7 +561,7 @@ pub(crate) fn ensure_distinct_location(
         || existing_key.starts_with(&format!("{candidate_key}{separator}"))
     {
         return Err(AppError::conflict(
-            keys::errors::library::repository::import::ensure_distinct_location::MSG_2,
+            keys::errors::library::repository::import::ensure_distinct_location::ARTWORK_LOCATIONS_NESTED,
         )
         .with_param("artworkId", artwork_id)
         .with_param("existingId", existing_id));
@@ -819,7 +821,12 @@ mod tests {
 
         // 同一个作品库不能被认领两次。
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
-        assert!(error.to_string().contains("已有相同 ID"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::WRITE_CLAIM_ROWS
+            ),
+            "{error}"
+        );
         assert_eq!(artwork_count(&fixture.root), 2);
     }
 
@@ -887,12 +894,18 @@ mod tests {
             &database,
         );
 
-        assert!(error.to_string().contains("新建作品数据库失败"), "{error}");
         assert!(
-            error.to_string().contains("无法清理新建的作品数据库"),
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::NEW_ARTWORK_FAILED
+            ),
             "{error}"
         );
-        assert!(error.to_string().contains("请手动删除"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::DISCARD_HALF_BUILT_DATABASE
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -903,7 +916,7 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("旧版本"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::library::repository::import::import_artwork::FOLDER_FROM_OLDER_REPOSITORY), "{error}");
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
@@ -915,7 +928,7 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("未做任何改动"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::library::repository::import::import_artwork::FOLDER_NEITHER_EMPTY_NOR_DATABASE), "{error}");
         assert_eq!(artwork_count(&fixture.root), 1);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
     }
@@ -928,7 +941,12 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("作品仓库"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::ENSURE_NOT_REPOSITORY
+            ),
+            "{error}"
+        );
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
@@ -945,7 +963,12 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("缺少身份记录"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::MISSING_ARTWORK_META
+            ),
+            "{error}"
+        );
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
@@ -971,7 +994,12 @@ mod tests {
         let error = import_artwork(&fixture.root, Some(&fixture.artwork_id), &directory, false)
             .unwrap_err();
 
-        assert!(error.to_string().contains("最底层节点"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::tree::ENSURE_GROUP_PARENT
+            ),
+            "{error}"
+        );
         assert_eq!(artwork_count(&fixture.root), 1);
         assert!(!directory.join(storage::ARTWORK_DATABASE_NAME).exists());
     }
@@ -988,7 +1016,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let error = import_artwork(&fixture.root, None, &nested, false).unwrap_err();
 
-        assert!(error.to_string().contains("嵌套"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::library::repository::import::ensure_distinct_location::ARTWORK_LOCATIONS_NESTED), "{error}");
         assert_eq!(artwork_count(&fixture.root), 2);
         assert!(!nested.join(storage::ARTWORK_DATABASE_NAME).exists());
     }
@@ -1010,7 +1038,12 @@ mod tests {
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
-        assert!(error.to_string().contains("其他作品的分支"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::ENSURE_CONSISTENT_ARTWORK
+            ),
+            "{error}"
+        );
         assert_eq!(artwork_count(&fixture.root), 1);
     }
 
@@ -1027,7 +1060,7 @@ mod tests {
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
 
         assert!(
-            error.to_string().contains("正在被另一个仓库使用"),
+            error.contains_key(crate::i18n::keys::errors::repository_lock::ARTWORK_BUSY),
             "导入必须按作品根锁立即拒绝：{error}"
         );
         assert_eq!(artwork_count(&fixture.root), 1);
@@ -1131,7 +1164,12 @@ mod tests {
         let database = directory.join(storage::ARTWORK_DATABASE_NAME);
         // 同一个作品 ID 已在仓库里：认领会被拒绝，但这时作品库已经被打开过。
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
-        assert!(error.to_string().contains("已有相同 ID"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::WRITE_CLAIM_ROWS
+            ),
+            "{error}"
+        );
         assert!(
             !sidecar_path(&database, "-wal").exists(),
             "被拒绝的认领不能留下 -wal"
@@ -1195,7 +1233,7 @@ mod tests {
         fs::create_dir_all(&candidate).unwrap();
         let error = import_artwork(&root, None, &candidate, false).unwrap_err();
         assert!(
-            error.to_string().contains("每作品一库"),
+            error.contains_key(crate::i18n::keys::errors::library::repository::import::import_artwork::REPOSITORY_NOT_SPLIT_FORMAT),
             "v6 仓库必须先要求升级：{error}"
         );
         assert_class(error, CommandErrorKind::Repository, "repository_invalid");
@@ -1214,7 +1252,12 @@ mod tests {
             .unwrap();
         drop(connection);
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
-        assert!(error.to_string().contains("格式标识不匹配"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::READ_ARTWORK_IDENTITY
+            ),
+            "{error}"
+        );
         assert_class(error, CommandErrorKind::Repository, "repository_invalid");
 
         for (version, needle) in [(6, "尚未升级"), (8, "更新版本")] {
@@ -1248,7 +1291,12 @@ mod tests {
         import_artwork(&fixture.root, None, &directory, false).unwrap();
 
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
-        assert!(error.to_string().contains("已有相同 ID"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::WRITE_CLAIM_ROWS
+            ),
+            "{error}"
+        );
         assert_class(error, CommandErrorKind::Conflict, "conflict");
 
         // 文件夹仍登记在第一个作品名下，里面却换成了另一个作品的作品库。
@@ -1256,9 +1304,9 @@ mod tests {
         replace_database_identity(&directory, &intruder);
         let error = import_artwork(&fixture.root, None, &directory, false).unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains(&format!("已被作品 {artwork_id} 使用")),
+            error.contains_key(
+                crate::i18n::keys::errors::library::repository::import::ENSURE_DISTINCT_LOCATION
+            ),
             "{error}"
         );
         assert_class(error, CommandErrorKind::Conflict, "conflict");
@@ -1268,7 +1316,7 @@ mod tests {
         let nested = outer.join("nested");
         fs::create_dir_all(&nested).unwrap();
         let error = import_artwork(&fixture.root, None, &nested, false).unwrap_err();
-        assert!(error.to_string().contains("嵌套"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::library::repository::import::ensure_distinct_location::ARTWORK_LOCATIONS_NESTED), "{error}");
         assert_class(error, CommandErrorKind::Conflict, "conflict");
     }
 }

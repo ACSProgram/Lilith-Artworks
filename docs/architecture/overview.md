@@ -260,16 +260,25 @@ WebView 级别的整页刷新快捷键（F5 / `Ctrl+R`）由 `src/app/webviewSho
   （Rust `Locale::ALL`、前端 `UI_LOCALES`、守门脚本 `LANGUAGES`、`locales/` 目录四处的口径与
   比对规则见 `docs/guides/i18n.md`），简体中文、English 与 日本語 已全部落地；前端测试 setup
   （`src/testSetup.ts`）通过 `setPreference(SOURCE_LOCALE)` 固定语言并在用例后复位。
-  `check-i18n.mjs` 对前端生产源码（排除测试与 `src/testSetup.ts`）做 AST 中文扫描，跳过
-  `console.*`、`diagnosticsLog` 诊断日志与 `throw new Error(...)` 参数，并扫描 JSX 文本与
-  `aria-label` / `title` / `placeholder` / `alt` 里未登记的英文单词；文件级例外仅登记
-  `shared/diagnostics.ts`（日志保持中文）与 `pin-board/rendererGpu.ts`（WGSL 着色器注释字符串），
-  理由写在脚本中；前端 key 字面量引用计数同时参与搬运审计与未使用 key 报表；登记为复数的语言
-  （目前只有 `en-US`）中任何 `_one` / `_other` 变体必须成对出现，否则守门失败。链式错误通过
-  `with_param` 传入的嵌套 `UiText` / `AppError` 目前按 `Display`（源语言）字符串化，目标语言界面
-  下内嵌错误详情仍会显示中文；这是已知债务，收口范围见 `docs/planning/todo.md`。无头入口的交互检查点
-  与进度阶段 id 使用稳定 ASCII 键（见 `docs/guides/validation.md`），日志与旧客户端兼容字段
-  保持中文渲染。
+  `check-i18n.mjs`（实现拆在 `tools/ci/i18n/` 下多个模块）对前端生产源码（排除测试与
+  `src/testSetup.ts`）做 AST 中文扫描，跳过 `console.*`、`diagnosticsLog` 诊断日志与
+  `throw new Error(...)` 参数，并扫描 JSX 文本与表达式子节点、`aria-label` / `title` /
+  `placeholder` / `alt` 以及 `.ts/.tsx` 界面字段（`label` / `title` / `description` /
+  `message` / `placeholder` / `alt` / `summary` / `hint`）里未登记的英文单词；文件级例外仅
+  登记非界面文案并写明理由（当前包括 `shared/diagnostics.ts`、`repositoryTestSupport.ts`、
+  `authenticity/testSupport.tsx` 与 `pin-board/rendererGpu.ts`），理由写在脚本中；前端 key
+  字面量引用计数只统计真正存在于源语言表的 key，同时参与搬运审计与未使用 key 报表；登记为
+  复数的语言（目前只有 `en-US`）中任何 `_one` / `_other` 变体必须成对出现，否则守门失败。
+  错误、进度、报表、持久化失败文本、`ChunkFileError` / `format::container::ContainerError`
+  诊断与无头 CLI 文案统一走 keyed `UiText`；嵌套子 `UiText` / `AppError` 经 `with_text_param`
+  保留结构并按当前语言渲染，普通参数值以 `i18n:v1:` 开头时写入前转义为字面量；顶层查不到
+  key 时 Rust `catalog::text` 与前端生产入口（`translate` / `T` / `translateUiText`）都回落
+  安全占位 `errors.common.unknown`，不把内部 key 路径显示给用户（嵌套参数的未知 key 按共享
+  渲染向量约定保留 key 本身），原始 key 只留在纯渲染测试入口。
+  尚未处理的多语言后续项（默认标题数据库语言标记、语言包生成器、持久化 key 别名框架、
+  系统语言热切换监听、多语言全量页面截图基线等）见 `docs/planning/todo.md`；无头入口的交互
+  检查点与进度阶段 id 使用稳定 ASCII 键（见 `docs/guides/validation.md`），日志与旧客户端
+  兼容字段保持中文渲染。
 - 命令注册表集中在 `app/command_registry.rs` 的 `handler()` 中按领域分组列出全部命令，`lib.rs`
   只把它交给 `invoke_handler`；Tauri 的 `generate_handler!` 需要编译期函数列表，因此这里是一张
   静态表，不是运行时注册。

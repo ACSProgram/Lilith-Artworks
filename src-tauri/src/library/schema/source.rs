@@ -51,7 +51,7 @@ pub(crate) fn prepare_v6_source(
     source
         .backup(rusqlite::MAIN_DB, working_copy, None)
         .map_err(|error| {
-            AppError::internal(keys::errors::library::schema::source::prepare_v6_source::MSG_2)
+            AppError::internal(keys::errors::library::schema::source::prepare_v6_source::CREATE_UPGRADE_COPY_FAILED)
                 .with_param("error", error)
         })?;
     drop(source);
@@ -61,7 +61,7 @@ pub(crate) fn prepare_v6_source(
     let migrated = repository_version(&copy)?;
     if migrated != SCHEMA_VERSION {
         return Err(AppError::internal(
-            keys::errors::library::schema::source::prepare_v6_source::MSG_3,
+            keys::errors::library::schema::source::prepare_v6_source::UPGRADE_COPY_INCOMPLETE,
         )
         .with_param("migrated", migrated)
         .with_param("SCHEMA_VERSION", SCHEMA_VERSION));

@@ -39,12 +39,10 @@ impl DatabaseFingerprint {
         let (wal_bytes, wal_modified_ms) = match fs::metadata(&wal) {
             Ok(metadata) => (Some(metadata.len()), modified_ms(&metadata)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-            Err(error) => {
-                return Err(AppError::io(
-                    keys::errors::library::upgrade::fingerprint::capture::MSG_2,
-                )
-                .with_param("error", error))
-            }
+            Err(error) => return Err(AppError::io(
+                keys::errors::library::upgrade::fingerprint::capture::READ_SIDECAR_METADATA_FAILED,
+            )
+            .with_param("error", error)),
         };
         Ok(Self {
             database_bytes: metadata.len(),
@@ -80,17 +78,19 @@ impl PayloadFingerprint {
         }
         let mut artworks = BTreeMap::new();
         let entries = fs::read_dir(&directory).map_err(|error| {
-            AppError::io(keys::errors::library::upgrade::fingerprint::capture::MSG_3)
+            AppError::io(keys::errors::library::upgrade::fingerprint::capture::READ_ARTWORK_FOLDER_MANIFEST_FAILED)
                 .with_param("error", error)
         })?;
         for entry in entries {
             let entry = entry.map_err(|error| {
-                AppError::io(keys::errors::cleanup::collect_scan_files::MSG_2)
+                AppError::io(keys::errors::cleanup::collect_scan_files::READ_ARTWORK_ENTRY_FAILED)
                     .with_param("error", error)
             })?;
             let file_type = entry.file_type().map_err(|error| {
-                AppError::io(keys::errors::cleanup::collect_scan_files::MSG_3)
-                    .with_param("error", error)
+                AppError::io(
+                    keys::errors::cleanup::collect_scan_files::READ_ARTWORK_ENTRY_TYPE_FAILED,
+                )
+                .with_param("error", error)
             })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if file_type.is_dir() {
@@ -100,7 +100,7 @@ impl PayloadFingerprint {
             } else if file_type.is_file() && !is_database_file(&name) {
                 add_file(
                     entry.metadata().map_err(|error| {
-                        AppError::io(keys::errors::library::upgrade::fingerprint::capture::MSG_4)
+                        AppError::io(keys::errors::library::upgrade::fingerprint::capture::READ_ARTWORK_ENTRY_METADATA_FAILED)
                             .with_param("error", error)
                     })?,
                     artworks.entry(String::new()).or_default(),
@@ -140,11 +140,11 @@ fn scan_payload_directory(
     })?;
     for entry in entries {
         let entry = entry.map_err(|error| {
-            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_2)
+            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::READ_ARTWORK_DATA_ENTRY_FAILED)
                 .with_param("error", error)
         })?;
         let file_type = entry.file_type().map_err(|error| {
-            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_3)
+            AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::READ_ARTWORK_DATA_ENTRY_TYPE_FAILED)
                 .with_param("error", error)
         })?;
         if file_type.is_dir() {
@@ -155,7 +155,7 @@ fn scan_payload_directory(
                 add_file(
                     entry
                         .metadata()
-                        .map_err(|error| AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::MSG_4).with_param("error", error))?,
+                        .map_err(|error| AppError::io(keys::errors::library::upgrade::fingerprint::scan_payload_directory::READ_ARTWORK_DATA_METADATA_FAILED).with_param("error", error))?,
                     fingerprint,
                 );
             }

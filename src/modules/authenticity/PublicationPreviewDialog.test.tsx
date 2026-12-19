@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PublicationPreviewDialog } from "./PublicationPreviewDialog";
@@ -22,16 +23,16 @@ describe("PublicationPreviewDialog", () => {
   it("preserves the numeric zoom while switching between the export and original images", async () => {
     render(<PublicationPreviewDialog preview={publicationPreview} busy={false} cancelling={false} onRequestTile={async () => publicationPreview.image} onBack={vi.fn()} onCancel={vi.fn()} onPublish={vi.fn()} />);
 
-    fireEvent.click(screen.getByTitle("放大"));
-    expect(screen.getByTitle("按原始像素显示（100% 为 1:1）").textContent).toBe("110%");
+    fireEvent.click(screen.getByTitle(t("authenticity.preview.zoom-in")));
+    expect(screen.getByTitle(t("authenticity.preview.actual-size")).textContent).toBe("110%");
 
-    fireEvent.click(screen.getByTitle("显示原图"));
-    await waitFor(() => expect((screen.getByTitle("显示压缩预览") as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByTitle("按原始像素显示（100% 为 1:1）").textContent).toBe("110%");
+    fireEvent.click(screen.getByTitle(t("authenticity.preview.show-original")));
+    await waitFor(() => expect((screen.getByTitle(t("authenticity.preview.show-compressed")) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTitle(t("authenticity.preview.actual-size")).textContent).toBe("110%");
 
-    fireEvent.click(screen.getByTitle("显示压缩预览"));
-    await waitFor(() => expect((screen.getByTitle("显示原图") as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByTitle("按原始像素显示（100% 为 1:1）").textContent).toBe("110%");
+    fireEvent.click(screen.getByTitle(t("authenticity.preview.show-compressed")));
+    await waitFor(() => expect((screen.getByTitle(t("authenticity.preview.show-original")) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTitle(t("authenticity.preview.actual-size")).textContent).toBe("110%");
   });
 
   it("positions the high-resolution tile with inline geometry", async () => {
@@ -71,8 +72,8 @@ describe("PublicationPreviewDialog", () => {
     const onCancel = vi.fn();
     render(<PublicationPreviewDialog preview={publicationPreview} busy cancelling={false} onRequestTile={async () => publicationPreview.image} onBack={vi.fn()} onCancel={onCancel} onPublish={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "取消签名" }));
+    fireEvent.click(screen.getByRole("button", { name: t("authenticity.preview.cancel-signing") }));
     expect(onCancel).toHaveBeenCalledOnce();
-    expect(screen.getByText("正在写入 C2PA；时间戳服务最长等待 30 秒。")).toBeTruthy();
+    expect(screen.getByText(t("authenticity.preview.publishing-status"))).toBeTruthy();
   });
 });

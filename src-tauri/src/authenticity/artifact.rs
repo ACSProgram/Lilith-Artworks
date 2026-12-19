@@ -34,7 +34,7 @@ pub(crate) fn store_final_artifact(
         ));
     }
     let source = source.canonicalize().map_err(|error| {
-        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::MSG_2)
+        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::ACCESS_FINAL_ARTIFACT_FAILED)
             .with_param("error", error)
     })?;
     storage::ensure_outside_repository(root, &source, keys::common::label::FINAL_ARTIFACT)?;
@@ -44,24 +44,28 @@ pub(crate) fn store_final_artifact(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let media_type = image_media_type(&extension).ok_or_else(|| {
-        AppError::internal(keys::errors::authenticity::artifact::store_final_artifact::MSG_3)
+        AppError::internal(
+            keys::errors::authenticity::artifact::store_final_artifact::UNSUPPORTED_ARTIFACT_FORMAT,
+        )
     })?;
     let artifact_id = storage::new_id();
     let (artwork_id, _) = publication_repository::branch_head(handle, branch_id)?;
     if artwork_id != handle.artwork_id() {
         return Err(AppError::internal(
-            keys::errors::authenticity::artifact::store_final_artifact::MSG_4,
+            keys::errors::authenticity::artifact::store_final_artifact::BRANCH_NOT_IN_CURRENT_ARTWORK,
         ));
     }
     let artifact_directory = publication_repository::final_artifact_directory(handle, branch_id);
     fs::create_dir_all(&artifact_directory).map_err(|error| {
-        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::MSG_5)
+        AppError::io(keys::errors::authenticity::artifact::store_final_artifact::CREATE_ARTIFACT_FOLDER_FAILED)
             .with_param("error", error)
     })?;
     let final_path = artifact_directory.join(format!("{artifact_id}.{extension}"));
     let staged = stage_copy_with_sha256(&source, &artifact_directory).map_err(|error| {
-        AppError::internal(keys::errors::authenticity::artifact::store_final_artifact::MSG_6)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::authenticity::artifact::store_final_artifact::SAVE_FINAL_ARTIFACT_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let source_sha256 = staged.sha256.clone();
     let byte_size = staged.bytes;

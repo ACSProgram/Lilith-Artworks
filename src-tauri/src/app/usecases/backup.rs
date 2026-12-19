@@ -663,8 +663,14 @@ mod tests {
         let error = result.expect_err("已取消的检查点释放必须失败");
         assert_eq!(error.kind, CommandErrorKind::Cancelled);
         assert_eq!(error.code, "cancelled");
-        assert_eq!(error.message, "检查点操作已取消");
-        assert!(!error.message.contains("无法读取"));
+        assert!(
+            error.contains_key(keys::errors::app::usecases::backup::CHECKPOINT_CANCELLED),
+            "{error:?}"
+        );
+        assert!(
+            !error.contains_key(keys::errors::backup::restore::CHAIN_SNAPSHOT_UNREADABLE),
+            "{error:?}"
+        );
         assert!(
             history::load_node(
                 &storage::ArtworkHandle::for_test(&root, &artwork_id),
@@ -697,13 +703,19 @@ mod tests {
             set_checkpoint(context, &artwork_id, &checkpoint_id, false)
         });
         let error = result.expect_err("快照损坏时不能释放检查点");
-        assert_eq!(error.kind, CommandErrorKind::Io, "{}", error.message);
+        assert_eq!(error.kind, CommandErrorKind::Io, "{error:?}");
         assert!(
-            error.message.contains("无法读取"),
-            "真正的读失败应保留原文：{}",
-            error.message
+            error.contains_key(keys::errors::backup::restore::CHAIN_FAILURE),
+            "{error:?}"
         );
-        assert_ne!(error.message, "检查点操作已取消");
+        assert!(
+            error.contains_key(keys::errors::backup::restore::CHAIN_SNAPSHOT_UNREADABLE),
+            "{error:?}"
+        );
+        assert!(
+            !error.contains_key(keys::errors::app::usecases::backup::CHECKPOINT_CANCELLED),
+            "{error:?}"
+        );
     }
 
     /// 用户在恢复过程中取消：错误必须是中性的取消文案，不能把取消说成读失败，
@@ -735,7 +747,10 @@ mod tests {
         let error = result.expect_err("已取消的恢复必须失败");
         assert_eq!(error.kind, CommandErrorKind::Cancelled);
         assert_eq!(error.code, "cancelled");
-        assert_eq!(error.message, "恢复已取消");
+        assert!(
+            error.contains_key(keys::errors::app::usecases::backup::RESTORE_CANCELLED),
+            "{error:?}"
+        );
         assert!(!Path::new(&output).exists(), "取消的恢复不得留下输出文件");
     }
 

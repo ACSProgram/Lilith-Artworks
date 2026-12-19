@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RepositoryBackupRun } from "./types";
@@ -56,7 +57,7 @@ const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 vi.mock("./WindowTitleBar", () => ({
   WindowTitleBar: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
-    <button type="button" onClick={onOpenSettings}>打开设置</button>
+    <button type="button" onClick={onOpenSettings}>open-settings</button>
   ),
 }));
 vi.mock("../modules/history/HistoryModule", () => ({
@@ -113,8 +114,8 @@ describe("App backup page", () => {
   async function openBackupPage() {
     render(<App />);
     await screen.findByRole("treeitem", { name: /Repository artwork/ });
-    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "备份" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.nav.backup") }));
   }
 
   function readyRepository() {
@@ -136,13 +137,18 @@ describe("App backup page", () => {
     dialog.open.mockResolvedValue("C:\\backups");
 
     await openBackupPage();
-    fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.backup.create") }));
 
     await waitFor(() => {
       expect(appApi.createRepositoryBackup).toHaveBeenCalledWith("C:\\backups", []);
     });
-    expect(await screen.findByText(/备份已校验：4 个文件、2 个历史节点/)).toBeTruthy();
-    expect(await screen.findByText("最近一次结果")).toBeTruthy();
+    expect(await screen.findByText(t("app.backup-maint.validated", {
+      files: 4,
+      nodes: 2,
+      details: "",
+      path: "C:\\backups\\Lilith-Artworks-backup-1\\repository",
+    }))).toBeTruthy();
+    expect(await screen.findByText(t("settings.backup.last-result"))).toBeTruthy();
     expect(screen.getAllByText(/Lilith-Artworks-backup-1/).length).toBeGreaterThan(0);
   });
 
@@ -161,7 +167,7 @@ describe("App backup page", () => {
 
     await openBackupPage();
 
-    expect(await screen.findByText("最近一次结果")).toBeTruthy();
+    expect(await screen.findByText(t("settings.backup.last-result"))).toBeTruthy();
     expect(screen.getAllByText(/Lilith-Artworks-backup-persisted/).length).toBeGreaterThan(0);
     expect(appApi.getLastRepositoryBackupRun).toHaveBeenCalled();
   });
@@ -179,7 +185,7 @@ describe("App backup page", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("仓库需要升级")).toBeTruthy();
+    expect(await screen.findByText(t("app.startup.heading.upgrade-required"))).toBeTruthy();
     expect(appApi.getLastRepositoryBackupRun).not.toHaveBeenCalled();
   });
 
@@ -199,10 +205,10 @@ describe("App backup page", () => {
     });
 
     await openBackupPage();
-    fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.backup.create") }));
 
-    expect(await screen.findByText(/并清理了 2 个上次备份残留的临时文件夹/)).toBeTruthy();
-    expect(screen.getByText(/1 个备份临时文件夹未能清理/)).toBeTruthy();
+    expect(await screen.findByText(t("app.backup-maint.reclaimed", { count: 2 }), { exact: false })).toBeTruthy();
+    expect(screen.getByText(t("app.backup-maint.reclaim-failed", { count: 1 }), { exact: false })).toBeTruthy();
   });
 
   it("shows repository backup progress and exposes cancellation", async () => {
@@ -262,11 +268,11 @@ describe("App backup page", () => {
     dialog.open.mockResolvedValue("C:\\backups");
 
     await openBackupPage();
-    fireEvent.click(await screen.findByRole("button", { name: "创建备份" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("settings.backup.create") }));
 
-    expect(await screen.findByText("正在复制仓库文件")).toBeTruthy();
+    expect(await screen.findByText(t("progress.backup.copying-files"))).toBeTruthy();
     expect(screen.getByText("50.0%")).toBeTruthy();
-    fireEvent.click(screen.getAllByRole("button", { name: "取消当前操作" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: t("app.operation.cancel-aria") })[0]);
     await waitFor(() => expect(appApi.cancelBackupOperation).toHaveBeenCalledWith("startup-backup-operation"));
 
     await act(async () => {

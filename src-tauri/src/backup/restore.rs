@@ -67,7 +67,8 @@ pub(crate) fn restore(
     let export_started = Instant::now();
     ensure_not_cancelled(cancel)?;
     let mut output_temp = NamedTempFile::new_in(output_parent).map_err(|error| {
-        AppError::io(keys::errors::backup::restore::restore::MSG_2).with_param("error", error)
+        AppError::io(keys::errors::backup::restore::restore::CREATE_RESTORE_OUTPUT_FAILED)
+            .with_param("error", error)
     })?;
     let logical_size = layout.logical_size();
     progress(keys::progress::restore::EXPORTING, 0, logical_size);
@@ -80,14 +81,17 @@ pub(crate) fn restore(
         layout
             .copy_original(&mut reader, output_temp.as_file_mut(), &task)
             .map_err(|error| {
-                AppError::internal(keys::errors::backup::restore::restore::MSG_3)
-                    .with_text_param("error", &error.text())
+                AppError::internal(
+                    keys::errors::backup::restore::restore::EXPORT_RESTORED_FILE_FAILED,
+                )
+                .with_text_param("error", &error.text())
             })?;
     }
     let export_ms = export_started.elapsed().as_millis();
     let sync_started = Instant::now();
     output_temp.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::restore::MSG_4).with_param("error", error)
+        AppError::internal(keys::errors::backup::restore::restore::FLUSH_RESTORED_FILE_FAILED)
+            .with_param("error", error)
     })?;
     let sync_ms = sync_started.elapsed().as_millis();
     let output_bytes = output_temp
@@ -98,8 +102,8 @@ pub(crate) fn restore(
     ensure_not_cancelled(cancel)?;
     let publish_started = Instant::now();
     output_temp.persist_noclobber(&output).map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::restore::MSG_5)
-            .with_param("value", error.error)
+        AppError::internal(keys::errors::backup::restore::restore::PUBLISH_RESTORED_FILE_FAILED)
+            .with_param("error", error.error)
     })?;
     let publish_ms = publish_started.elapsed().as_millis();
     log::info!(
@@ -209,8 +213,10 @@ pub(crate) fn extract_node_thumbnail(
             .with_param("error", error)
     })?;
     let mut materialized = NamedTempFile::new_in(&temp_directory).map_err(|error| {
-        AppError::io(keys::errors::backup::restore::extract_node_thumbnail::MSG_2)
-            .with_param("error", error)
+        AppError::io(
+            keys::errors::backup::restore::extract_node_thumbnail::CREATE_THUMBNAIL_TEMP_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let logical_size = layout.logical_size();
     progress(keys::progress::restore::PREPARING_CONTENT, 0, logical_size);
@@ -227,13 +233,17 @@ pub(crate) fn extract_node_thumbnail(
         layout
             .copy_original(&mut reader, materialized.as_file_mut(), &task)
             .map_err(|error| {
-                AppError::io(keys::errors::backup::restore::extract_node_thumbnail::MSG_3)
-                    .with_text_param("error", &error.text())
+                AppError::io(
+                    keys::errors::backup::restore::extract_node_thumbnail::READ_NODE_CONTENT_FAILED,
+                )
+                .with_text_param("error", &error.text())
             })?;
     }
     materialized.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::extract_node_thumbnail::MSG_4)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::backup::restore::extract_node_thumbnail::FLUSH_THUMBNAIL_TEMP_FAILED,
+        )
+        .with_param("error", error)
     })?;
     ensure_not_cancelled(cancel)?;
     progress(keys::progress::restore::EXTRACTING_THUMBNAIL, 0, 1);
@@ -300,8 +310,10 @@ fn write_reverse_delta(
     let delta_relative = handle.logical_path(&delta_final)?;
     let mut delta_temp =
         NamedTempFile::new_in(artwork_directory.join("temp")).map_err(|error| {
-            AppError::io(keys::errors::backup::restore::write_reverse_delta::MSG_2)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::restore::write_reverse_delta::CREATE_DELTA_TEMP_FAILED,
+            )
+            .with_param("error", error)
         })?;
     // 增量只写父版本相对子版本变化的块，用父文件大小做总量会让进度永远停在低位；
     // 因此总量取本次真正要复制的载荷字节，至少为 1 以免出现零分母。
@@ -325,12 +337,12 @@ fn write_reverse_delta(
                 &task,
             )
             .map_err(|error| {
-                AppError::internal(keys::errors::backup::restore::write_reverse_delta::MSG_3)
+                AppError::internal(keys::errors::backup::restore::write_reverse_delta::REBUILD_REVERSE_DELTA_FAILED)
                     .with_text_param("error", &error.text())
             })?;
     }
     delta_temp.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::write_reverse_delta::MSG_4)
+        AppError::internal(keys::errors::backup::restore::write_reverse_delta::FLUSH_DELTA_FAILED)
             .with_param("error", error)
     })?;
     ensure_not_cancelled(cancel)?;
@@ -338,7 +350,7 @@ fn write_reverse_delta(
         .as_file()
         .metadata()
         .map_err(|error| {
-            AppError::io(keys::errors::backup::restore::write_reverse_delta::MSG_5)
+            AppError::io(keys::errors::backup::restore::write_reverse_delta::READ_DELTA_SIZE_FAILED)
                 .with_param("error", error)
         })?
         .len();
@@ -348,8 +360,10 @@ fn write_reverse_delta(
     delta_temp
         .persist_noclobber(&delta_final)
         .map_err(|error| {
-            AppError::internal(keys::errors::backup::restore::write_reverse_delta::MSG_6)
-                .with_param("value", error.error)
+            AppError::internal(
+                keys::errors::backup::restore::write_reverse_delta::PUBLISH_DELTA_FAILED,
+            )
+            .with_param("error", error.error)
         })?;
     Ok((delta_relative, delta_size))
 }
@@ -375,41 +389,39 @@ struct ChainFailure {
     culprit: Option<String>,
     issue: history::NodeVerifyIssue,
     /// 跟在节点 id 后面的一句说明，例如「的备份文件（恢复链 delta）已丢失（…）」。
-    detail: String,
+    detail: UiText,
 }
 
 impl ChainFailure {
-    fn confirmed(
-        node_id: &str,
-        issue: history::NodeVerifyIssue,
-        detail: impl std::fmt::Display,
-    ) -> Self {
+    fn confirmed(node_id: &str, issue: history::NodeVerifyIssue, detail: UiText) -> Self {
         Self {
             culprit: Some(node_id.to_owned()),
             issue,
-            detail: detail.to_string(),
+            detail,
         }
     }
 
     /// 链本身不成立（数据结构问题），归不到具体节点。
-    fn unknown(detail: impl std::fmt::Display) -> Self {
+    fn unknown_text(detail: UiText) -> Self {
         Self {
             culprit: None,
             issue: history::NodeVerifyIssue::Damaged,
-            detail: detail.to_string(),
+            detail,
         }
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self) -> UiText {
         describe_failure(self.culprit.as_deref(), &self.detail)
     }
 }
 
-/// 把「哪个节点、坏在哪」拼成人读的一句；`culprit` 为空表示链本身不成立。
-fn describe_failure(culprit: Option<&str>, detail: &str) -> String {
+/// 把「哪个节点、坏在哪」拼成一条 keyed 文案；`culprit` 为空表示链本身不成立。
+fn describe_failure(culprit: Option<&str>, detail: &UiText) -> UiText {
     match culprit {
-        Some(id) => format!("历史节点 {id} {detail}"),
-        None => detail.to_owned(),
+        Some(id) => UiText::keyed(keys::errors::backup::restore::CHAIN_FAILURE_NODE)
+            .with_param("id", id)
+            .with_text_param("detail", detail),
+        None => detail.clone(),
     }
 }
 
@@ -417,13 +429,13 @@ fn describe_failure(culprit: Option<&str>, detail: &str) -> String {
 impl From<ChainFailure> for AppError {
     fn from(failure: ChainFailure) -> Self {
         AppError::io(keys::errors::backup::restore::CHAIN_FAILURE)
-            .with_param("detail", failure.describe())
+            .with_text_param("detail", &failure.describe())
     }
 }
 
 impl From<ChainFailure> for String {
     fn from(failure: ChainFailure) -> String {
-        failure.describe()
+        failure.describe().to_string()
     }
 }
 
@@ -432,7 +444,7 @@ impl From<ChainFailure> for String {
 pub(crate) struct VerifyFailure {
     culprit: Option<String>,
     issue: history::NodeVerifyIssue,
-    detail: String,
+    detail: UiText,
 }
 
 impl From<ChainFailure> for VerifyFailure {
@@ -473,12 +485,12 @@ impl VerifyFailure {
                 };
                 UiText::keyed(key)
                     .with_param("id", id)
-                    .with_param("detail", &self.detail)
+                    .with_text_param("detail", &self.detail)
             }
             Some(_) => UiText::keyed(keys::errors::history::verify::unverifiable::BLOCKED)
-                .with_param(
+                .with_text_param(
                     "described",
-                    describe_failure(self.culprit.as_deref(), &self.detail),
+                    &describe_failure(self.culprit.as_deref(), &self.detail),
                 ),
             None => {
                 let key = if missing {
@@ -488,7 +500,7 @@ impl VerifyFailure {
                 };
                 UiText::keyed(key)
                     .with_param("target", target)
-                    .with_param("detail", &self.detail)
+                    .with_text_param("detail", &self.detail)
             }
         }
     }
@@ -505,7 +517,7 @@ pub(crate) fn verify_history_node(
     history_id: &str,
     cancel: &CancelToken,
 ) -> Result<(), VerifyFailure> {
-    ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
+    ensure_not_cancelled(cancel).map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
     // Resolving the chain already proves that every delta links to the
     // digest recorded in the database. Streaming the result into the sink
     // then verifies each chunk payload and the assembled file without
@@ -519,7 +531,7 @@ pub(crate) fn verify_history_node(
         cancel,
         &|_, _, _| {},
     )?;
-    ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
+    ensure_not_cancelled(cancel).map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
     let task = ChunkTask::cancel(cancel);
     let mut reader = store.reader();
     layout
@@ -528,7 +540,8 @@ pub(crate) fn verify_history_node(
             ChainFailure::confirmed(
                 history_id,
                 history::NodeVerifyIssue::Damaged,
-                format!("的备份文件读取失败：{error}"),
+                UiText::keyed(keys::errors::backup::restore::CHAIN_BACKUP_READ_FAILED)
+                    .with_text_param("error", &error.text()),
             )
         })?;
     Ok(())
@@ -659,7 +672,7 @@ fn scrub_history_scoped(
         Some(error) => Err(
             AppError::internal(keys::errors::backup::restore::SCRUB_HISTORY_SCOPED)
                 .with_text_param("error", &error)
-                .with_param("value", failures - 1),
+                .with_param("count", failures - 1),
         ),
     }
 }
@@ -866,8 +879,10 @@ fn walk_chain(
     })?;
     let task = ChunkTask::cancel(cancel);
     let snapshot_relative = start.snapshot_path.as_deref().ok_or_else(|| {
-        AppError::internal(keys::errors::backup::restore::walk_chain::MSG_2)
-            .with_param("value", &start.id)
+        AppError::internal(
+            keys::errors::backup::restore::walk_chain::VERIFICATION_START_SNAPSHOT_MISSING,
+        )
+        .with_param("historyId", &start.id)
     })?;
     let mut walked = match open_snapshot_step(
         handle,
@@ -979,13 +994,14 @@ fn open_snapshot_step(
 ) -> Result<ChainStep, ChainFailure> {
     let path = handle
         .resolve(snapshot_relative)
-        .map_err(ChainFailure::unknown)?;
+        .map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
     let file = open_chain_file(&path, node_id, keys::common::label::BACKUP_CHAIN_START)?;
     store.append_file(file).map_err(|error| {
         ChainFailure::confirmed(
             node_id,
             history::NodeVerifyIssue::Damaged,
-            format!("的备份文件（起点 snapshot）无法读取：{error}"),
+            UiText::keyed(keys::errors::backup::restore::CHAIN_SNAPSHOT_UNREADABLE)
+                .with_text_param("error", &error.text()),
         )
     })?;
     let layout = {
@@ -994,7 +1010,8 @@ fn open_snapshot_step(
             ChainFailure::confirmed(
                 node_id,
                 history::NodeVerifyIssue::Damaged,
-                format!("的备份文件（起点 snapshot）无法读取：{error}"),
+                UiText::keyed(keys::errors::backup::restore::CHAIN_SNAPSHOT_UNREADABLE)
+                    .with_text_param("error", &error.text()),
             )
         })?
     };
@@ -1002,7 +1019,7 @@ fn open_snapshot_step(
         return Err(ChainFailure::confirmed(
             node_id,
             history::NodeVerifyIssue::Damaged,
-            "的备份文件（起点 snapshot）与历史数据库记录不符",
+            UiText::keyed(keys::errors::backup::restore::CHAIN_SNAPSHOT_DIGEST_MISMATCH),
         ));
     }
     let payload = task.and_then(|task| {
@@ -1010,7 +1027,8 @@ fn open_snapshot_step(
             ChainFailure::confirmed(
                 node_id,
                 history::NodeVerifyIssue::Damaged,
-                format!("的备份文件读取失败：{error}"),
+                UiText::keyed(keys::errors::backup::restore::CHAIN_BACKUP_READ_FAILED)
+                    .with_text_param("error", &error.text()),
             )
         })
     });
@@ -1040,12 +1058,12 @@ fn resolve_parent_step(
             ChainFailure::confirmed(
                 parent_id,
                 history::NodeVerifyIssue::Damaged,
-                "缺少指向本节点的反向增量",
+                UiText::keyed(keys::errors::backup::restore::CHAIN_MISSING_REVERSE_DELTA),
             )
         })?;
     let path = handle
         .resolve(delta_relative)
-        .map_err(ChainFailure::unknown)?;
+        .map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
     let mut delta_file =
         open_chain_file(&path, parent_id, keys::common::label::BACKUP_CHAIN_DELTA)?;
     let delta =
@@ -1053,14 +1071,16 @@ fn resolve_parent_step(
             ChainFailure::confirmed(
                 parent_id,
                 history::NodeVerifyIssue::Damaged,
-                format!("的备份文件（恢复链 delta）无法读取：{error}"),
+                UiText::keyed(keys::errors::backup::restore::CHAIN_DELTA_UNREADABLE)
+                    .with_text_param("error", &error.text()),
             )
         })?;
     let resolved = delta.resolve(&layout, store, task).map_err(|error| {
         ChainFailure::confirmed(
             parent_id,
             history::NodeVerifyIssue::Damaged,
-            format!("的备份文件（恢复链 delta）无法回溯：{error}"),
+            UiText::keyed(keys::errors::backup::restore::CHAIN_DELTA_APPLY_FAILED)
+                .with_text_param("error", &error.text()),
         )
     })?;
     if !resolved
@@ -1071,7 +1091,7 @@ fn resolve_parent_step(
         return Err(ChainFailure::confirmed(
             parent_id,
             history::NodeVerifyIssue::Damaged,
-            "的内容与历史数据库记录不符",
+            UiText::keyed(keys::errors::backup::restore::CHAIN_CONTENT_DIGEST_MISMATCH),
         ));
     }
     let payload = with_payload
@@ -1080,7 +1100,8 @@ fn resolve_parent_step(
                 ChainFailure::confirmed(
                     parent_id,
                     history::NodeVerifyIssue::Damaged,
-                    format!("的备份文件读取失败：{error}"),
+                    UiText::keyed(keys::errors::backup::restore::CHAIN_BACKUP_READ_FAILED)
+                        .with_text_param("error", &error.text()),
                 )
             })
         })
@@ -1154,26 +1175,28 @@ pub(crate) fn ensure_checkpoint_with_progress(
         layout
             .write_snapshot(&mut reader, checkpoint.as_file_mut(), options, &task)
             .map_err(|error| {
-                AppError::io(keys::errors::backup::restore::ensure_checkpoint_with_progress::MSG_2)
+                AppError::io(keys::errors::backup::restore::ensure_checkpoint_with_progress::WRITE_CHECKPOINT_FAILED)
                     .with_text_param("error", &error.text())
             })?;
     }
     checkpoint.as_file().sync_all().map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::ensure_checkpoint_with_progress::MSG_3)
-            .with_param("error", error)
+        AppError::internal(
+            keys::errors::backup::restore::ensure_checkpoint_with_progress::FLUSH_CHECKPOINT_FAILED,
+        )
+        .with_param("error", error)
     })?;
     let file_size = checkpoint
         .as_file()
         .metadata()
         .map_err(|error| {
-            AppError::io(keys::errors::backup::restore::ensure_checkpoint_with_progress::MSG_4)
+            AppError::io(keys::errors::backup::restore::ensure_checkpoint_with_progress::READ_CHECKPOINT_SIZE_FAILED)
                 .with_param("error", error)
         })?
         .len();
     ensure_not_cancelled(cancel)?;
     checkpoint.persist_noclobber(&final_path).map_err(|error| {
-        AppError::internal(keys::errors::backup::restore::ensure_checkpoint_with_progress::MSG_5)
-            .with_param("value", error.error)
+        AppError::internal(keys::errors::backup::restore::ensure_checkpoint_with_progress::PUBLISH_CHECKPOINT_FAILED)
+            .with_param("error", error.error)
     })?;
     let cleanup_ids = match history::set_snapshot(&handle, history_id, &relative, file_size, true) {
         Ok(ids) => ids,
@@ -1204,18 +1227,18 @@ fn resolve_chain(
     cancel: &CancelToken,
     progress: &impl Fn(UiKey, u64, u64),
 ) -> Result<ResolvedChain, ChainFailure> {
-    ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
-    let chain =
-        history::materialization_chain(handle, history_id).map_err(ChainFailure::unknown)?;
+    ensure_not_cancelled(cancel).map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
+    let chain = history::materialization_chain(handle, history_id)
+        .map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
     let root = handle.repository_root();
-    let first = chain
-        .first()
-        .ok_or_else(|| ChainFailure::unknown("恢复链为空"))?;
+    let first = chain.first().ok_or_else(|| {
+        ChainFailure::unknown_text(UiText::keyed(keys::errors::backup::restore::CHAIN_EMPTY))
+    })?;
     let snapshot_relative = first.snapshot_path.as_deref().ok_or_else(|| {
         ChainFailure::confirmed(
             &first.id,
             history::NodeVerifyIssue::Damaged,
-            "的恢复链起点缺少 snapshot 记录",
+            UiText::keyed(keys::errors::backup::restore::CHAIN_MISSING_SNAPSHOT_RECORD),
         )
     })?;
     let mut store = ChunkStore::new();
@@ -1233,7 +1256,8 @@ fn resolve_chain(
     let task = ChunkTask::cancel(cancel);
     let mut steps = 1_u64;
     for (index, node) in chain.iter().take(chain.len().saturating_sub(1)).enumerate() {
-        ensure_not_cancelled(cancel).map_err(ChainFailure::unknown)?;
+        ensure_not_cancelled(cancel)
+            .map_err(|error| ChainFailure::unknown_text(error.into_text()))?;
         // 这一步要还原出来的节点：这条反向增量就是它的唯一表示。
         let expected = &chain[index + 1];
         step = resolve_parent_step(
@@ -1276,7 +1300,7 @@ fn validate_snapshot(
             .with_param("error", error)
     })?;
     let snapshot = ChunkFile::open(&mut file).map_err(|error| {
-        AppError::io(keys::errors::backup::restore::validate_snapshot::MSG_2)
+        AppError::io(keys::errors::backup::restore::validate_snapshot::READ_SNAPSHOT_FAILED)
             .with_text_param("label", &label)
             .with_text_param("error", &error.text())
     })?;
@@ -1285,18 +1309,20 @@ fn validate_snapshot(
         .to_hex()
         .eq_ignore_ascii_case(&record.sha256)
     {
-        return Err(
-            AppError::conflict(keys::errors::backup::restore::validate_snapshot::MSG_3)
-                .with_text_param("label", &label),
-        );
+        return Err(AppError::conflict(
+            keys::errors::backup::restore::validate_snapshot::SNAPSHOT_DIGEST_MISMATCH,
+        )
+        .with_text_param("label", &label));
     }
     let task = ChunkTask::cancel(cancel);
     snapshot
         .copy_original(&mut file, &mut std::io::sink(), &task)
         .map_err(|error| {
-            AppError::internal(keys::errors::backup::restore::validate_snapshot::MSG_4)
-                .with_text_param("label", &label)
-                .with_text_param("error", &error.text())
+            AppError::internal(
+                keys::errors::backup::restore::validate_snapshot::SNAPSHOT_INTEGRITY_CHECK_FAILED,
+            )
+            .with_text_param("label", &label)
+            .with_text_param("error", &error.text())
         })
 }
 
@@ -1316,12 +1342,16 @@ fn open_chain_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ChainFailure::confirmed(
             culprit_id,
             history::NodeVerifyIssue::Missing,
-            format!("的{label}已丢失（{error}）"),
+            UiText::keyed(keys::errors::backup::restore::CHAIN_FILE_MISSING)
+                .with_text_param("label", &label)
+                .with_param("error", error),
         )),
         Err(error) => Err(ChainFailure::confirmed(
             culprit_id,
             history::NodeVerifyIssue::Damaged,
-            format!("的{label}无法打开（{error}）"),
+            UiText::keyed(keys::errors::backup::restore::CHAIN_FILE_UNREADABLE)
+                .with_text_param("label", &label)
+                .with_param("error", error),
         )),
     }
 }
@@ -1347,7 +1377,7 @@ fn validate_output_path(root: &Path, value: &str) -> Result<PathBuf, AppError> {
     }
     if path.exists() {
         return Err(AppError::internal(
-            keys::errors::backup::restore::validate_output_path::MSG_2,
+            keys::errors::backup::restore::validate_output_path::RESTORE_OUTPUT_EXISTS,
         ));
     }
     let parent = path
@@ -1355,22 +1385,26 @@ fn validate_output_path(root: &Path, value: &str) -> Result<PathBuf, AppError> {
         .ok_or_else(|| AppError::invalid_input(keys::errors::backup::restore::RESTORE))?;
     if !parent.is_dir() {
         return Err(AppError::not_found(
-            keys::errors::backup::restore::validate_output_path::MSG_3,
+            keys::errors::backup::restore::validate_output_path::RESTORE_OUTPUT_FOLDER_MISSING,
         ));
     }
     if parent
         .canonicalize()
         .map_err(|error| {
-            AppError::io(keys::errors::backup::restore::validate_output_path::MSG_4)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::restore::validate_output_path::ACCESS_RESTORE_FOLDER_FAILED,
+            )
+            .with_param("error", error)
         })?
         .starts_with(root.canonicalize().map_err(|error| {
-            AppError::io(keys::errors::backup::restore::validate_output_path::MSG_5)
-                .with_param("error", error)
+            AppError::io(
+                keys::errors::backup::restore::validate_output_path::ACCESS_REPOSITORY_FAILED,
+            )
+            .with_param("error", error)
         })?)
     {
         return Err(AppError::internal(
-            keys::errors::backup::restore::validate_output_path::MSG_6,
+            keys::errors::backup::restore::validate_output_path::RESTORE_INSIDE_REPOSITORY,
         ));
     }
     Ok(path)
@@ -1443,7 +1477,7 @@ mod tests {
             &CancelToken::standalone(),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("摘要"), "{error}");
+        assert!(error.contains_key(crate::i18n::keys::errors::backup::restore::validate_snapshot::SNAPSHOT_DIGEST_MISMATCH), "{error}");
     }
 
     #[test]
@@ -1456,7 +1490,12 @@ mod tests {
 
         let error = validate_snapshot(&path, &record(digest), "检查点", &CancelToken::standalone())
             .unwrap_err();
-        assert!(error.to_string().contains("snapshot"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::backup::restore::validate_snapshot::READ_SNAPSHOT_FAILED
+            ),
+            "{error}"
+        );
     }
 
     /// 导出管道在取消后不得发布半成品：输出路径要么完整存在，要么完全不存在。
@@ -1504,7 +1543,12 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("取消"), "{error}");
+        assert!(
+            error.contains_key(
+                crate::i18n::keys::errors::backup::restore::restore::EXPORT_RESTORED_FILE_FAILED
+            ),
+            "{error}"
+        );
         assert!(!output.exists(), "取消的恢复不得留下发布文件");
     }
 }

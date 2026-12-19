@@ -284,7 +284,7 @@ function Body({
       return <Paragraph icon={<AlertTriangle size={18} />} title={t("app.startup.maintenance-stale-title")}>
         {t("app.startup.maintenance-stale-description")}</Paragraph>;
     case "oldVersion":
-      return <Paragraph icon={<HardDriveDownload size={18} />} title={`schema v${startup?.version ?? "?"} → v${startup?.targetVersion ?? 7}`}>
+      return <Paragraph icon={<HardDriveDownload size={18} />} title={t("app.startup.old-version-title", { version: startup?.version ?? "?", targetVersion: startup?.targetVersion ?? 7 })}>
         {t("app.startup.old-version-description")}</Paragraph>;
     case "pendingUpgrade": {
       const pending = report?.pending;

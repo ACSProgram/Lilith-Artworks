@@ -58,7 +58,7 @@ impl<'a> ChunkStore<'a> {
         let start = self.length;
         self.length = start
             .checked_add(length)
-            .ok_or_else(|| invalid_format(ErrorDimension::File, "块存储大小溢出"))?;
+            .ok_or_else(|| invalid_format(ErrorDimension::File, "block store size overflow"))?;
         self.segments.push(Segment {
             source,
             start,
@@ -150,20 +150,27 @@ impl Read for ChunkReader<'_, '_> {
 
 impl Seek for ChunkReader<'_, '_> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let length = i64::try_from(self.store.length)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "块存储大小超出范围"))?;
-        let current = i64::try_from(self.offset)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "块存储偏移超出范围"))?;
-        let offset =
-            match position {
-                SeekFrom::Start(value) => Some(i64::try_from(value).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "块存储偏移超出范围")
-                })?),
-                SeekFrom::End(value) => length.checked_add(value),
-                SeekFrom::Current(value) => current.checked_add(value),
-            }
-            .filter(|value| *value >= 0)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "块存储偏移无效"))?;
+        let length = i64::try_from(self.store.length).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "block store size out of range")
+        })?;
+        let current = i64::try_from(self.offset).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "block store offset out of range",
+            )
+        })?;
+        let offset = match position {
+            SeekFrom::Start(value) => Some(i64::try_from(value).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "block store offset out of range",
+                )
+            })?),
+            SeekFrom::End(value) => length.checked_add(value),
+            SeekFrom::Current(value) => current.checked_add(value),
+        }
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "block store offset invalid"))?;
         self.offset = offset as u64;
         self.cached_segment = None;
         Ok(self.offset)

@@ -109,20 +109,20 @@ fn preview_tile_inner(
                 .unwrap_or_default();
             if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(AuthenticityError::InvalidInput(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_2,
+                    keys::errors::authenticity::preview::tile::preview_tile::CACHE_ID_INVALID,
                 )));
             }
             let (jpeg_path, metadata_path) = cache_paths(root, token)?;
             if !jpeg_path.is_file() || !metadata_path.is_file() {
                 return Err(AuthenticityError::Task(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_3,
+                    keys::errors::authenticity::preview::tile::preview_tile::QUALITY_PREVIEW_CACHE_EXPIRED,
                 )));
             }
             let metadata: RenditionCacheMetadata =
                 serde_json::from_reader(File::open(&metadata_path)?)?;
             if metadata.token != token {
                 return Err(AuthenticityError::Task(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_4,
+                    keys::errors::authenticity::preview::tile::preview_tile::PREVIEW_CACHE_VERIFICATION_FAILED,
                 )));
             }
             (jpeg_path, (metadata.width, metadata.height))
@@ -135,7 +135,7 @@ fn preview_tile_inner(
                 .unwrap_or_default();
             if branch_id.is_empty() {
                 return Err(AuthenticityError::InvalidInput(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_5,
+                    keys::errors::authenticity::preview::tile::preview_tile::BRANCH_ID_MISSING,
                 )));
             }
             let artwork_id = request
@@ -145,7 +145,7 @@ fn preview_tile_inner(
                 .unwrap_or_default();
             if artwork_id.is_empty() {
                 return Err(AuthenticityError::InvalidInput(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_6,
+                    keys::errors::authenticity::preview::tile::preview_tile::ARTWORK_ID_MISSING,
                 )));
             }
             let handle = storage::ArtworkHandle::new(root, artwork_id)?;
@@ -154,7 +154,7 @@ fn preview_tile_inner(
             );
             if !artifact.is_file() {
                 return Err(AuthenticityError::Task(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_7,
+                    keys::errors::authenticity::preview::tile::preview_tile::FINAL_ARTIFACT_UNAVAILABLE,
                 )));
             }
             let (width, height) = image::ImageReader::open(&artifact)?
@@ -176,7 +176,7 @@ fn preview_tile_inner(
             let path = PathBuf::from(value);
             if !path.is_file() {
                 return Err(AuthenticityError::InvalidInput(UiText::keyed(
-                    keys::errors::authenticity::preview::tile::preview_tile::MSG_8,
+                    keys::errors::authenticity::preview::tile::preview_tile::IMAGE_NOT_FOUND_OR_NOT_FILE,
                 )));
             }
             let canonical = path.canonicalize()?;
@@ -189,23 +189,23 @@ fn preview_tile_inner(
     };
     let right = request.x.checked_add(request.width).ok_or_else(|| {
         AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::preview::tile::preview_tile::MSG_9,
+            keys::errors::authenticity::preview::tile::preview_tile::TILE_INVALID,
         ))
     })?;
     let bottom = request.y.checked_add(request.height).ok_or_else(|| {
         AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::preview::tile::preview_tile::MSG_9,
+            keys::errors::authenticity::preview::tile::preview_tile::TILE_INVALID,
         ))
     })?;
     if request.width == 0 || request.height == 0 || right > bounds.0 || bottom > bounds.1 {
         return Err(AuthenticityError::InvalidInput(UiText::keyed(
-            keys::errors::authenticity::preview::tile::preview_tile::MSG_10,
+            keys::errors::authenticity::preview::tile::preview_tile::TILE_OUTSIDE_SOURCE_IMAGE,
         )));
     }
     let source = open_tile_source(&image_path)?;
     if source.dimensions() != bounds {
         return Err(AuthenticityError::Task(UiText::keyed(
-            keys::errors::authenticity::preview::tile::preview_tile::MSG_11,
+            keys::errors::authenticity::preview::tile::preview_tile::SOURCE_SIZE_MISMATCH,
         )));
     }
     let crop = source.crop_imm(request.x, request.y, request.width, request.height);

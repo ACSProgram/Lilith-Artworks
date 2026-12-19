@@ -42,6 +42,7 @@
   "authenticity.identification.single-channel-only": "Only single-channel evidence",
   "authenticity.identification.start-decode": "Start identification",
   "authenticity.identification.undeclared": "Not declared",
+  "authenticity.identification.legacy-format-explanation": "Legacy manifest format (soft binding as a CBOR text string): it is matched only by record ID and claims; the signature is not verified.",
   "authenticity.identification.unrecognized": "Unrecognized",
   "authenticity.identification.write-guard-action": "Certification index rebuild",
   "authenticity.list-separator": ", ",

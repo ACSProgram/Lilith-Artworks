@@ -460,7 +460,7 @@ pub(crate) fn rebuild_certification_index(
     for (position, artwork_id) in artwork_ids.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(AppError::cancelled(
-                keys::errors::projection::rebuild_certification_index::MSG_2,
+                keys::errors::projection::rebuild_certification_index::REBUILD_CERTIFICATION_INDEX_CANCELLED,
             ));
         }
         progress(
@@ -607,7 +607,7 @@ fn apply_batch(
             "certification" => apply_certification(&transaction, artwork_connection, row)?,
             other => {
                 return Err(AppError::internal(keys::errors::projection::APPLY_BATCH)
-                    .with_param("other", other))
+                    .with_param("changeType", other))
             }
         }
     }

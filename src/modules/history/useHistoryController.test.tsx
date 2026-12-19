@@ -18,6 +18,7 @@ const historyApi = vi.hoisted(() => ({
 
 vi.mock("./api", () => ({ historyApi }));
 
+import { t } from "../../shared/i18n";
 import { useHistoryController } from "./useHistoryController";
 
 const history: ArtworkHistory = {
@@ -45,7 +46,7 @@ const compactingRuntime = (): BackupRuntimeStatus => ({
   busy: true,
   taskKind: "userOperation",
   operation: "history",
-  progressLabel: "正在重新整理历史链",
+  progressLabel: "Compacting history",
   progressCurrent: 1,
   progressTotal: 3,
   tasks: [{
@@ -57,7 +58,7 @@ const compactingRuntime = (): BackupRuntimeStatus => ({
     repositoryMaintenance: false,
     tier: "interactive",
     operation: "history",
-    progressLabel: "正在重新整理历史链",
+    progressLabel: "Compacting history",
     progressCurrent: 1,
     progressTotal: 3,
     startedMs: 0,
@@ -331,7 +332,7 @@ describe("useHistoryController commit errors", () => {
 
   it("keeps a manual commit failure inline and clears it after success", async () => {
     const controller = await readyController();
-    historyApi.commit.mockRejectedValueOnce(new Error("磁盘空间不足"));
+    historyApi.commit.mockRejectedValueOnce(new Error("disk full"));
 
     let failed: unknown;
     await act(async () => {
@@ -339,9 +340,9 @@ describe("useHistoryController commit errors", () => {
     });
 
     expect(failed).toBeNull();
-    expect(latest!.commitError).toBe("磁盘空间不足");
+    expect(latest!.commitError).toBe("disk full");
     // 手动失败只属于提交区，不进入全局错误提示。
-    expect(onError).not.toHaveBeenCalledWith("磁盘空间不足");
+    expect(onError).not.toHaveBeenCalledWith("disk full");
 
     historyApi.commit.mockResolvedValueOnce({ created: true, unchanged: false, historyId: "n1" });
     await act(async () => {
@@ -353,11 +354,11 @@ describe("useHistoryController commit errors", () => {
 
   it("clears the inline error on request", async () => {
     const controller = await readyController();
-    historyApi.commit.mockRejectedValueOnce(new Error("写入失败"));
+    historyApi.commit.mockRejectedValueOnce(new Error("write failed"));
     await act(async () => {
       await controller.commitBranch("branch-1", "note");
     });
-    expect(latest!.commitError).toBe("写入失败");
+    expect(latest!.commitError).toBe("write failed");
 
     await act(async () => latest!.clearCommitError());
 
@@ -395,7 +396,7 @@ describe("useHistoryController compact cancellation", () => {
     expect(historyApi.cancel).toHaveBeenCalledWith("compact-1");
     expect(historyApi.compact).toHaveBeenCalledTimes(1);
     expect(await batch).toBe(false);
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 2 个节点未删除。");
+    expect(onError).toHaveBeenCalledWith(t("history.compact.cancelled-remaining", { count: "2" }));
   });
 
   it("reports the remaining count when the running node exits with the cancel error", async () => {
@@ -414,14 +415,14 @@ describe("useHistoryController compact cancellation", () => {
     // 取消落在节点命令的检查点上：命令自己以「操作已取消」退出，被取消的节点没有
     // 被删除，因此从它算起三个节点都还在。
     await act(async () => {
-      running.reject(new Error("操作已取消"));
+      running.reject(new Error("cancelled fixture"));
       await batch;
     });
 
     expect(historyApi.compact).toHaveBeenCalledTimes(1);
     expect(await batch).toBe(false);
-    expect(onError).not.toHaveBeenCalledWith("操作已取消");
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 3 个节点未删除。");
+    expect(onError).not.toHaveBeenCalledWith("cancelled fixture");
+    expect(onError).toHaveBeenCalledWith(t("history.compact.cancelled-remaining", { count: "3" }));
   });
 
   it("reports a cancel request that arrived after the operation finished", async () => {
@@ -443,7 +444,7 @@ describe("useHistoryController compact cancellation", () => {
     });
 
     expect(await batch).toBe(true);
-    expect(onError).toHaveBeenCalledWith("未接受取消请求，操作已在取消到达前完成。", "warning");
+    expect(onError).toHaveBeenCalledWith(t("history.notice.cancel-too-late"), "warning");
   });
 
   it("does not cancel every task when the snapshot has no task for this artwork", async () => {
@@ -463,12 +464,12 @@ describe("useHistoryController compact cancellation", () => {
       await controller.cancelOperation();
     });
     await act(async () => {
-      running.reject(new Error("操作已取消"));
+      running.reject(new Error("cancelled fixture"));
       await batch;
     });
 
     expect(historyApi.cancel).not.toHaveBeenCalled();
     expect(await batch).toBe(false);
-    expect(onError).toHaveBeenCalledWith("精简已取消，剩余 1 个节点未删除。");
+    expect(onError).toHaveBeenCalledWith(t("history.compact.cancelled-remaining", { count: "1" }));
   });
 });

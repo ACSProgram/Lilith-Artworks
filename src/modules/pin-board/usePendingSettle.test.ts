@@ -39,7 +39,7 @@ function saved(revision: string) {
 }
 
 function permanentError() {
-  return Object.assign(new Error("画板已被其他窗口或程序修改，请重新打开后再编辑"), {
+  return Object.assign(new Error("board modified elsewhere"), {
     code: "operation_failed",
     retryable: false,
   });
@@ -128,7 +128,7 @@ describe("usePendingSettle", () => {
 
     // 失败需要用户处理：不等延迟窗口，立即出现并保持。
     expect(result.current?.failure?.boardId).toBe(4);
-    expect(result.current?.failure?.message).toContain("其他窗口");
+    expect(result.current?.failure?.message).toContain("board modified elsewhere");
     expect(result.current?.count).toBe(1);
 
     await act(async () => {

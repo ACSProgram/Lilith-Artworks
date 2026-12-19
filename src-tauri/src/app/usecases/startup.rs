@@ -237,7 +237,8 @@ pub(crate) fn create_repository(
     // owner lock 的锁库要落在目标目录里；目录不存在时先建出来，再由
     // `initialize_v7` 拒绝非空目录并建立 v7 结构。
     std::fs::create_dir_all(&root).map_err(|error| {
-        AppError::io(keys::errors::app::usecases::settings::save::MSG_2).with_param("error", error)
+        AppError::io(keys::errors::app::usecases::settings::save::CREATE_REPOSITORY_FOLDER_FAILED)
+            .with_param("error", error)
     })?;
     context.run_repository_switch(
         RepositorySwitchMode::LiveRepository,
@@ -419,12 +420,12 @@ fn candidate_path(raw: &str) -> Result<PathBuf, AppError> {
     let path = Path::new(trimmed);
     if !path.is_absolute() {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_9,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_NOT_ABSOLUTE,
         ));
     }
     if path.parent().is_none() || path.file_name().is_none() {
         return Err(AppError::invalid_input(
-            keys::errors::app::settings::model::validate_settings::MSG_10,
+            keys::errors::app::settings::model::validate_settings::REPOSITORY_PATH_DISK_ROOT,
         ));
     }
     Ok(path.to_path_buf())
