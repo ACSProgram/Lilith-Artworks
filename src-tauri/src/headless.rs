@@ -166,12 +166,13 @@ pub fn run(args: &[String]) -> i32 {
     let outcome = dispatch(&options, &runtime);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let cancelled = interlock.cancelled();
-    let (ok, error, data) = match outcome {
-        Ok(data) => (true, None, data),
+    let (ok, error, error_key, data) = match outcome {
+        Ok(data) => (true, None, None, data),
         Err(error) => {
             // 升级「需要决策」把结构化清单挂在错误上；其余错误没有 data。
             let data = error.data.clone().unwrap_or(Value::Null);
-            (false, Some(error.message.clone()), data)
+            let key = error.text.key().map(str::to_owned);
+            (false, Some(error.message.clone()), key, data)
         }
     };
     let peak = peak_memory_bytes();
@@ -180,6 +181,7 @@ pub fn run(args: &[String]) -> i32 {
         ok,
         cancelled,
         error,
+        error_key,
         elapsed_ms,
         peak_working_set_bytes: peak,
         data,
@@ -216,6 +218,9 @@ struct HeadlessResult {
     ok: bool,
     cancelled: bool,
     error: Option<String>,
+    /// 结构化错误文案的稳定 key（`UiText::Keyed` 时存在）。文案随语言与措辞调整，
+    /// 测试断言错误身份时用这个字段而不是 `error` 的文本。
+    error_key: Option<String>,
     elapsed_ms: u64,
     peak_working_set_bytes: Option<u64>,
     data: Value,

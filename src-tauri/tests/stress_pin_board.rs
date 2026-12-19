@@ -390,8 +390,8 @@ fn h2_orphan_board_dds_is_discovered_and_reclaimed() {
         scan.describe()
     );
     assert_eq!(
-        candidates[0]["reason"].as_str(),
-        Some("画板图片未被引用"),
+        candidates[0]["reason"]["key"].as_str(),
+        Some("errors.cleanup.candidates.pin-board-image-unreferenced"),
         "{}",
         scan.describe()
     );

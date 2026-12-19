@@ -911,6 +911,15 @@ impl Outcome {
         self.result["error"].as_str().unwrap_or_default().to_owned()
     }
 
+    /// 结构化错误文案的稳定 key（无结构化 key 时为空串）。断言错误身份时用它，
+    /// 不依赖会随语言和措辞变化的 `error` 文本。
+    pub fn error_key(&self) -> String {
+        self.result["errorKey"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     pub fn data(&self, key: &str) -> Value {
         self.result["data"].get(key).cloned().unwrap_or(Value::Null)
     }

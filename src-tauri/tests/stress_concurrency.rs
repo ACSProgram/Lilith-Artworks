@@ -49,9 +49,10 @@ fn second_writer_is_rejected_while_the_first_holds_the_repository() {
         "第二个写进程不应成功：\n{}",
         rejected.describe()
     );
-    assert!(
-        rejected.error().contains("多进程写入"),
-        "拒绝理由应指明多进程写入边界：\n{}",
+    assert_eq!(
+        rejected.error_key(),
+        "errors.repository-lock.busy",
+        "拒绝理由应指明跨进程写锁冲突（errors.repository-lock.busy）：\n{}",
         rejected.describe()
     );
 
@@ -474,9 +475,10 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
                 "round={round}：精简失败必须是普通错误：\n{}",
                 compaction.describe()
             );
-            assert!(
-                compaction.error().contains("仓库正在被另一个进程写入"),
-                "round={round}：精简失败的理由应指明多进程写入边界：\n{}",
+            assert_eq!(
+                compaction.error_key(),
+                "errors.repository-lock.busy",
+                "round={round}：精简失败的理由应指明跨进程写锁冲突：\n{}",
                 compaction.describe()
             );
             assert!(
@@ -487,10 +489,10 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
             compact_refusals += 1;
         }
         if !scrub.ok() {
-            // 与 J6 对齐：写锁冲突文案。匹配前缀「仓库正在被另一个进程写入」——它与
-            // 进程内排队超时（「仓库正在写入…」）和内容级只读探测（「仓库正在被写入，
-            // 请稍后重试」）都只差几个字，别拿错。
-            if scrub.error().contains("仓库正在被另一个进程写入") {
+            // 与 J6 对齐：按稳定 key 区分跨进程写锁冲突与进程内排队超时
+            // （errors.repository-lock.write-wait-timeout）和内容级只读探测
+            // （errors.repository-lock.content-read-busy），不依赖会改写的文案。
+            if scrub.error_key() == "errors.repository-lock.busy" {
                 scrub_refusals += 1;
             } else {
                 other_failures += 1;
@@ -552,7 +554,7 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
                 "compactRefusals": compact_refusals,
                 "compactError": if compaction.ok() { Value::Null } else { Value::String(compaction.error()) },
                 "scrubOk": scrub.ok(),
-                "scrubRefused": !scrub.ok() && scrub.error().contains("仓库正在被另一个进程写入"),
+                "scrubRefused": !scrub.ok() && scrub.error_key() == "errors.repository-lock.busy",
                 "scrubRefusals": scrub_refusals,
                 "scrubError": if scrub.ok() { Value::Null } else { Value::String(scrub.error()) },
                 "otherFailures": other_failures,
@@ -573,11 +575,11 @@ fn j5_compaction_and_full_scrub_run_concurrently_without_corruption() {
 /// J6：写哨兵被持有时，内容级全库校验必须**明确拒绝**。
 ///
 /// 全库校验会在扫描中刷新节点级校验状态（`history_nodes.verified_ms`），因此从 2026-10-19
-/// 起按**前台写命令**执行、自己取跨进程 owner lock；另一个进程持锁时它拿到的是那条
-/// 「不支持同一仓库的多进程写入」的明确拒绝，而不是早先只探测哨兵时的
-/// 「仓库正在被写入，请稍后重试」。这里用闸门把写进程停在检查点（此时它确实持有哨兵），
-/// 确定性验证这条拒绝；同时断言轻量只读命令（`verify`）保持 J1/J2 的承诺不回退，并验证
-/// 写者结束后同一条命令正常通过——拒绝不能变成永久关闭。
+/// 起按**前台写命令**执行、自己取跨进程 owner lock；另一个进程持锁时它拿到的是
+/// `errors.repository-lock.busy` 的明确拒绝，而不是早先只探测哨兵时的内容级只读
+/// 拒绝（`errors.repository-lock.content-read-busy`）。这里用闸门把写进程停在检查点
+/// （此时它确实持有哨兵），确定性验证这条拒绝；同时断言轻量只读命令（`verify`）保持
+/// J1/J2 的承诺不回退，并验证写者结束后同一条命令正常通过——拒绝不能变成永久关闭。
 #[test]
 fn j6_full_scrub_is_refused_while_a_writer_holds_the_sentinel() {
     let fixture = ArtworkFixture::new();
@@ -613,11 +615,10 @@ fn j6_full_scrub_is_refused_while_a_writer_holds_the_sentinel() {
         "拒绝必须是普通错误（退出码 1）：\n{}",
         refusal.describe()
     );
-    assert!(
-        refusal
-            .error()
-            .contains("仓库正在被另一个进程写入；不支持同一仓库的多进程写入"),
-        "拒绝必须给出可行动的理由：\n{}",
+    assert_eq!(
+        refusal.error_key(),
+        "errors.repository-lock.busy",
+        "拒绝必须给出跨进程写锁冲突的明确理由：\n{}",
         refusal.describe()
     );
 
